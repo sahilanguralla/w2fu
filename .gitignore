@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+.superpowers/
+docs/superpowers/
+__pycache__/
+*.pyc
+*.py[cod]
+*$py.class
+frontend/node_modules/
+static/ui.js
+data/
+*.log
+.DS_Store

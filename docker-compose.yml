@@ -1,0 +1,97 @@
+name: w2fu
+
+services:
+  w2fu:
+    image: ghcr.io/sahilanguralla/w2fu:latest
+    container_name: w2fu
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${W2FU_PORT:-8080}:8080"
+    volumes:
+      - w2fu-cache:/data/cache
+    networks:
+      - w2fu-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_HOST: ${DATABASE_HOST:-postgres}
+      DATABASE_PORT: ${DATABASE_PORT:-5432}
+      DATABASE_NAME: ${DATABASE_NAME:-w2fu}
+      DATABASE_USER: ${DATABASE_USER:-w2fu_app}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+      NEXTCLOUD_URL: ${NEXTCLOUD_URL:?Set NEXTCLOUD_URL in .env}
+      NEXTCLOUD_USERNAME: ${NEXTCLOUD_USERNAME:?Set NEXTCLOUD_USERNAME in .env}
+      NEXTCLOUD_APP_PASSWORD: ${NEXTCLOUD_APP_PASSWORD:?Set NEXTCLOUD_APP_PASSWORD in .env}
+      NEXTCLOUD_TAX_PATH: ${NEXTCLOUD_TAX_PATH:-/Taxes}
+      NEXTCLOUD_SYNC_INTERVAL_SECONDS: ${NEXTCLOUD_SYNC_INTERVAL_SECONDS:-300}
+      CACHE_DIR: ${CACHE_DIR:-/data/cache}
+      LISTEN_HOST: ${LISTEN_HOST:-0.0.0.0}
+      LISTEN_PORT: ${LISTEN_PORT:-8080}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      APP_ORIGIN: ${APP_ORIGIN:-https://w2fu.example.com}
+      SECURE_COOKIES: ${SECURE_COOKIES:-true}
+      LLM_FALLBACK_ENABLED: ${LLM_FALLBACK_ENABLED:-false}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-qwen2.5:7b}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-5m}
+      AUTO_FILE_ON_SYNC: ${AUTO_FILE_ON_SYNC:-false}
+      APP_ADMIN_USERNAME: ${APP_ADMIN_USERNAME:-admin}
+      APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: w2fu-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-w2fu}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env}
+      DATABASE_NAME: ${DATABASE_NAME:-w2fu}
+      DATABASE_USER: ${DATABASE_USER:-w2fu_app}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    volumes:
+      - w2fu-postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/01-init-w2fu.sh:ro
+      - ./src/migrations:/opt/migrations:ro
+      - ./deploy/apply-migrations.sh:/usr/local/bin/apply-migrations.sh:ro
+    networks:
+      - w2fu-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${DATABASE_NAME:-w2fu}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  w2fu-cache:
+  w2fu-postgres-data:
+
+networks:
+  w2fu-net:
+    driver: bridge
