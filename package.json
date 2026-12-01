@@ -4,9 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild frontend/src/main.jsx --bundle --minify --outfile=static/ui.js --define:process.env.NODE_ENV='\"production\"'",
-    "test": "node --test frontend/src/*.test.js",
-    "watch": "esbuild frontend/src/main.jsx --bundle --outfile=static/ui.js --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.frontend.json && tsc --noEmit -p tsconfig.test.json",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:frontend": "esbuild frontend/src/main.tsx --bundle --minify --outfile=static/ui.js --define:process.env.NODE_ENV='\"production\"'",
+    "build": "npm run build:server && npm run build:frontend",
+    "test:backend": "node --import tsx --test tests/*.test.ts",
+    "test:frontend": "node --import tsx --test frontend/src/*.test.ts",
+    "test": "npm run test:backend && npm run test:frontend",
+    "watch": "esbuild frontend/src/main.tsx --bundle --outfile=static/ui.js --watch",
+    "start": "node dist/src/webapp.js",
+    "check:repo": "node scripts/repo-checks.ts --all",
     "prepare": "husky",
     "commit": "cz",
     "format": "prettier --write .",
@@ -18,11 +25,19 @@
     }
   },
   "lint-staged": {
-    "*.{js,jsx,mjs,cjs,json,yml,yaml,md}": [
+    "*.{ts,tsx,js,jsx,mjs,cjs,json,yml,yaml,md}": [
       "prettier --write"
     ]
   },
   "dependencies": {
+    "argon2": "^0.43.1",
+    "busboy": "^1.6.0",
+    "cookie-parser": "^1.4.7",
+    "decimal.js": "^10.6.0",
+    "express": "^5.3.0",
+    "fast-xml-parser": "^5.12.1",
+    "pdfjs-dist": "^5.7.284",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -30,11 +45,20 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@commitlint/cz-commitlint": "^21.3.0",
+    "@types/busboy": "^1.5.5",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "commitizen": "^4.3.2",
     "esbuild": "^0.25.0",
     "husky": "^9.1.7",
     "inquirer": "^12.0.0",
     "lint-staged": "^17.6.3",
-    "prettier": "^3.10.1"
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
   }
 }

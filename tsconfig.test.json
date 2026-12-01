@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["shared/**/*.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
+}

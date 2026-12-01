@@ -1,0 +1,630 @@
+import type {
+  AccountRecord,
+  AuthSessionResponse,
+  AutoFilingApplyResponse,
+  AutoFilingPreviewItem,
+  AutoFilingUndoResponse,
+  DocumentDetailResponse,
+  DocumentLineItemsResponse,
+  DocumentRecord,
+  DocumentUploadResponse,
+  EnrichedRsuGrant,
+  EstimatedPaymentRecord,
+  GrantOwnerRole,
+  HouseholdSettings,
+  HouseholdSettingsResponse,
+  LabelMappingRecord,
+  LineItemOverrideRequest,
+  LineItemProvenanceResponse,
+  LineItemRecord,
+  MoveLogRecord,
+  NextcloudConfigResponse,
+  OwnerRole,
+  ParseAllResponse,
+  ParseDocumentResponse,
+  PriorYearReturnRecord,
+  RsuGrantRecord,
+  RsuVestRecord,
+  SyncRunResult,
+  TaxConfig,
+  TaxConfigResponse,
+  TaxSummaryResponse,
+  TaxWaterfallResponse,
+  TaxWrapper,
+  VestStatus,
+  WithholdingPlanResponse,
+} from '../../shared/types';
+
+export class ApiError extends Error {
+  status?: number;
+  data?: unknown;
+
+  constructor(message: string, status?: number, data?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export function isUnauthorizedError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401;
+}
+
+export function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export interface AuthenticatedUser {
+  username: string;
+}
+
+export interface OwnerLabels {
+  user: string;
+  spouse: string;
+  joint: string;
+}
+
+let csrfToken: string | null = null;
+
+export function clearAuthState(): void {
+  csrfToken = null;
+}
+
+export function setCsrfToken(token: string | null | undefined): void {
+  csrfToken = typeof token === 'string' && token.length > 0 ? token : null;
+}
+
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = new Headers(options.headers || {});
+
+  if (method === 'POST' && csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken);
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    method,
+    headers,
+    credentials: 'same-origin',
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  let data: unknown = null;
+  if (contentType.includes('application/json')) {
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    const errorText = isJsonRecord(data) && typeof data.error === 'string' ? data.error : null;
+    const message = errorText || `Request failed (${response.status})`;
+    throw new ApiError(message, response.status, data);
+  }
+
+  return data as T;
+}
+
+function postJson<T>(url: string, body: unknown = {}): Promise<T> {
+  return request<T>(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchMe(): Promise<AuthenticatedUser | null> {
+  try {
+    const data = await request<AuthSessionResponse | null>('/api/auth/me');
+    if (data && typeof data.csrf_token === 'string') {
+      setCsrfToken(data.csrf_token);
+    }
+    return data ? { username: data.username } : null;
+  } catch (err) {
+    if (isUnauthorizedError(err)) {
+      clearAuthState();
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function login(username: string, password: string): Promise<AuthenticatedUser> {
+  const data = await request<AuthSessionResponse | null>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  setCsrfToken(data?.csrf_token || null);
+  return { username: data?.username || username };
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await request<{ status: string }>('/api/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Proceed to clear local memory state and reload even if session already expired.
+  } finally {
+    clearAuthState();
+    window.location.href = '/';
+  }
+}
+
+export async function fetchNextcloudConfig({
+  check = false,
+}: { check?: boolean } = {}): Promise<NextcloudConfigResponse> {
+  const query = check ? '?check=1' : '';
+  return request<NextcloudConfigResponse>(`/api/config/nextcloud${query}`);
+}
+
+export async function triggerSync(): Promise<SyncRunResult> {
+  return request<SyncRunResult>('/api/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}
+
+export type DocumentYearFilter = number | 'all' | 'unassigned' | null;
+
+export async function listDocuments({
+  taxYear = null,
+  includeArchived = true,
+}: {
+  taxYear?: DocumentYearFilter;
+  includeArchived?: boolean;
+} = {}): Promise<{ documents: DocumentRecord[] }> {
+  const params = new URLSearchParams();
+  if (taxYear !== null && taxYear !== undefined && taxYear !== 'all' && taxYear !== 'unassigned') {
+    params.set('tax_year', String(taxYear));
+  }
+  if (includeArchived) {
+    params.set('include_archived', '1');
+  }
+  const qs = params.toString();
+  return request<{ documents: DocumentRecord[] }>(`/api/documents${qs ? `?${qs}` : ''}`);
+}
+
+export async function getDocument(
+  docId: string,
+  { reveal = false }: { reveal?: boolean } = {},
+): Promise<DocumentDetailResponse> {
+  const qs = reveal ? '?reveal=1' : '';
+  return request<DocumentDetailResponse>(`/api/documents/${encodeURIComponent(docId)}${qs}`);
+}
+
+export async function reextractDocument(docId: string): Promise<{ document: DocumentRecord }> {
+  return request<{ document: DocumentRecord }>(
+    `/api/documents/${encodeURIComponent(docId)}/reextract`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+export async function updateDocumentTaxYear(
+  docId: string,
+  taxYear: number | null,
+): Promise<{ document: DocumentRecord }> {
+  return request<{ document: DocumentRecord }>(
+    `/api/documents/${encodeURIComponent(docId)}/tax-year`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tax_year: taxYear }),
+    },
+  );
+}
+
+export async function uploadDocument(file: File, taxYear: number): Promise<DocumentUploadResponse> {
+  const formData = new FormData();
+  formData.append('tax_year', String(taxYear));
+  formData.append('file', file);
+  return request<DocumentUploadResponse>('/api/documents/upload', {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export function getDocumentDownloadUrl(docId: string): string {
+  return `/api/documents/${encodeURIComponent(docId)}/download`;
+}
+
+export async function parseDocument(
+  docId: string,
+  { use_llm = false }: { use_llm?: boolean } = {},
+): Promise<ParseDocumentResponse> {
+  return postJson<ParseDocumentResponse>(`/api/documents/${encodeURIComponent(docId)}/parse`, {
+    use_llm,
+  });
+}
+
+export async function parseAllDocuments({
+  tax_year,
+  force = false,
+  use_llm = false,
+}: {
+  tax_year?: number | string | null;
+  force?: boolean;
+  use_llm?: boolean;
+} = {}): Promise<ParseAllResponse> {
+  const payload: { tax_year?: number; force: boolean; use_llm: boolean } = { force, use_llm };
+  if (tax_year !== undefined && tax_year !== null && tax_year !== '') {
+    payload.tax_year = Number(tax_year);
+  }
+  return postJson<ParseAllResponse>('/api/documents/parse-all', payload);
+}
+
+export async function getDocumentLineItems(
+  docId: string,
+  { reveal = false }: { reveal?: boolean } = {},
+): Promise<DocumentLineItemsResponse> {
+  const suffix = reveal ? '?reveal=1' : '';
+  return request<DocumentLineItemsResponse>(
+    `/api/documents/${encodeURIComponent(docId)}/line-items${suffix}`,
+  );
+}
+
+export async function overrideLineItem(
+  itemId: number | string,
+  payload: LineItemOverrideRequest,
+): Promise<{ line_item: LineItemRecord }> {
+  return postJson<{ line_item: LineItemRecord }>(
+    `/api/line-items/${encodeURIComponent(itemId)}/override`,
+    payload,
+  );
+}
+
+export async function confirmLineItem(
+  itemId: number | string,
+): Promise<{ line_item: LineItemRecord }> {
+  return postJson<{ line_item: LineItemRecord }>(
+    `/api/line-items/${encodeURIComponent(itemId)}/confirm`,
+    {},
+  );
+}
+
+export async function getLineItemProvenance(
+  itemId: number | string,
+  { reveal = false }: { reveal?: boolean } = {},
+): Promise<LineItemProvenanceResponse> {
+  const suffix = reveal ? '?reveal=1' : '';
+  return request<LineItemProvenanceResponse>(
+    `/api/line-items/${encodeURIComponent(itemId)}/provenance${suffix}`,
+  );
+}
+
+export async function listAccounts(): Promise<{ accounts: AccountRecord[] }> {
+  return request<{ accounts: AccountRecord[] }>('/api/accounts');
+}
+
+export interface CreateAccountPayload {
+  institution: string;
+  account_label: string;
+  account_last4?: string;
+  owner: OwnerRole;
+  tax_wrapper: TaxWrapper;
+  plan_number?: string;
+  assumptions_json?: Record<string, unknown>;
+}
+
+export async function createAccount(
+  payload: CreateAccountPayload,
+): Promise<{ account: AccountRecord }> {
+  return postJson<{ account: AccountRecord }>('/api/accounts', payload);
+}
+
+export interface UpdateAccountPayload {
+  account_label?: string;
+  owner?: OwnerRole;
+  tax_wrapper?: TaxWrapper;
+  assumptions_json?: Record<string, unknown>;
+}
+
+export async function updateAccount(
+  accountId: number,
+  payload: UpdateAccountPayload,
+): Promise<{ account: AccountRecord }> {
+  return postJson<{ account: AccountRecord }>(
+    `/api/accounts/${encodeURIComponent(accountId)}/update`,
+    payload,
+  );
+}
+
+export async function listLabelMappings(): Promise<{ label_mappings: LabelMappingRecord[] }> {
+  return request<{ label_mappings: LabelMappingRecord[] }>('/api/label-mappings');
+}
+
+export interface SaveLabelMappingPayload {
+  institution: string;
+  raw_label: string;
+  mapped_category: string;
+  taxable_fed: boolean;
+  taxable_ca: boolean;
+  taxable_ny: boolean;
+  taxable_fica: boolean;
+  explanation?: string | null;
+}
+
+export async function saveLabelMapping(
+  payload: SaveLabelMappingPayload,
+): Promise<{ label_mapping: LabelMappingRecord }> {
+  return postJson<{ label_mapping: LabelMappingRecord }>('/api/label-mappings', payload);
+}
+
+export async function previewAutoFiling(
+  docIds: string[] | null = null,
+): Promise<{ previews: AutoFilingPreviewItem[] }> {
+  const payload = Array.isArray(docIds) ? { doc_ids: docIds } : {};
+  return postJson<{ previews: AutoFilingPreviewItem[] }>('/api/auto-filing/preview', payload);
+}
+
+export async function applyAutoFiling(
+  docIds: string[] | null = null,
+): Promise<AutoFilingApplyResponse> {
+  const payload = Array.isArray(docIds) ? { doc_ids: docIds } : {};
+  return postJson<AutoFilingApplyResponse>('/api/auto-filing/apply', payload);
+}
+
+export async function getAutoFilingHistory(): Promise<{ moves: MoveLogRecord[] }> {
+  return request<{ moves: MoveLogRecord[] }>('/api/auto-filing/history');
+}
+
+export async function undoAutoFiling(moveId: number): Promise<AutoFilingUndoResponse> {
+  return postJson<AutoFilingUndoResponse>(
+    `/api/auto-filing/${encodeURIComponent(moveId)}/undo`,
+    {},
+  );
+}
+
+export interface TaxSummaryQueryOptions {
+  scenario_price_cents?: number | string | null;
+  schedule_ai?: boolean;
+  rsu_fed_rate?: number | string | null;
+  include_projected_rsus?: boolean;
+}
+
+export async function getTaxSummary(
+  taxYear: number,
+  {
+    scenario_price_cents,
+    schedule_ai,
+    rsu_fed_rate,
+    include_projected_rsus,
+  }: TaxSummaryQueryOptions = {},
+): Promise<TaxSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (
+    scenario_price_cents !== undefined &&
+    scenario_price_cents !== null &&
+    scenario_price_cents !== ''
+  ) {
+    qs.set('scenario_price_cents', String(scenario_price_cents));
+  }
+  if (schedule_ai !== undefined) {
+    qs.set('schedule_ai', schedule_ai ? '1' : '0');
+  }
+  if (rsu_fed_rate !== undefined && rsu_fed_rate !== null && rsu_fed_rate !== '') {
+    qs.set('rsu_fed_rate', String(rsu_fed_rate));
+  }
+  if (include_projected_rsus !== undefined) {
+    qs.set('include_projected_rsus', include_projected_rsus ? '1' : '0');
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<TaxSummaryResponse>(`/api/tax/${encodeURIComponent(taxYear)}/summary${suffix}`);
+}
+
+export async function getTaxWaterfall(taxYear: number): Promise<TaxWaterfallResponse> {
+  return request<TaxWaterfallResponse>(`/api/tax/${encodeURIComponent(taxYear)}/waterfall`);
+}
+
+export async function getTaxConfig(taxYear: number): Promise<TaxConfigResponse> {
+  return request<TaxConfigResponse>(`/api/tax-configs/${encodeURIComponent(taxYear)}`);
+}
+
+export async function saveTaxConfig(
+  taxYear: number,
+  payload: { config: TaxConfig },
+): Promise<{ tax_year: number; config: TaxConfig }> {
+  return postJson<{ tax_year: number; config: TaxConfig }>(
+    `/api/tax-configs/${encodeURIComponent(taxYear)}`,
+    payload,
+  );
+}
+
+export async function getPriorYearReturn(
+  taxYear: number,
+): Promise<{ tax_year: number; prior_year_return: PriorYearReturnRecord | null }> {
+  return request<{ tax_year: number; prior_year_return: PriorYearReturnRecord | null }>(
+    `/api/prior-year/${encodeURIComponent(taxYear)}`,
+  );
+}
+
+export interface SavePriorYearPayload {
+  filing_status: string;
+  fed_agi_cents: number;
+  fed_total_tax_cents: number;
+  ca_agi_cents: number;
+  ca_total_tax_cents: number;
+  ny_agi_cents: number;
+  ny_total_tax_cents: number;
+  fed_cap_loss_carryforward_cents: number;
+  ca_cap_loss_carryforward_cents: number;
+  confirmed: boolean;
+  notes: string | null;
+}
+
+export async function savePriorYearReturn(
+  taxYear: number,
+  payload: SavePriorYearPayload,
+): Promise<{ prior_year_return: PriorYearReturnRecord }> {
+  return postJson<{ prior_year_return: PriorYearReturnRecord }>(
+    `/api/prior-year/${encodeURIComponent(taxYear)}`,
+    payload,
+  );
+}
+
+export async function listEstimatedPayments(
+  taxYear: number,
+): Promise<{ estimated_payments: EstimatedPaymentRecord[] }> {
+  return request<{ estimated_payments: EstimatedPaymentRecord[] }>(
+    `/api/estimated-payments/${encodeURIComponent(taxYear)}`,
+  );
+}
+
+export interface AddEstimatedPaymentPayload {
+  tax_year: number;
+  jurisdiction: string;
+  payment_date: string;
+  amount_cents: number;
+  quarter: number | null;
+  notes: string | null;
+}
+
+export async function addEstimatedPayment(
+  payload: AddEstimatedPaymentPayload,
+): Promise<{ estimated_payment: EstimatedPaymentRecord }> {
+  return postJson<{ estimated_payment: EstimatedPaymentRecord }>(
+    '/api/estimated-payments',
+    payload,
+  );
+}
+
+export async function deleteEstimatedPayment(paymentId: number): Promise<{ status: string }> {
+  return postJson<{ status: string }>(
+    `/api/estimated-payments/${encodeURIComponent(paymentId)}/delete`,
+    {},
+  );
+}
+
+export async function listRsuGrants(): Promise<{ grants: EnrichedRsuGrant[] }> {
+  return request<{ grants: EnrichedRsuGrant[] }>('/api/rsu/grants');
+}
+
+export interface CreateRsuGrantPayload {
+  owner: GrantOwnerRole;
+  grant_label: string;
+  employer: string;
+  ticker: string;
+  assumed_share_price_cents: number | null;
+  notes: string | null;
+  ny_workdays: number | null;
+  total_workdays: number | null;
+  ca_allocation_pct: number;
+  ny_allocation_pct: number;
+}
+
+export async function createRsuGrant(
+  payload: CreateRsuGrantPayload,
+): Promise<{ grant: RsuGrantRecord }> {
+  return postJson<{ grant: RsuGrantRecord }>('/api/rsu/grants', payload);
+}
+
+export interface UpdateRsuGrantPayload {
+  ticker?: string;
+  assumed_share_price_cents?: number | null;
+  notes?: string | null;
+  ny_workdays?: number | null;
+  total_workdays?: number | null;
+  ca_allocation_pct?: number;
+  ny_allocation_pct?: number;
+}
+
+export async function updateRsuGrant(
+  grantId: number,
+  payload: UpdateRsuGrantPayload,
+): Promise<{ grant: RsuGrantRecord }> {
+  return postJson<{ grant: RsuGrantRecord }>(
+    `/api/rsu/grants/${encodeURIComponent(grantId)}/update`,
+    payload,
+  );
+}
+
+export interface AddRsuVestPayload {
+  vest_date: string;
+  shares: string;
+  status: VestStatus;
+  actual_fmv_cents?: number;
+  actual_gross_cents?: number;
+}
+
+export async function addRsuVest(
+  grantId: number,
+  payload: AddRsuVestPayload,
+): Promise<{ vest: RsuVestRecord }> {
+  return postJson<{ vest: RsuVestRecord }>(
+    `/api/rsu/grants/${encodeURIComponent(grantId)}/vests`,
+    payload,
+  );
+}
+
+export interface UpdateRsuVestPayload {
+  actual_fmv_cents: number | null;
+  actual_gross_cents: number | null;
+  total_taxes_cents: number | null;
+  status: VestStatus;
+}
+
+export async function updateRsuVest(
+  vestId: number,
+  payload: UpdateRsuVestPayload,
+): Promise<{ vest: RsuVestRecord }> {
+  return postJson<{ vest: RsuVestRecord }>(
+    `/api/rsu/vests/${encodeURIComponent(vestId)}/update`,
+    payload,
+  );
+}
+
+export async function deleteRsuVest(vestId: number): Promise<{ status: string }> {
+  return postJson<{ status: string }>(`/api/rsu/vests/${encodeURIComponent(vestId)}/delete`, {});
+}
+
+export interface RunWithholdingPlanPayload {
+  target_year: number;
+  user_annual_salary_cents?: number;
+  spouse_annual_salary_cents?: number;
+  user_annual_401k_cents?: number;
+  user_annual_hsa_cents?: number;
+  spouse_annual_retirement_cents?: number;
+  rsu_fed_supp_rate?: string;
+  rsu_ca_supp_rate?: string;
+  user_extra_fed_per_check_cents?: number;
+  spouse_extra_fed_per_check_cents?: number;
+  user_extra_ca_per_check_cents?: number;
+  spouse_extra_ca_per_check_cents?: number;
+  split_user_share_pct?: string;
+  scenario_price_cents?: number;
+}
+
+export async function runWithholdingPlan(
+  payload: RunWithholdingPlanPayload,
+): Promise<WithholdingPlanResponse> {
+  return postJson<WithholdingPlanResponse>('/api/withholding/plan', payload);
+}
+
+export async function getHouseholdSettings(): Promise<HouseholdSettingsResponse> {
+  return request<HouseholdSettingsResponse>('/api/settings/household');
+}
+
+export async function updateHouseholdSettings(
+  payload: HouseholdSettings,
+): Promise<HouseholdSettingsResponse> {
+  return postJson<HouseholdSettingsResponse>('/api/settings/household', payload);
+}

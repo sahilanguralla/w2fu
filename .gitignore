@@ -1,14 +1,10 @@
 .env
 .env.*
 !.env.example
-.venv/
 .superpowers/
 docs/superpowers/
-__pycache__/
-*.pyc
-*.py[cod]
-*$py.class
 node_modules/
+dist/
 static/ui.js
 data/
 *.log

@@ -1,34 +1,35 @@
-FROM node:24-alpine AS frontend
+FROM node:24-slim AS builder
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
-COPY frontend/src ./frontend/src
+COPY tsconfig.base.json tsconfig.server.json tsconfig.frontend.json ./
+COPY shared/ ./shared/
+COPY src/ ./src/
+COPY frontend/ ./frontend/
+COPY static/ ./static/
 RUN npm run build
 
-FROM python:3.12-slim
+FROM node:24-slim
 LABEL org.opencontainers.image.source="https://github.com/sahilanguralla/w2fu" \
       org.opencontainers.image.description="w2fu - self-hosted US Federal & multi-state tax workspace" \
       org.opencontainers.image.licenses="MIT"
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+ENV NODE_ENV=production
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
-    && useradd --uid 1000 --create-home app \
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts \
     && mkdir -p /data/cache \
-    && chown -R app:app /data \
+    && chown -R node:node /data \
     && chmod 0700 /data/cache
 
-COPY src/ ./src/
+COPY --from=builder /build/dist ./dist
 COPY static/ ./static/
-COPY --from=frontend /build/static/ui.js ./static/ui.js
+COPY --from=builder /build/static/ui.js ./static/ui.js
+COPY src/migrations/ ./src/migrations/
 
 EXPOSE 8080
 
-USER app
+USER node
 
-ENTRYPOINT ["python"]
-CMD ["-m", "src.webapp"]
+CMD ["node", "dist/src/webapp.js"]

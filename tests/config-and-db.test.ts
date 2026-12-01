@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+import { loadConfig, normalizeNextcloudPath } from '../src/config.js';
+import { Database, type PoolClientLike, type PoolFactory, type PoolLike } from '../src/db.js';
+
+describe('Config and Schema Tests', () => {
+  it('requires secrets without defaults', () => {
+    assert.throws(() => loadConfig({}), /DATABASE_PASSWORD/);
+  });
+
+  it('requires Nextcloud credentials without defaults', () => {
+    const base = {
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+    };
+    assert.throws(() => loadConfig(base), /NEXTCLOUD_URL/);
+    assert.throws(
+      () => loadConfig({ ...base, NEXTCLOUD_URL: 'https://nextcloud.example.com' }),
+      /NEXTCLOUD_USERNAME/,
+    );
+    assert.throws(
+      () =>
+        loadConfig({
+          ...base,
+          NEXTCLOUD_URL: 'https://nextcloud.example.com',
+          NEXTCLOUD_USERNAME: 'alice',
+        }),
+      /NEXTCLOUD_APP_PASSWORD/,
+    );
+  });
+
+  it('normalizes Nextcloud paths and rejects traversal', () => {
+    assert.equal(normalizeNextcloudPath('Taxes/2026/'), '/Taxes/2026');
+    assert.equal(normalizeNextcloudPath('/'), '/');
+    assert.equal(normalizeNextcloudPath('///Taxes//2026///'), '/Taxes/2026');
+
+    assert.throws(() => normalizeNextcloudPath('/Taxes/../etc'), /traversal/);
+    assert.throws(() => normalizeNextcloudPath('/Taxes/%2e%2e/etc'), /traversal/);
+    assert.throws(() => normalizeNextcloudPath('Taxes\\2026'), Error);
+    assert.throws(() => normalizeNextcloudPath(''), Error);
+  });
+
+  it('parses Nextcloud and LLM env vars', () => {
+    const cfg = loadConfig({
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+      NEXTCLOUD_URL: 'https://nextcloud.example.com/',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: 'Taxes',
+      CACHE_DIR: '/tmp/tax-cache',
+    });
+    assert.equal(cfg.nextcloudUrl, 'https://nextcloud.example.com');
+    assert.equal(cfg.nextcloudTaxPath, '/Taxes');
+    assert.equal(cfg.nextcloudSyncIntervalSeconds, 300);
+    assert.equal(cfg.llmFallbackEnabled, false);
+    assert.equal(cfg.llmFallbackModel, 'qwen2.5:7b');
+    assert.equal(cfg.ollamaBaseUrl, 'http://ollama:11434');
+    assert.equal(cfg.ollamaKeepAlive, '5m');
+    assert.equal(cfg.secureCookies, true);
+    assert.equal(cfg.listenHost, '127.0.0.1');
+    assert.equal(cfg.listenPort, 8080);
+    assert.ok(cfg.databaseDsn.includes('postgresql://w2fu_app:'));
+
+    const inspected = BunOrNodeInspect(cfg);
+    assert.ok(!inspected.includes('strong-db-password'));
+    assert.ok(!inspected.includes('app-pw'));
+  });
+
+  it('enforces HTTPS unless test flag is set', () => {
+    const base = {
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+      NEXTCLOUD_URL: 'http://127.0.0.1:8999',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: '/Taxes',
+    };
+    assert.throws(() => loadConfig(base), /https/);
+
+    const cfg = loadConfig({
+      ...base,
+      ALLOW_HTTP_NEXTCLOUD_FOR_TESTS: '1',
+      ALLOW_INSECURE_TEST_COOKIES: '1',
+    });
+    assert.equal(cfg.nextcloudUrl, 'http://127.0.0.1:8999');
+    assert.equal(cfg.secureCookies, false);
+  });
+
+  it('encodes special characters in database DSN', () => {
+    const cfg = loadConfig({
+      DATABASE_HOST: '127.0.0.1',
+      DATABASE_PORT: '5433',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'p@ss:word/with?special#chars',
+      NEXTCLOUD_URL: 'https://nextcloud.example.com',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: '/Taxes',
+    });
+    assert.equal(
+      cfg.databaseDsn,
+      'postgresql://w2fu_app:p%40ss%3Aword%2Fwith%3Fspecial%23chars@127.0.0.1:5433/w2fu',
+    );
+  });
+
+  it('contains Phase 1 and Phase 2 ready tables in 001_phase1_schema.sql', () => {
+    const sql = readFileSync('src/migrations/001_phase1_schema.sql', 'utf8');
+    for (const table of [
+      'users',
+      'sessions',
+      'accounts',
+      'documents',
+      'document_pages',
+      'sync_runs',
+      'line_items',
+      'tax_configs',
+      'rsu_grants',
+      'rsu_vests',
+      'estimated_payments',
+    ]) {
+      assert.ok(sql.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `Missing table ${table}`);
+    }
+  });
+
+  it('loads APP_ADMIN_* credentials fallback when ADMIN_* is empty', () => {
+    const base = {
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+      NEXTCLOUD_URL: 'https://nextcloud.example.com',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: '/Taxes',
+    };
+    const cfg = loadConfig({
+      ...base,
+      ADMIN_USERNAME: '',
+      ADMIN_PASSWORD: '',
+      APP_ADMIN_USERNAME: 'taxadmin',
+      APP_ADMIN_PASSWORD: 'very-secret-admin-pw-123',
+    });
+    assert.equal(cfg.adminUsername, 'taxadmin');
+    assert.equal(cfg.adminPassword, 'very-secret-admin-pw-123');
+    assert.ok(!BunOrNodeInspect(cfg).includes('very-secret-admin-pw-123'));
+
+    const overrideCfg = loadConfig({
+      ...base,
+      ADMIN_USERNAME: 'primaryadmin',
+      ADMIN_PASSWORD: 'primary-admin-password-123',
+      APP_ADMIN_USERNAME: 'taxadmin',
+      APP_ADMIN_PASSWORD: 'fallback-admin-password-123',
+    });
+    assert.equal(overrideCfg.adminUsername, 'primaryadmin');
+    assert.equal(overrideCfg.adminPassword, 'primary-admin-password-123');
+  });
+
+  it('exposes expected Database repository methods', () => {
+    const db = new Database('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu');
+    const expectedMethods = [
+      'initSchema',
+      'open',
+      'close',
+      'ensureAdminUser',
+      'getUserByUsername',
+      'createSession',
+      'getSessionByTokenHash',
+      'deleteUserSessions',
+      'upsertDocument',
+      'getDocument',
+      'getDocumentBySha256',
+      'getDocumentByNextcloudPath',
+      'listDocuments',
+      'markMissingDocuments',
+      'saveExtraction',
+      'getDocumentPages',
+      'updateDocumentTaxYear',
+      'createSyncRun',
+      'finishSyncRun',
+      'getLatestSyncRun',
+    ] as const;
+    for (const method of expectedMethods) {
+      assert.equal(
+        typeof (db as unknown as Record<string, unknown>)[method],
+        'function',
+        `Missing Database.${method}`,
+      );
+    }
+  });
+
+  it('rejects invalid UUIDs without creating pool or querying', async () => {
+    let poolCreated = 0;
+    const poolFactory: PoolFactory = () => {
+      poolCreated += 1;
+      throw new Error('Pool should not be created');
+    };
+    const db = new Database('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu', { poolFactory });
+
+    assert.equal(await db.getDocument('not-a-uuid'), null);
+    assert.deepEqual(await db.getDocumentPages('not-a-uuid'), []);
+    assert.equal(await db.updateDocumentTaxYear('not-a-uuid', 2026), false);
+    await assert.rejects(() => db.saveExtraction('not-a-uuid', [], 'error', 0, 0), Error);
+    assert.equal(poolCreated, 0);
+  });
+
+  it('uses lazy reentrant pool and parameterized queries', async () => {
+    const docUuid = randomUUID();
+    const fakeRow: Record<string, unknown> = {
+      id: docUuid,
+      sha256: 'a'.repeat(64),
+      nextcloud_path: '/Taxes/2026/pay.pdf',
+      original_filename: 'pay.pdf',
+    };
+
+    const queries: Array<{ sql: string; params: unknown[] | undefined }> = [];
+    let nextRow: Record<string, unknown> = fakeRow;
+    let poolCreateCount = 0;
+    let poolEndCount = 0;
+
+    const mockClient: PoolClientLike = {
+      async query(sql: string, params?: unknown[]) {
+        queries.push({ sql, params });
+        return { rows: [nextRow], rowCount: 1 };
+      },
+      release() {},
+    };
+
+    const mockPool: PoolLike = {
+      async connect() {
+        return mockClient;
+      },
+      async query(sql: string, params?: unknown[]) {
+        queries.push({ sql, params });
+        return { rows: [nextRow], rowCount: 1 };
+      },
+      async end() {
+        poolEndCount += 1;
+      },
+    };
+
+    const poolFactory: PoolFactory = () => {
+      poolCreateCount += 1;
+      return mockPool;
+    };
+
+    const db = new Database('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu', { poolFactory });
+    assert.equal(poolCreateCount, 0);
+
+    const res = await db.upsertDocument({
+      sha256: 'a'.repeat(64),
+      nextcloud_path: '/Taxes/2026/pay.pdf',
+      original_filename: 'pay.pdf',
+      cache_filename: `${randomUUID().replaceAll('-', '')}.pdf`,
+      size_bytes: 100,
+      tax_year: 2026,
+      folder_path: '/2026',
+      source: 'nextcloud',
+    });
+    assert.equal(poolCreateCount, 1);
+    assert.equal(res.id, docUuid);
+
+    const nonTxQueries = queries.filter(
+      (q) => q.sql !== 'BEGIN' && q.sql !== 'COMMIT' && q.sql !== 'ROLLBACK',
+    );
+    assert.equal(nonTxQueries.length, 2);
+    assert.ok(nonTxQueries[1]!.sql.includes('cache_filename = EXCLUDED.cache_filename'));
+
+    const docs = await db.listDocuments({
+      taxYear: 2026,
+      status: 'active',
+      includeArchived: false,
+    });
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0]!.id, docUuid);
+
+    const archived = await db.markMissingDocuments(new Set(['/Taxes/2026/other.pdf']));
+    assert.equal(archived, 1);
+
+    const sessExpires = new Date('2026-12-01T00:00:00Z');
+    nextRow = {
+      id: 1,
+      user_id: 1,
+      token_hash: 'th',
+      csrf_token: 'ct',
+      expires_at: sessExpires,
+      created_at: sessExpires,
+    };
+    const sess = await db.createSession(1, 'th', 'ct', sessExpires);
+    assert.equal(sess.csrf_token, 'ct');
+
+    await db.close();
+    assert.equal(poolEndCount, 1);
+    await db.getLatestSyncRun();
+    assert.equal(poolCreateCount, 2);
+  });
+});
+
+function BunOrNodeInspect(obj: unknown): string {
+  const sym = Symbol.for('nodejs.util.inspect.custom');
+  const fn = (obj as Record<symbol, (() => unknown) | undefined>)[sym];
+  return JSON.stringify(typeof fn === 'function' ? fn.call(obj) : obj);
+}

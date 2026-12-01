@@ -1,0 +1,913 @@
+// shared/types.ts — Locked API & Domain Contract between Express backend and React 19 frontend
+
+export type OwnerRole = 'user' | 'spouse' | 'joint';
+export type GrantOwnerRole = 'user' | 'spouse';
+export type TaxWrapper =
+  'taxable' | 'hsa' | 'tax_deferred_401k_ira' | 'roth' | '529' | 'credit_card';
+export type FilingStatus = 'mfj' | 'single' | 'mfs' | 'hoh';
+export type DocumentSource = 'nextcloud' | 'ui_upload';
+export type DocumentStatus = 'active' | 'archived_missing_in_nextcloud';
+export type ExtractionStatus =
+  'pending' | 'extracted' | 'scanned_no_text' | 'encrypted_pdf' | 'error';
+export type ParseStatus =
+  'pending' | 'parsed' | 'needs_confirmation' | 'unmatched' | 'unreadable_scan' | 'error';
+export type AmountScope = 'period' | 'ytd' | 'annual' | 'informational';
+export type ConfidenceStatus = 'confirmed' | 'needs_confirmation' | 'overridden' | 'excluded';
+export type ReconciliationStatus =
+  | 'active'
+  | 'superseded_by_w2'
+  | 'superseded_by_1099'
+  | 'superseded_by_newer_ytd'
+  | 'matched_rsu_dedup'
+  | 'excluded_wrapper'
+  | 'excluded_user';
+export type VestStatus = 'vested' | 'projected';
+export type WarningSeverity = 'info' | 'warning' | 'error';
+export type QuarterStatus = 'covered' | 'upcoming' | 'past_due_shortfall';
+export type StateEngineKind = 'built_in' | 'flat' | 'custom' | 'no_income_tax';
+export type StateRole = 'resident' | 'non_resident';
+
+export interface ApiErrorResponse {
+  error: string;
+}
+
+// --- Auth ---
+export interface AuthSessionResponse {
+  username: string;
+  csrf_token: string;
+}
+
+// --- Sync & Nextcloud ---
+export interface SyncRunStats {
+  discovered?: number;
+  added?: number;
+  updated?: number;
+  unchanged?: number;
+  deduplicated?: number;
+  archived?: number;
+  errors?: number;
+}
+
+export interface SyncRunRecord {
+  id: number;
+  trigger: string;
+  status: 'running' | 'success' | 'error';
+  stats_json: SyncRunStats;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface NextcloudConnectionStatus {
+  reachable: boolean;
+  status: string;
+  http_status: number | null;
+  tax_path: string;
+  error?: string;
+}
+
+export interface NextcloudConfigResponse {
+  nextcloud_url: string;
+  nextcloud_tax_path: string;
+  sync_interval_seconds: number;
+  llm_fallback_enabled: boolean;
+  llm_fallback_model: string;
+  latest_sync_run: SyncRunRecord | null;
+  connection?: NextcloudConnectionStatus;
+}
+
+export interface SyncRunResult {
+  run_id: number;
+  status: 'success' | 'error';
+  error?: string;
+  discovered: number;
+  added: number;
+  updated: number;
+  unchanged: number;
+  deduplicated: number;
+  archived: number;
+  errors: number;
+}
+
+// --- Warnings & Arithmetic Checks ---
+export interface DomainWarning {
+  code: string;
+  severity: WarningSeverity;
+  title?: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface ArithmeticCheck {
+  check: string;
+  expected_cents?: number;
+  actual_cents?: number;
+  diff_cents?: number;
+  passed: boolean;
+  [key: string]: unknown;
+}
+
+// --- Documents & Pages ---
+export type PdfTableCell = string | null;
+export type PdfTable = PdfTableCell[][];
+
+export interface DocumentPageRecord {
+  id?: number;
+  document_id?: string;
+  page_number: number;
+  raw_text: string;
+  tables_json: PdfTable[];
+  created_at?: string;
+}
+
+export interface DocumentRecord {
+  id: string;
+  sha256: string;
+  nextcloud_path: string | null;
+  nextcloud_etag: string | null;
+  original_filename: string;
+  cache_filename: string;
+  size_bytes: number;
+  tax_year: number | null;
+  folder_path: string;
+  source: DocumentSource;
+  status: DocumentStatus;
+  extraction_status: ExtractionStatus;
+  page_count: number;
+  text_char_count: number;
+  extraction_error: string | null;
+  account_id: number | null;
+  last_synced_at: string | null;
+  doc_owner: OwnerRole | null;
+  doc_category: string | null;
+  institution: string | null;
+  parser_name: string | null;
+  parser_version: string | null;
+  parse_status: ParseStatus;
+  parse_metadata_json: Record<string, unknown>;
+  parsed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentUploadResponse extends DocumentRecord {
+  duplicate: boolean;
+}
+
+export interface DocumentDetailResponse {
+  document: DocumentRecord;
+  pages: DocumentPageRecord[];
+  masked: boolean;
+}
+
+// --- Parsing & Line Items ---
+export interface ParseResultSummary {
+  parser_name: string;
+  parser_version: string;
+  doc_category: string;
+  doc_owner: OwnerRole | null;
+  tax_year: number | null;
+  institution: string;
+  account_id: number | null;
+  confidence: number;
+  parse_status: ParseStatus;
+  suggested_folder_category: string;
+  suggested_filename: string | null;
+}
+
+export interface ParseDocumentResponse {
+  document: DocumentRecord;
+  parse_result_summary: ParseResultSummary;
+  line_items_count: number;
+  warnings: DomainWarning[];
+}
+
+export interface ParseAllResponse {
+  total: number;
+  parsed: number;
+  skipped: number;
+  errors: Array<{ document_id: string; error: string }>;
+  reconciled_years: number[];
+  results: ParseDocumentResponse[];
+}
+
+export interface LineItemRecord {
+  id: number;
+  document_id: string;
+  account_id: number | null;
+  tax_year: number;
+  page_number: number | null;
+  category: string;
+  label: string;
+  raw_line: string | null;
+  amount_cents: number;
+  owner: OwnerRole;
+  jurisdiction: string;
+  state_code: string | null;
+  taxable_fed: boolean;
+  taxable_ca: boolean;
+  taxable_ny: boolean;
+  taxable_fica: boolean;
+  amount_scope: AmountScope;
+  pay_period_start: string | null;
+  pay_period_end: string | null;
+  parser_tier: string;
+  confidence_status: ConfidenceStatus;
+  reconciliation_status: ReconciliationStatus;
+  reconciliation_note: string | null;
+  explanation: string | null;
+  statement_date: string | null;
+  source_metadata_json: Record<string, unknown>;
+  original_amount_cents: number | null;
+  original_category: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentLineItemsResponse {
+  document: DocumentRecord;
+  line_items: LineItemRecord[];
+  masked: boolean;
+}
+
+export interface LineItemOverrideRequest {
+  amount_cents?: number | null;
+  category?: string | null;
+  taxable_fed?: boolean | null;
+  taxable_ca?: boolean | null;
+  taxable_ny?: boolean | null;
+  taxable_fica?: boolean | null;
+  exclude?: boolean | null;
+  reason?: string;
+}
+
+export interface LineItemAuditRecord {
+  id: number;
+  line_item_id: number;
+  user_id: number | null;
+  username?: string | null;
+  action: string;
+  before_json: Record<string, unknown>;
+  after_json: Record<string, unknown>;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface LineItemProvenanceResponse {
+  line_item: LineItemRecord;
+  document: DocumentRecord | null;
+  account: AccountRecord | null;
+  audit_trail: LineItemAuditRecord[];
+  masked: boolean;
+}
+
+// --- Accounts & Label Mappings ---
+export interface AccountRecord {
+  id: number;
+  institution: string;
+  account_label: string;
+  account_last4: string;
+  owner: OwnerRole;
+  tax_wrapper: TaxWrapper;
+  plan_number: string;
+  is_active: boolean;
+  assumptions_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LabelMappingRecord {
+  id: number;
+  institution: string;
+  raw_label: string;
+  mapped_category: string;
+  taxable_fed: boolean;
+  taxable_ca: boolean;
+  taxable_ny: boolean;
+  taxable_fica: boolean;
+  explanation: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// --- Auto-Filing ---
+export interface AutoFilingPreviewItem {
+  document_id: string;
+  original_filename: string | null;
+  current_path: string;
+  target_path: string;
+  target_relative_path: string;
+  tax_year: number | null;
+  doc_owner: OwnerRole | null;
+  doc_category: string | null;
+  action: 'move' | 'needs_review' | 'noop';
+  reason: string;
+}
+
+export interface AutoFilingApplyResponse {
+  moved_count: number;
+  needs_review_count: number;
+  skipped_count: number;
+  error_count: number;
+  moved: Array<{
+    document_id: string;
+    action: 'move' | 'needs_review';
+    from_path: string;
+    to_path: string;
+    move_log_id: number;
+    document: DocumentRecord | null;
+  }>;
+  errors: Array<{
+    document_id: string;
+    from_path: string;
+    target_relative_path: string;
+    error: string;
+  }>;
+}
+
+export interface MoveLogRecord {
+  id: number;
+  document_id: string;
+  original_filename?: string | null;
+  from_path: string;
+  to_path: string;
+  reason: string;
+  status: 'moved' | 'undone';
+  undone_at: string | null;
+  initiated_by: string;
+  created_at: string;
+}
+
+export interface AutoFilingUndoResponse {
+  move_log: MoveLogRecord | null;
+  document: DocumentRecord | null;
+  restored_path: string;
+  initiated_by: string;
+}
+
+// --- Household Settings & Multi-State ---
+export interface StateCatalogEntry {
+  code: string;
+  name: string;
+  has_income_tax: boolean;
+  engine: StateEngineKind;
+  default_flat_rate: number;
+  default_std_deduction_single: number;
+  default_std_deduction_mfj: number;
+  supports_sdi?: boolean;
+}
+
+export interface CustomStateBracket {
+  up_to: number | null;
+  rate: number;
+}
+
+export interface CustomStateConfig {
+  rate_mode: 'default' | 'flat' | 'brackets';
+  standard_deduction?: number;
+  flat_rate?: number;
+  brackets?: CustomStateBracket[];
+  sdi_rate?: number;
+  sdi_wage_cap?: number;
+}
+
+export interface OwnerProfile {
+  display_name: string;
+  keywords: string[];
+}
+
+export interface HouseholdStateSettings {
+  mode: 'auto' | 'custom';
+  resident_state: string | null;
+  non_resident_states: string[];
+  custom_state_configs: Record<string, CustomStateConfig>;
+}
+
+export interface HouseholdSettings {
+  owners: Record<OwnerRole, OwnerProfile>;
+  filing_status: FilingStatus;
+  state_settings: HouseholdStateSettings;
+  nextcloud_tax_root: string;
+}
+
+export interface StateResolution {
+  mode: 'auto' | 'custom';
+  resident_state: string | null;
+  effective_resident_state: string | null;
+  non_resident_states: string[];
+  detected_states: string[];
+  active_states: string[];
+  roles: Record<string, StateRole>;
+}
+
+export interface HouseholdSettingsResponse extends StateResolution {
+  settings: HouseholdSettings;
+  state_catalog: StateCatalogEntry[];
+}
+
+// --- Tax Config, Prior Year, Estimated Payments ---
+export type TaxBracketPair = [number | null, string];
+
+export interface TaxConfig {
+  tax_year: number;
+  filing_status: string;
+  fed_std_deduction_cents: number;
+  fed_ordinary_brackets: TaxBracketPair[];
+  fed_ltcg_brackets: TaxBracketPair[];
+  fed_niit_threshold_cents: number;
+  fed_niit_rate: string;
+  fed_addl_medicare_threshold_cents: number;
+  fed_addl_medicare_rate: string;
+  oasdi_wage_base_cents: number;
+  oasdi_rate: string;
+  medicare_rate: string;
+  fed_quarterly_weights: [string, string, string, string];
+  ca_std_deduction_cents: number;
+  ca_brackets: TaxBracketPair[];
+  ca_mental_health_threshold_cents: number;
+  ca_mental_health_rate: string;
+  ca_personal_exemption_credit_cents: number;
+  ca_exemption_phaseout_agi_cents: number;
+  ca_exemption_reduction_per_step_cents: number;
+  ca_exemption_step_cents: number;
+  ca_high_income_safe_harbor_agi_cents: number;
+  ca_sdi_rate: string;
+  ca_quarterly_weights: [string, string, string, string];
+  ny_std_deduction_cents: number;
+  ny_brackets: TaxBracketPair[];
+  ny_recapture_agi_threshold_cents: number;
+  ny_quarterly_weights: [string, string, string, string];
+  derived_from_year: number | null;
+  derived_note?: string;
+  uncertain_fields: string[];
+  fed_cap_loss_limit_cents?: number;
+  ca_cap_loss_limit_cents?: number;
+  prior_year_high_income_agi_cents?: number;
+  safe_harbor_high_income_pct?: string;
+}
+
+export interface TaxConfigResponse {
+  tax_year: number;
+  config: TaxConfig;
+  is_default: boolean;
+}
+
+export interface PriorYearReturnRecord {
+  tax_year: number;
+  filing_status: string;
+  fed_agi_cents: number;
+  fed_total_tax_cents: number;
+  ca_agi_cents: number;
+  ca_total_tax_cents: number;
+  ny_agi_cents: number;
+  ny_total_tax_cents: number;
+  fed_cap_loss_carryforward_cents: number;
+  ca_cap_loss_carryforward_cents: number;
+  state_returns_json: Record<string, { agi_cents?: number; total_tax_cents?: number }>;
+  source_document_id: string | null;
+  confirmed: boolean;
+  notes: string | null;
+  updated_at?: string;
+}
+
+export interface EstimatedPaymentRecord {
+  id: number;
+  tax_year: number;
+  jurisdiction: string;
+  payment_date: string;
+  amount_cents: number;
+  quarter: number | null;
+  notes: string | null;
+  created_at: string;
+}
+
+// --- RSU Grants & Vests ---
+export interface RsuVestRecord {
+  id: number;
+  grant_id: number;
+  vest_date: string;
+  shares: string;
+  status: VestStatus;
+  actual_fmv_cents: number | null;
+  actual_gross_cents: number | null;
+  tax_shares_sold: string | null;
+  net_shares: string | null;
+  sale_price_cents: number | null;
+  total_taxes_cents: number | null;
+  reconciled_document_id: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RsuGrantRecord {
+  id: number;
+  grant_label: string;
+  ticker: string;
+  owner: GrantOwnerRole;
+  employer: string;
+  assumed_share_price_cents: number | null;
+  ny_allocation_pct: string;
+  ca_allocation_pct: string;
+  ny_workdays: number | null;
+  total_workdays: number | null;
+  grant_date: string | null;
+  state_allocations_json: Record<string, number | string>;
+  notes: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EnrichedRsuGrant extends RsuGrantRecord {
+  effective_ca_pct: string;
+  effective_ny_pct: string;
+  vests: RsuVestRecord[];
+}
+
+export interface RsuVestProjectionEvent {
+  id: number | null | undefined;
+  grant_id: number | null | undefined;
+  grant_label: string;
+  ticker: string;
+  owner: string;
+  vest_date: string;
+  shares: string;
+  status: VestStatus;
+  price_cents: number;
+  gross_cents: number;
+  ca_allocation_pct: string;
+  ny_allocation_pct: string;
+  ca_sourced_cents: number;
+  ny_sourced_cents: number;
+  actual_total_taxes_cents: number | null;
+  projected_fed_wh_cents: number;
+  projected_ca_wh_cents: number;
+  projected_ny_wh_cents: number;
+  total_taxes_cents: number;
+}
+
+export interface RsuYearProjection {
+  tax_year: number;
+  total_gross_cents: number;
+  vested_gross_cents: number;
+  projected_gross_cents: number;
+  user_gross_cents: number;
+  spouse_gross_cents: number;
+  ny_sourced_cents: number;
+  ca_sourced_cents: number;
+  actual_total_taxes_cents: number;
+  projected_fed_wh_cents: number;
+  projected_ca_wh_cents: number;
+  projected_ny_wh_cents: number;
+  total_projected_wh_cents: number;
+  vest_events: RsuVestProjectionEvent[];
+}
+
+// --- Annual Tax Engine, Quarterly Plan, Waterfall & Withholding ---
+export interface FederalTaxResult {
+  wages_cents: number;
+  taxable_interest_cents: number;
+  us_treasury_interest_cents: number;
+  tax_exempt_interest_cents: number;
+  ordinary_dividends_cents: number;
+  qualified_dividends_cents: number;
+  non_qualified_dividends_cents: number;
+  short_term_cap_gain_cents: number;
+  long_term_cap_gain_cents: number;
+  cap_loss_carryforward_used_cents: number;
+  net_cap_gain_in_agi_cents: number;
+  remaining_cap_loss_carryforward_cents: number;
+  agi_cents: number;
+  std_deduction_cents: number;
+  taxable_income_cents: number;
+  ordinary_taxable_income_cents: number;
+  preferential_income_cents: number;
+  ordinary_tax_cents: number;
+  ltcg_tax_cents: number;
+  regular_tax_before_credits_cents: number;
+  foreign_tax_credit_applied_cents: number;
+  income_tax_after_credits_cents: number;
+  addl_medicare_wages_cents: number;
+  addl_medicare_tax_cents: number;
+  nii_cents: number;
+  niit_base_cents: number;
+  niit_tax_cents: number;
+  total_tax_cents: number;
+  withheld_cents: number;
+  excess_oasdi_credit_cents: number;
+  balance_due_cents: number;
+}
+
+export interface CaliforniaTaxResult {
+  state_code: 'CA';
+  state_name: 'California';
+  role: StateRole;
+  engine_type: 'built_in';
+  has_income_tax: true;
+  needs_configuration: false;
+  agi_cents: number;
+  cap_gain_in_agi_cents: number;
+  cap_loss_diff_cents: number;
+  remaining_cap_loss_carryforward_cents: number;
+  hsa_addback_cents: number;
+  ca_commuter_addback_cents: number;
+  std_deduction_cents: number;
+  taxable_income_cents: number;
+  schedule_y_tax_cents: number;
+  personal_exemption_base_cents: number;
+  personal_exemption_credit_cents: number;
+  regular_tax_after_exemption_cents: number;
+  mental_health_tax_cents: number;
+  tax_before_ostc_cents: number;
+  double_taxed_income_cents: number;
+  ostc_ny_tax_on_double_taxed_cents: number;
+  ostc_ca_proportional_tax_cents: number;
+  ostc_cents: number;
+  total_tax_cents: number;
+  casdi_tax_cents: number;
+  casdi_withheld_cents: number;
+  withheld_cents: number;
+  balance_due_cents: number;
+  notes: string;
+}
+
+export interface NewYorkTaxResult {
+  state_code: 'NY';
+  state_name: 'New York';
+  role: StateRole;
+  engine_type: 'built_in';
+  has_income_tax: true;
+  needs_configuration: false;
+  agi_cents: number;
+  ny_sourced_wages_cents: number;
+  std_deduction_cents: number;
+  taxable_income_cents: number;
+  base_taxable_income_cents: number;
+  progressive_tax_cents: number;
+  recapture_tax_cents: number;
+  base_total_tax_cents: number;
+  ny_income_pct: string;
+  total_tax_cents: number;
+  withheld_cents: number;
+  balance_due_cents: number;
+  notes: string;
+}
+
+export interface GenericStateTaxResult {
+  state_code: string;
+  state_name: string;
+  role: StateRole;
+  engine_type: string;
+  has_income_tax: boolean;
+  needs_configuration: boolean;
+  agi_cents: number;
+  std_deduction_cents: number;
+  taxable_income_cents: number;
+  income_tax_cents: number;
+  sdi_tax_cents: number;
+  total_tax_cents: number;
+  withheld_cents: number;
+  balance_due_cents: number;
+  effective_rate: number;
+  marginal_rate: number;
+  notes: string;
+}
+
+export type AnyStateTaxResult = CaliforniaTaxResult | NewYorkTaxResult | GenericStateTaxResult;
+
+export interface PayrollTaxResult {
+  oasdi_wage_base_cents: number;
+  user_oasdi_wages_cents: number;
+  spouse_oasdi_wages_cents: number;
+  user_oasdi_tax_cents: number;
+  spouse_oasdi_tax_cents: number;
+  total_oasdi_tax_cents: number;
+  oasdi_withheld_cents: number;
+  excess_oasdi_withheld_cents: number;
+  user_medicare_wages_cents: number;
+  spouse_medicare_wages_cents: number;
+  combined_medicare_wages_cents: number;
+  base_medicare_tax_cents: number;
+  addl_medicare_tax_cents: number;
+  total_medicare_tax_cents: number;
+  medicare_withheld_cents: number;
+  medicare_withholding_diff_cents: number;
+  user_casdi_wages_cents: number;
+  spouse_casdi_wages_cents: number;
+  user_casdi_tax_cents: number;
+  spouse_casdi_tax_cents: number;
+  total_casdi_tax_cents: number;
+  casdi_withheld_cents: number;
+  casdi_withholding_diff_cents: number;
+}
+
+export interface AnnualTaxesResult {
+  tax_year: number;
+  filing_status: string;
+  active_states: string[];
+  resident_state: string | null;
+  federal: FederalTaxResult;
+  payroll: PayrollTaxResult;
+  states: Record<string, AnyStateTaxResult>;
+  combined: {
+    total_income_tax_cents: number;
+    total_withheld_cents: number;
+    total_balance_due_cents: number;
+  };
+  california?: CaliforniaTaxResult;
+  new_york?: NewYorkTaxResult;
+}
+
+export interface QuarterlyInstallmentRow {
+  quarter: number;
+  due_date: string;
+  weight: string;
+  is_past_due: boolean;
+  is_remaining: boolean;
+  period_required_cents: number;
+  required_cumulative_cents: number;
+  withholding_period_cents: number;
+  withholding_cumulative_cents: number;
+  direct_payments_period_cents: number;
+  direct_payments_cumulative_cents: number;
+  credited_cumulative_cents: number;
+  cumulative_shortfall_cents: number;
+  cumulative_overpayment_cents: number;
+  cumulative_catchup_cents: number;
+  even_remaining_split_cents: number;
+  status: QuarterStatus;
+}
+
+export interface QuarterlyModePlan {
+  annual_target_cents: number;
+  rule_used: string;
+  annual_remaining_shortfall_cents: number;
+  next_unpaid_quarter: number | null;
+  cumulative_catchup_cents: number;
+  remaining_quarters: number[];
+  even_remaining_split_cents: number;
+  quarters: QuarterlyInstallmentRow[];
+}
+
+export interface ScheduleAIQuarterRow {
+  quarter: number;
+  period_start: string;
+  period_end: string;
+  annualization_factor: string;
+  annualized_agi_cents: number;
+  annualized_total_tax_cents: number;
+  cumulative_pct: string;
+  annualized_cumulative_cents: number;
+  effective_cumulative_cents: number;
+  credited_cumulative_cents: number;
+  cumulative_shortfall_cents: number;
+}
+
+export interface ScheduleAIResult {
+  has_dated_events: boolean;
+  quarters: ScheduleAIQuarterRow[];
+}
+
+export interface JurisdictionQuarterlyPlan {
+  jurisdiction: string;
+  state_code: string | null;
+  state_name: string;
+  current_total_tax_cents: number;
+  prior_total_tax_cents: number | null;
+  withheld_cents: number;
+  direct_payments_total_cents: number;
+  quarterly_weights: string[];
+  safe_harbor: QuarterlyModePlan;
+  projected_actual: QuarterlyModePlan;
+  schedule_ai: ScheduleAIResult | null;
+}
+
+export interface QuarterlyPlanResult {
+  tax_year: number;
+  as_of_date: string;
+  prior_year_missing: boolean;
+  ca_high_income_rule_applied: boolean;
+  schedule_ai_enabled: boolean;
+  active_states: string[];
+  jurisdictions: Record<string, JurisdictionQuarterlyPlan>;
+  states: Record<string, JurisdictionQuarterlyPlan>;
+}
+
+export interface TaxSummaryResponse {
+  tax_year: number;
+  annual: AnnualTaxesResult;
+  quarterly: QuarterlyPlanResult;
+  rsu_projection: RsuYearProjection;
+  reconciliation_warnings: DomainWarning[];
+  metrics: Record<string, unknown>;
+  state_summary: StateResolution;
+  household_settings: HouseholdSettings;
+  inputs_summary: Record<string, number>;
+  prior_year_return: PriorYearReturnRecord | null;
+  estimated_payments: EstimatedPaymentRecord[];
+  tax_config: TaxConfig;
+}
+
+export interface WaterfallLineItem {
+  id: number;
+  document_id: string;
+  document_filename: string;
+  page_number: number | null;
+  category: string | null;
+  label: string | null;
+  amount_cents: number;
+  owner: OwnerRole | null;
+  amount_scope: AmountScope | null;
+  taxable_fed: boolean;
+  taxable_ca: boolean;
+  taxable_ny: boolean;
+  taxable_fica: boolean;
+  parser_tier: string | null;
+  confidence_status: ConfidenceStatus | null;
+  reconciliation_status: ReconciliationStatus | null;
+  reconciliation_note: string | null;
+  explanation: string | null;
+}
+
+export interface WaterfallStage {
+  stage_key: string;
+  title: string;
+  active_total_cents: number;
+  items: WaterfallLineItem[];
+}
+
+export interface TaxWaterfallResponse {
+  tax_year: number;
+  stages: WaterfallStage[];
+  reconciliation_warnings: DomainWarning[];
+}
+
+export interface EarnerBaseline {
+  found: boolean;
+  institution: string;
+  pay_periods_per_year: number;
+  latest_pay_period_end: string | null;
+  latest_statement_date: string | null;
+  pay_period_label?: string | null;
+  agency_unit?: string | null;
+  document_id: string | null;
+  regular_salary_cents: number;
+  annual_salary_cents: number;
+  withholding_fed_cents: number;
+  withholding_fed_extra_cents: number;
+  withholding_ca_cents: number;
+  pretax_401k_cents: number;
+  pretax_sec125_cents: number;
+  pretax_hsa_cents: number;
+  pretax_commuter_cents: number;
+  withholding_casdi_cents?: number;
+  casdi_covered?: boolean;
+  withholding_elections: Record<string, unknown> | null;
+}
+
+export interface WithholdingRecommendation {
+  target_cents: number;
+  rule_used: string;
+  baseline_withheld_cents: number;
+  configured_extra_withheld_cents: number;
+  projected_withheld_cents: number;
+  gap_cents: number;
+  remaining_gap_cents: number;
+  overwithheld_cents: number;
+  user_annual_extra_cents: number;
+  spouse_annual_extra_cents: number;
+  user_additional_annual_cents: number;
+  spouse_additional_annual_cents: number;
+  user_additional_per_check_cents: number;
+  spouse_additional_per_check_cents: number;
+  user_w4_step4c_per_check_cents?: number;
+  spouse_w4_step4c_per_check_cents?: number;
+  user_de4_extra_per_check_cents?: number;
+  spouse_de4_extra_per_check_cents?: number;
+  recommendation?: string;
+}
+
+export interface WithholdingPlanResponse {
+  target_year: number;
+  active_states: string[];
+  prior_year_missing: boolean;
+  ca_high_income_rule_applied: boolean;
+  split_user_share_pct: string;
+  paychecks_per_year: { user: number; spouse: number };
+  projected_income: Record<string, number>;
+  projected_withholding: {
+    rsu_rates: { fed: string; ca: string; ny: string };
+    federal: Record<string, number>;
+    california?: Record<string, number>;
+    new_york?: Record<string, number>;
+    [stateCode: string]: Record<string, number | string> | undefined;
+  };
+  annual_taxes: AnnualTaxesResult;
+  targets: {
+    safe_harbor: Record<string, WithholdingRecommendation>;
+    zero_april_balance: Record<string, WithholdingRecommendation>;
+  };
+  baselines: { user: EarnerBaseline; spouse: EarnerBaseline };
+  rsu_projection: RsuYearProjection;
+  state_summary: StateResolution;
+  household_settings: HouseholdSettings;
+}

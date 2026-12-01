@@ -1,31 +1,13 @@
 #!/usr/bin/env sh
 set -eu
 
-# 1. Auto-format staged JS/JSX/JSON/YAML/MD files
+# 1. Auto-format staged TS/TSX/JS/JSX/JSON/YAML/MD files
 npx --no -- lint-staged
 
 # 2. Fast safety & syntax checks on staged files
-python3 scripts/repo_checks.py --staged
+node scripts/repo-checks.ts --staged
 
-# 3. Full Python unit test suite
-if [ -x ".venv/bin/python" ]; then
-  PYTHON_BIN=".venv/bin/python"
-elif [ -x "venv/bin/python" ]; then
-  PYTHON_BIN="venv/bin/python"
-else
-  PYTHON_BIN="python3"
-fi
-
-if "$PYTHON_BIN" -c "import aiohttp, psycopg, argon2, pdfplumber" >/dev/null 2>&1; then
-  echo "Running Python unit tests..."
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. "$PYTHON_BIN" -m unittest discover -s tests -p "test_*.py"
-else
-  echo "Error: Python test dependencies not found (checked $PYTHON_BIN)." >&2
-  echo "Set up the virtualenv first: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
-  echo "(Or bypass once with: git commit --no-verify)" >&2
-  exit 1
-fi
-
-# 4. Full frontend build and test suite
-echo "Running frontend build and tests..."
+# 3. Typecheck, build, and full backend + frontend test suites
+echo "Running TypeScript typecheck, build, and tests..."
+npm run typecheck
 npm run build && npm test

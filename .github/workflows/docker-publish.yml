@@ -42,11 +42,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
@@ -58,7 +53,10 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run repository safety and syntax checks
-        run: python3 scripts/repo_checks.py --all
+        run: npm run check:repo
+
+      - name: Check TypeScript types
+        run: npm run typecheck
 
       - name: Check formatting with Prettier
         run: npm run format:check
@@ -69,17 +67,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
@@ -87,17 +74,12 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Build and test frontend
+      - name: Build and run TypeScript test suites
         run: |
           npm ci --ignore-scripts
+          npm run typecheck
           npm run build
           npm test
-
-      - name: Run Python unit tests
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONPATH: .
-        run: python -m unittest discover -s tests -p "test_*.py" -v
 
   release-please:
     needs: [lint, test]

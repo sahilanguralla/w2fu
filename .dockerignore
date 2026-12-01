@@ -3,11 +3,8 @@
 .gitignore
 .env
 .env.*
-.venv
 .superpowers
-__pycache__
-*.pyc
-*.pyo
+dist
 *.log
 static/ui.js
 tests

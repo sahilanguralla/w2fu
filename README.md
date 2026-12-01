@@ -6,7 +6,7 @@ Self-hosted US Federal and multi-state quarterly tax, reconciliation, and W-4 wi
 
 ## Implemented Features
 
-- **Document Ingestion & Provenance:** Syncs PDFs from a Nextcloud WebDAV folder or accepts browser uploads, extracts page text and tables locally via `pdfplumber`, stores exact page/line provenance with optional local Ollama Tier 2 fallback (`LLM_FALLBACK_ENABLED=true`), and lets you inspect or override individual line items with an audit log.
+- **Document Ingestion & Provenance:** Syncs PDFs from a Nextcloud WebDAV folder or accepts browser uploads, extracts page text and tables locally via `pdfjs-dist`, stores exact page/line provenance with optional local Ollama Tier 2 fallback (`LLM_FALLBACK_ENABLED=true`), and lets you inspect or override individual line items with an audit log.
 - **Deterministic Tier 1 Parsers:** Built-in parsers for Form W-2, prior-year tax returns (Form 1040, CA Form 540, NY Form IT-203), Workday payslips, Cal Employee Connect payslips, Shareworks RSU quarterly statements and 1099-B summaries, Fidelity Consolidated 1099 & NetBenefits 401(k), Wealthfront Consolidated 1099, Chase 1099-INT, and Apple Savings / Card statements.
 - **Reconciliation & Deduplication:** Automatically ranks authoritative sources so income and withholding are not double-counted (W-2 supersedes YTD payslips, latest YTD supersedes earlier YTD/monthly payslips, 1099s supersede monthly bank/brokerage statements, and RSU vest income reconciles against YTD payslips and W-2s).
 - **Auto-Detected & Configurable Multi-State Support:** Automatically detects active states from W-2 Box 15–17, payslips, prior-year returns, and RSU allocations, with full manual overrides in Settings.
@@ -70,29 +70,27 @@ By default (`mode: "auto"`), `w2fu` does not assume any state residency until do
 
 ## Development & Testing
 
-Backend unit tests (run using a Python 3.12+ virtualenv with `requirements.txt` installed):
-
-```bash
-python -m venv .venv
-.venv/bin/pip install -r requirements.txt
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-Frontend build and headless Chrome render/layout checks (requires Node.js 24+ and Google Chrome):
+`w2fu` runs on Node.js 24+ with an Express.js + PostgreSQL strict TypeScript backend (`src/`) and a React 19 + TypeScript UI bundled via `esbuild` (`frontend/src/` -> `static/ui.js`). Headless browser UI checks require Google Chrome (`/usr/bin/google-chrome` or `GOOGLE_CHROME_BIN`).
 
 ```bash
 npm ci
+npm run typecheck
 npm run build
 npm test
 ```
 
-Git hooks & formatting (`npm ci` / `npm install` activates Husky `pre-commit` checks—auto-formatting staged files with Prettier, safety/syntax checks, and full Python + frontend test suites—and `commit-msg` Conventional Commit linting):
+Additional repository checks, formatting, and local startup:
 
 ```bash
+npm run check:repo    # safety, secret-pattern, conflict-marker, and syntax checks
+npm run format:check  # check formatting with Prettier
+npm run format        # format TS/TSX/JS/JSON/YAML/MD files with Prettier
+npm run watch         # rebuild frontend UI bundle on change
+npm start             # run compiled Express server (dist/src/webapp.js)
 npm run commit        # interactive Commitizen prompt
-npm run format        # format JS/JSX/JSON/YAML/MD files with Prettier
-npm run format:check  # check formatting
 ```
+
+Git hooks (`npm ci` / `npm install` activates Husky `pre-commit` checks—auto-formatting staged files with Prettier, running `scripts/repo-checks.ts --staged`, `npm run typecheck`, `npm run build`, and `npm test`—and `commit-msg` Conventional Commit linting).
 
 ## Releases
 
