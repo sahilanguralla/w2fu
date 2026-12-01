@@ -225,10 +225,14 @@ export async function undoAutoFiling(moveId) {
 
 export async function getTaxSummary(
   taxYear,
-  { scenario_price_cents, schedule_ai, rsu_fed_rate, include_projected_rsus } = {}
+  { scenario_price_cents, schedule_ai, rsu_fed_rate, include_projected_rsus } = {},
 ) {
   const qs = new URLSearchParams();
-  if (scenario_price_cents !== undefined && scenario_price_cents !== null && scenario_price_cents !== '') {
+  if (
+    scenario_price_cents !== undefined &&
+    scenario_price_cents !== null &&
+    scenario_price_cents !== ''
+  ) {
     qs.set('scenario_price_cents', String(scenario_price_cents));
   }
   if (schedule_ai !== undefined) {

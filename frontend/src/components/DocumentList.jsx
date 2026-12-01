@@ -1,5 +1,10 @@
 import React from 'react';
-import { formatBytes, formatTimestamp, getConfidenceBadge, getExtractionBadge } from '../formatters.js';
+import {
+  formatBytes,
+  formatTimestamp,
+  getConfidenceBadge,
+  getExtractionBadge,
+} from '../formatters.js';
 
 const DEFAULT_OWNER_LABELS = {
   user: 'Primary',
@@ -53,8 +58,8 @@ export default function DocumentList({
                 latestRun.status === 'success'
                   ? 'badge-extracted'
                   : latestRun.status === 'error'
-                  ? 'badge-error'
-                  : ''
+                    ? 'badge-error'
+                    : ''
               }`}
             >
               {latestRun.status}
@@ -65,7 +70,8 @@ export default function DocumentList({
         </div>
 
         <div className="sync-meta-line">
-          Path: <span className="mono-value">{nextcloudConfig?.nextcloud_tax_path || '/Taxes'}</span>
+          Path:{' '}
+          <span className="mono-value">{nextcloudConfig?.nextcloud_tax_path || '/Taxes'}</span>
         </div>
 
         {conn ? (
@@ -155,7 +161,9 @@ export default function DocumentList({
             <span>Include archived</span>
           </label>
           <span className="doc-count-label">
-            {loading ? 'Loading...' : `${filteredDocs.length} document${filteredDocs.length === 1 ? '' : 's'}`}
+            {loading
+              ? 'Loading...'
+              : `${filteredDocs.length} document${filteredDocs.length === 1 ? '' : 's'}`}
           </span>
         </div>
       </div>

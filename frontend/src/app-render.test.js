@@ -118,10 +118,7 @@ async function stopChrome(chrome, browserCdp) {
   ]);
   if (!done && chrome.exitCode === null) {
     signal('SIGTERM');
-    await Promise.race([
-      exited,
-      new Promise((resolve) => setTimeout(resolve, 3000)),
-    ]);
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
   }
   if (chrome.exitCode === null) {
     signal('SIGKILL');
@@ -146,12 +143,29 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
           joint: { display_name: 'Joint', keywords: ['joint'] },
         },
         filing_status: 'mfj',
-        state_settings: { mode: 'auto', resident_state: null, non_resident_states: [], custom_state_configs: {} },
+        state_settings: {
+          mode: 'auto',
+          resident_state: null,
+          non_resident_states: [],
+          custom_state_configs: {},
+        },
         nextcloud_tax_root: '/Taxes',
       },
       state_catalog: [
-        { code: 'CA', name: 'California', has_income_tax: true, engine: 'built_in', default_flat_rate: 0.093 },
-        { code: 'TX', name: 'Texas', has_income_tax: false, engine: 'no_income_tax', default_flat_rate: 0.0 },
+        {
+          code: 'CA',
+          name: 'California',
+          has_income_tax: true,
+          engine: 'built_in',
+          default_flat_rate: 0.093,
+        },
+        {
+          code: 'TX',
+          name: 'Texas',
+          has_income_tax: false,
+          engine: 'no_income_tax',
+          default_flat_rate: 0.0,
+        },
       ],
       detected_states: [],
       active_states: [],
@@ -181,7 +195,12 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     '/api/accounts': { accounts: [] },
     '/api/prior-year/2025': { prior_year_return: null },
     '/api/tax-config/2026': {
-      config: { fed_ordinary_brackets: [], fed_ltcg_brackets: [], ca_brackets: [], ny_brackets: [] },
+      config: {
+        fed_ordinary_brackets: [],
+        fed_ltcg_brackets: [],
+        ca_brackets: [],
+        ny_brackets: [],
+      },
       is_default: true,
     },
     '/api/label-mappings': { label_mappings: [] },
@@ -194,26 +213,35 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     const path = reqUrl.pathname;
 
     if (path === '/') {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Connection': 'close' });
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' });
       response.end(indexHtml);
       return;
     }
     if (path === '/static/style.css') {
-      response.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Connection': 'close' });
+      response.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', Connection: 'close' });
       response.end(styleCss);
       return;
     }
     if (path === '/static/ui.js') {
-      response.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Connection': 'close' });
+      response.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        Connection: 'close',
+      });
       response.end(uiJs);
       return;
     }
     if (Object.prototype.hasOwnProperty.call(apiStubs, path)) {
-      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Connection': 'close' });
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        Connection: 'close',
+      });
       response.end(JSON.stringify(apiStubs[path]));
       return;
     }
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Connection': 'close' });
+    response.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      Connection: 'close',
+    });
     response.end('{}');
   });
 
@@ -237,7 +265,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
-    { detached: process.platform !== 'win32', stdio: 'ignore' }
+    { detached: process.platform !== 'win32', stdio: 'ignore' },
   );
   t.after(async () => {
     await stopChrome(chrome, browserCdp);
@@ -249,7 +277,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   browserCdp = await openCdp(browserInfo.webSocketDebuggerUrl);
   const targetResponse = await fetch(
     `http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
-    { method: 'PUT' }
+    { method: 'PUT' },
   );
   assert.equal(targetResponse.ok, true);
   const target = await targetResponse.json();
@@ -297,7 +325,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
-  assert.equal(ready, true, `App shell did not mount cleanly. Errors: ${JSON.stringify(uncaughtErrors)}`);
+  assert.equal(
+    ready,
+    true,
+    `App shell did not mount cleanly. Errors: ${JSON.stringify(uncaughtErrors)}`,
+  );
 
   for (let idx = 0; idx < 5; idx += 1) {
     await cdp.call('Runtime.evaluate', {
@@ -308,11 +340,12 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       expression: `(document.querySelector('#root')?.textContent || '').trim().length`,
       returnByValue: true,
     });
-    assert.ok(
-      (checkRes?.result?.value || 0) > 50,
-      `Tab ${idx} rendered empty root`
-    );
+    assert.ok((checkRes?.result?.value || 0) > 50, `Tab ${idx} rendered empty root`);
   }
 
-  assert.deepEqual(uncaughtErrors, [], `Expected 0 runtime/console errors, got: ${JSON.stringify(uncaughtErrors)}`);
+  assert.deepEqual(
+    uncaughtErrors,
+    [],
+    `Expected 0 runtime/console errors, got: ${JSON.stringify(uncaughtErrors)}`,
+  );
 });

@@ -152,7 +152,9 @@ function JurisdictionTargetCard({ title, jurisdiction, data, paychecks, ownerLab
         </div>
 
         {jurisdiction === 'federal' ? (
-          <div className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}>
+          <div
+            className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}
+          >
             <div>
               <strong>W-4 Step 4(c) Per-Check Target</strong>
               <div>
@@ -178,7 +180,9 @@ function JurisdictionTargetCard({ title, jurisdiction, data, paychecks, ownerLab
         ) : null}
 
         {jurisdiction === 'california' ? (
-          <div className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}>
+          <div
+            className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}
+          >
             <div>
               <strong>CA DE-4 Extra Per-Check Target</strong>
               <div>
@@ -204,7 +208,9 @@ function JurisdictionTargetCard({ title, jurisdiction, data, paychecks, ownerLab
         ) : null}
 
         {jurisdiction === 'new_york' ? (
-          <div className={data.remaining_gap_cents > 0 ? 'alert alert-warning' : 'alert alert-success'}>
+          <div
+            className={data.remaining_gap_cents > 0 ? 'alert alert-warning' : 'alert alert-success'}
+          >
             <div>
               <strong>NY Form IT-2105 Recommendation</strong>
               <div>{data.recommendation || 'No NY shortfall detected.'}</div>
@@ -212,13 +218,18 @@ function JurisdictionTargetCard({ title, jurisdiction, data, paychecks, ownerLab
           </div>
         ) : null}
 
-        {jurisdiction !== 'federal' && jurisdiction !== 'california' && jurisdiction !== 'new_york' ? (
-          <div className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}>
+        {jurisdiction !== 'federal' &&
+        jurisdiction !== 'california' &&
+        jurisdiction !== 'new_york' ? (
+          <div
+            className={data.remaining_gap_cents > 0 ? 'alert alert-info' : 'alert alert-success'}
+          >
             <div>
               <strong>{jurisdiction} State Target</strong>
               <div>
                 {data.remaining_gap_cents > 0
-                  ? data.recommendation || `Remaining gap: ${formatCurrency(data.remaining_gap_cents)}`
+                  ? data.recommendation ||
+                    `Remaining gap: ${formatCurrency(data.remaining_gap_cents)}`
                   : 'No additional state withholding needed.'}
               </div>
             </div>
@@ -263,10 +274,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
     const spouseBase = planData?.baselines?.spouse || {};
 
     setUserAnnualSalary(
-      formatDollarsInput(inc.user_annual_salary_cents ?? userBase.annual_salary_cents ?? 0)
+      formatDollarsInput(inc.user_annual_salary_cents ?? userBase.annual_salary_cents ?? 0),
     );
     setSpouseAnnualSalary(
-      formatDollarsInput(inc.spouse_annual_salary_cents ?? spouseBase.annual_salary_cents ?? 0)
+      formatDollarsInput(inc.spouse_annual_salary_cents ?? spouseBase.annual_salary_cents ?? 0),
     );
     setUserAnnual401k(formatDollarsInput(inc.user_annual_401k_cents ?? 0));
     setUserAnnualHsa(formatDollarsInput(inc.user_annual_hsa_cents ?? 0));
@@ -327,7 +338,7 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
       splitStrategy,
       userSalCents,
       spouseSalCents,
-      plan?.rsu_projection
+      plan?.rsu_projection,
     );
 
     setSubmitting(true);
@@ -369,10 +380,7 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
   const zeroApril = plan?.targets?.zero_april_balance || null;
   const activeStates = Array.isArray(plan?.active_states)
     ? plan.active_states
-    : [
-        ...(safeHarbor?.california ? ['CA'] : []),
-        ...(safeHarbor?.new_york ? ['NY'] : []),
-      ];
+    : [...(safeHarbor?.california ? ['CA'] : []), ...(safeHarbor?.new_york ? ['NY'] : [])];
   const caActive = activeStates.includes('CA');
   const nyActive = activeStates.includes('NY');
 
@@ -380,11 +388,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
     <section className="panel inspector-pane" aria-label="Next-Year Withholding Planner">
       <div className="inspector-header">
         <div className="inspector-title-group">
-          <h2 className="inspector-filename">
-            Next-Year W-4 &amp; State Withholding Planner
-          </h2>
+          <h2 className="inspector-filename">Next-Year W-4 &amp; State Withholding Planner</h2>
           <div className="inspector-path">
-            Empirical paycheck baselines from parsed payslips combined with projected RSU vesting and safe-harbor vs. $0 April balance targets.
+            Empirical paycheck baselines from parsed payslips combined with projected RSU vesting
+            and safe-harbor vs. $0 April balance targets.
           </div>
           {plan ? (
             <div className="doc-item-badges">
@@ -426,8 +433,8 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
         <div className="alert alert-warning" role="status">
           <span>
             <strong>California $1,000,000+ AGI Safe Harbor Rule Applied:</strong> Because projected
-            CA AGI is $1,000,000 or higher (MFJ), FTB eliminates the 110% prior-year safe harbor
-            and requires 90% of current-year projected California tax.
+            CA AGI is $1,000,000 or higher (MFJ), FTB eliminates the 110% prior-year safe harbor and
+            requires 90% of current-year projected California tax.
           </span>
         </div>
       ) : null}
@@ -471,9 +478,7 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                   </button>
                   <button
                     type="button"
-                    className={`segmented-btn ${
-                      goalView === 'both' ? 'segmented-btn-active' : ''
-                    }`}
+                    className={`segmented-btn ${goalView === 'both' ? 'segmented-btn-active' : ''}`}
                     onClick={() => setGoalView('both')}
                   >
                     Compare Both
@@ -494,7 +499,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                     <div className="two-col-grid">
                       <div className="target-card">
                         <div className="section-header-row">
-                          <strong>{userName} ({userChecks}/yr)</strong>
+                          <strong>
+                            {userName} ({userChecks}/yr)
+                          </strong>
                           <span className="badge badge-year">
                             {goalView === 'zero_april' ? '$0 April Target' : 'Safe Harbor Target'}
                           </span>
@@ -506,7 +513,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                               {formatCurrency(fedGoal.user_w4_step4c_per_check_cents)}
                             </div>
                             <div className="field-hint">
-                              Delta: {formatCurrency(fedGoal.user_additional_per_check_cents, { showSign: true })}
+                              Delta:{' '}
+                              {formatCurrency(fedGoal.user_additional_per_check_cents, {
+                                showSign: true,
+                              })}
                             </div>
                           </div>
                           {caGoal ? (
@@ -516,7 +526,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                                 {formatCurrency(caGoal.user_de4_extra_per_check_cents)}
                               </div>
                               <div className="field-hint">
-                                Delta: {formatCurrency(caGoal.user_additional_per_check_cents, { showSign: true })}
+                                Delta:{' '}
+                                {formatCurrency(caGoal.user_additional_per_check_cents, {
+                                  showSign: true,
+                                })}
                               </div>
                             </div>
                           ) : null}
@@ -525,7 +538,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
 
                       <div className="target-card">
                         <div className="section-header-row">
-                          <strong>{spouseName} ({spouseChecks}/yr)</strong>
+                          <strong>
+                            {spouseName} ({spouseChecks}/yr)
+                          </strong>
                           <span className="badge badge-year">
                             {goalView === 'zero_april' ? '$0 April Target' : 'Safe Harbor Target'}
                           </span>
@@ -537,7 +552,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                               {formatCurrency(fedGoal.spouse_w4_step4c_per_check_cents)}
                             </div>
                             <div className="field-hint">
-                              Delta: {formatCurrency(fedGoal.spouse_additional_per_check_cents, { showSign: true })}
+                              Delta:{' '}
+                              {formatCurrency(fedGoal.spouse_additional_per_check_cents, {
+                                showSign: true,
+                              })}
                             </div>
                           </div>
                           {caGoal ? (
@@ -547,7 +565,10 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                                 {formatCurrency(caGoal.spouse_de4_extra_per_check_cents)}
                               </div>
                               <div className="field-hint">
-                                Delta: {formatCurrency(caGoal.spouse_additional_per_check_cents, { showSign: true })}
+                                Delta:{' '}
+                                {formatCurrency(caGoal.spouse_additional_per_check_cents, {
+                                  showSign: true,
+                                })}
                               </div>
                             </div>
                           ) : null}
@@ -558,7 +579,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                     {nyGoal ? (
                       <div
                         className={
-                          nyGoal.remaining_gap_cents > 0 ? 'alert alert-warning' : 'alert alert-success'
+                          nyGoal.remaining_gap_cents > 0
+                            ? 'alert alert-warning'
+                            : 'alert alert-success'
                         }
                       >
                         <div>
@@ -711,7 +734,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
               </div>
 
               <div className="planner-subsection">
-                <div className="section-kicker">3. Extra Per-Check Elections &amp; Split Strategy</div>
+                <div className="section-kicker">
+                  3. Extra Per-Check Elections &amp; Split Strategy
+                </div>
                 <div className="meta-grid">
                   <div className="field-group">
                     <label className="field-label" htmlFor="wp-user-extra-fed">
@@ -804,8 +829,12 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
             <div className="two-col-grid">
               <div className="table-card">
                 <div className="table-card-header section-header-row">
-                  <span>{userName} — {userBase?.institution || 'Primary Employer'}</span>
-                  <span className={userBase?.found ? 'badge badge-extracted' : 'badge badge-scanned'}>
+                  <span>
+                    {userName} — {userBase?.institution || 'Primary Employer'}
+                  </span>
+                  <span
+                    className={userBase?.found ? 'badge badge-extracted' : 'badge badge-scanned'}
+                  >
                     {userBase?.found ? 'Payslip Detected' : 'No Payslips'}
                   </span>
                 </div>
@@ -866,7 +895,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
 
               <div className="table-card">
                 <div className="table-card-header section-header-row">
-                  <span>{spouseName} — {spouseBase?.institution || 'Spouse Employer'}</span>
+                  <span>
+                    {spouseName} — {spouseBase?.institution || 'Spouse Employer'}
+                  </span>
                   <span
                     className={spouseBase?.found ? 'badge badge-extracted' : 'badge badge-scanned'}
                   >
@@ -953,8 +984,8 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                   {goalView === 'both'
                     ? 'Safe Harbor vs. $0 April Balance'
                     : goalView === 'zero_april'
-                    ? '$0 April Balance'
-                    : 'Safe Harbor'}
+                      ? '$0 April Balance'
+                      : 'Safe Harbor'}
                   )
                 </h3>
               </div>
@@ -976,7 +1007,11 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                         return null;
                       }
                       const stTitle =
-                        st === 'CA' ? 'California' : st === 'NY' ? 'New York' : annualTaxes?.states?.[st]?.state_name || st;
+                        st === 'CA'
+                          ? 'California'
+                          : st === 'NY'
+                            ? 'New York'
+                            : annualTaxes?.states?.[st]?.state_name || st;
                       return (
                         <JurisdictionTargetCard
                           key={`sh-${st}`}
@@ -1008,7 +1043,11 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                         return null;
                       }
                       const stTitle =
-                        st === 'CA' ? 'California' : st === 'NY' ? 'New York' : annualTaxes?.states?.[st]?.state_name || st;
+                        st === 'CA'
+                          ? 'California'
+                          : st === 'NY'
+                            ? 'New York'
+                            : annualTaxes?.states?.[st]?.state_name || st;
                       return (
                         <JurisdictionTargetCard
                           key={`za-${st}`}
@@ -1059,13 +1098,17 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                             {formatCurrency(projIncome.rsu_total_gross_cents)}
                           </td>
                         </tr>
-                        {(caActive || nyActive) ? (
+                        {caActive || nyActive ? (
                           <tr>
                             <td>RSU State Allocation</td>
                             <td className="mono-value">
-                              {caActive ? `CA ${formatCurrency(projIncome.rsu_ca_sourced_cents)}` : ''}
+                              {caActive
+                                ? `CA ${formatCurrency(projIncome.rsu_ca_sourced_cents)}`
+                                : ''}
                               {caActive && nyActive ? ' / ' : ''}
-                              {nyActive ? `NY ${formatCurrency(projIncome.rsu_ny_sourced_cents)}` : ''}
+                              {nyActive
+                                ? `NY ${formatCurrency(projIncome.rsu_ny_sourced_cents)}`
+                                : ''}
                             </td>
                           </tr>
                         ) : null}
@@ -1074,12 +1117,14 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                           <td className="mono-value">
                             {formatCurrency(
                               (projIncome.user_annual_401k_cents || 0) +
-                                (projIncome.spouse_annual_retirement_cents || 0)
+                                (projIncome.spouse_annual_retirement_cents || 0),
                             )}
                           </td>
                         </tr>
                         <tr>
-                          <td>{userName} HSA (Fed Exempt{caActive ? ', CA Add-Back' : ''})</td>
+                          <td>
+                            {userName} HSA (Fed Exempt{caActive ? ', CA Add-Back' : ''})
+                          </td>
                           <td className="mono-value">
                             {formatCurrency(projIncome.user_annual_hsa_cents)}
                           </td>
@@ -1112,7 +1157,7 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                           <td className="mono-value">
                             {formatCurrency(
                               (projWh.federal?.user_scaled_paycheck_cents || 0) +
-                                (projWh.federal?.spouse_scaled_paycheck_cents || 0)
+                                (projWh.federal?.spouse_scaled_paycheck_cents || 0),
                             )}
                           </td>
                           <td className="mono-value">
@@ -1131,7 +1176,7 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                             <td className="mono-value">
                               {formatCurrency(
                                 (projWh.california?.user_scaled_paycheck_cents || 0) +
-                                  (projWh.california?.spouse_scaled_paycheck_cents || 0)
+                                  (projWh.california?.spouse_scaled_paycheck_cents || 0),
                               )}
                             </td>
                             <td className="mono-value">
@@ -1196,7 +1241,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                     <tbody>
                       <tr>
                         <td>Federal</td>
-                        <td className="mono-value">{formatCurrency(annualTaxes.federal?.agi_cents)}</td>
+                        <td className="mono-value">
+                          {formatCurrency(annualTaxes.federal?.agi_cents)}
+                        </td>
                         <td className="mono-value">
                           {formatCurrency(annualTaxes.federal?.taxable_income_cents)}
                         </td>
@@ -1218,12 +1265,22 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                           return (
                             <tr key="tax-row-CA">
                               <td>California</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.california?.agi_cents)}</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.california?.taxable_income_cents)}</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.california?.total_tax_cents)}</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.california?.withheld_cents)}</td>
                               <td className="mono-value">
-                                {formatCurrency(annualTaxes.california?.balance_due_cents, { showSign: true })}
+                                {formatCurrency(annualTaxes.california?.agi_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.california?.taxable_income_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.california?.total_tax_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.california?.withheld_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.california?.balance_due_cents, {
+                                  showSign: true,
+                                })}
                               </td>
                             </tr>
                           );
@@ -1232,12 +1289,22 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                           return (
                             <tr key="tax-row-NY">
                               <td>New York (IT-203)</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.new_york?.agi_cents)}</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.new_york?.ny_sourced_wages_cents)} (NY)</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.new_york?.total_tax_cents)}</td>
-                              <td className="mono-value">{formatCurrency(annualTaxes.new_york?.withheld_cents)}</td>
                               <td className="mono-value">
-                                {formatCurrency(annualTaxes.new_york?.balance_due_cents, { showSign: true })}
+                                {formatCurrency(annualTaxes.new_york?.agi_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.new_york?.ny_sourced_wages_cents)} (NY)
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.new_york?.total_tax_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.new_york?.withheld_cents)}
+                              </td>
+                              <td className="mono-value">
+                                {formatCurrency(annualTaxes.new_york?.balance_due_cents, {
+                                  showSign: true,
+                                })}
                               </td>
                             </tr>
                           );
@@ -1249,7 +1316,9 @@ export default function WithholdingPlannerView({ defaultTargetYear, ownerLabels 
                           <tr key={`tax-row-${st}`}>
                             <td>{stObj.state_name || st}</td>
                             <td className="mono-value">{formatCurrency(stObj.agi_cents)}</td>
-                            <td className="mono-value">{formatCurrency(stObj.taxable_income_cents)}</td>
+                            <td className="mono-value">
+                              {formatCurrency(stObj.taxable_income_cents)}
+                            </td>
                             <td className="mono-value">{formatCurrency(stObj.total_tax_cents)}</td>
                             <td className="mono-value">{formatCurrency(stObj.withheld_cents)}</td>
                             <td className="mono-value">

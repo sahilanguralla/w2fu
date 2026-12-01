@@ -132,7 +132,8 @@ export default function UploadModal({ defaultTaxYear, onClose, onUploaded, onUna
               required
             />
             <span className="field-hint mono-value">
-              Target: /{taxYear || 'YYYY'}/uploads/{selectedFile ? selectedFile.name : 'statement.pdf'}
+              Target: /{taxYear || 'YYYY'}/uploads/
+              {selectedFile ? selectedFile.name : 'statement.pdf'}
             </span>
           </div>
 

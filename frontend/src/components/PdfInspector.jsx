@@ -117,7 +117,9 @@ export default function PdfInspector({
     }
     const targetNum = Number(pageNum);
     const matchIdx = pages.findIndex((p) => Number(p.page_number) === targetNum);
-    setSelectedPageIdx(matchIdx >= 0 ? matchIdx : Math.max(0, Math.min(pages.length - 1, targetNum - 1)));
+    setSelectedPageIdx(
+      matchIdx >= 0 ? matchIdx : Math.max(0, Math.min(pages.length - 1, targetNum - 1)),
+    );
     setInspectorTab('pages');
   }
 
@@ -132,9 +134,7 @@ export default function PdfInspector({
       setDraftYear('');
       return;
     }
-    setDraftYear(
-      doc.tax_year !== null && doc.tax_year !== undefined ? String(doc.tax_year) : ''
-    );
+    setDraftYear(doc.tax_year !== null && doc.tax_year !== undefined ? String(doc.tax_year) : '');
   }, [doc?.id, doc?.tax_year]);
 
   if (!selectedDocId) {
@@ -197,7 +197,9 @@ export default function PdfInspector({
           <div className="doc-item-badges">
             <span className={extBadge.className}>{extBadge.label}</span>
             {doc.doc_owner ? (
-              <span className="badge badge-info">{OWNER_LABELS[doc.doc_owner] || doc.doc_owner}</span>
+              <span className="badge badge-info">
+                {OWNER_LABELS[doc.doc_owner] || doc.doc_owner}
+              </span>
             ) : null}
             {doc.doc_category ? <span className="badge">{doc.doc_category}</span> : null}
             {doc.institution ? <span className="badge">{doc.institution}</span> : null}
@@ -252,8 +254,8 @@ export default function PdfInspector({
             parseNotice.type === 'error'
               ? 'alert-error'
               : parseNotice.type === 'warning'
-              ? 'alert-warning'
-              : 'alert-success'
+                ? 'alert-warning'
+                : 'alert-success'
           }`}
           role="status"
         >
@@ -364,9 +366,7 @@ export default function PdfInspector({
             </div>
             <div className="meta-card">
               <div className="meta-card-label">Extracted Chars</div>
-              <div className="meta-card-value">
-                {(doc.text_char_count ?? 0).toLocaleString()}
-              </div>
+              <div className="meta-card-value">{(doc.text_char_count ?? 0).toLocaleString()}</div>
             </div>
             <div className="meta-card">
               <div className="meta-card-label">SHA-256</div>
@@ -449,10 +449,14 @@ export default function PdfInspector({
                         <td className="text-right">{formatCurrency(item.amount_cents)}</td>
                         <td>
                           <div className="pill-row">
-                            {item.taxable_fed ? <span className="badge badge-info">Fed</span> : null}
+                            {item.taxable_fed ? (
+                              <span className="badge badge-info">Fed</span>
+                            ) : null}
                             {item.taxable_ca ? <span className="badge badge-info">CA</span> : null}
                             {item.taxable_ny ? <span className="badge badge-info">NY</span> : null}
-                            {item.taxable_fica ? <span className="badge badge-info">FICA</span> : null}
+                            {item.taxable_fica ? (
+                              <span className="badge badge-info">FICA</span>
+                            ) : null}
                           </div>
                         </td>
                         <td>
@@ -530,9 +534,7 @@ export default function PdfInspector({
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={selectedPageIdx >= pages.length - 1}
-                onClick={() =>
-                  setSelectedPageIdx((prev) => Math.min(pages.length - 1, prev + 1))
-                }
+                onClick={() => setSelectedPageIdx((prev) => Math.min(pages.length - 1, prev + 1))}
               >
                 Next
               </button>
@@ -555,9 +557,7 @@ export default function PdfInspector({
 
           <section className="inspector-section" aria-label="Detected tables">
             <div className="section-header-row">
-              <h3 className="section-title">
-                Detected Tables ({activeTables.length})
-              </h3>
+              <h3 className="section-title">Detected Tables ({activeTables.length})</h3>
             </div>
             {activeTables.length === 0 ? (
               <div className="meta-card">

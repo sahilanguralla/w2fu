@@ -84,8 +84,7 @@ function extractAuditChanges(entry) {
   }
   const before =
     entry.before_json && typeof entry.before_json === 'object' ? entry.before_json : {};
-  const after =
-    entry.after_json && typeof entry.after_json === 'object' ? entry.after_json : {};
+  const after = entry.after_json && typeof entry.after_json === 'object' ? entry.after_json : {};
   const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]));
   const diffs = [];
   for (const key of keys) {
@@ -142,7 +141,7 @@ export default function ProvenanceDrawer({
     setTaxableNy(Boolean(item.taxable_ny));
     setTaxableFica(Boolean(item.taxable_fica));
     setExcludeItem(
-      item.confidence_status === 'excluded' || item.reconciliation_status === 'excluded_user'
+      item.confidence_status === 'excluded' || item.reconciliation_status === 'excluded_user',
     );
     setReason('');
     setSaveMapping(false);
@@ -179,7 +178,7 @@ export default function ProvenanceDrawer({
         }
       }
     },
-    [hasItem, itemId, revealPii, syncFormFromProvenance]
+    [hasItem, itemId, revealPii, syncFormFromProvenance],
   );
 
   useEffect(() => {
@@ -255,7 +254,10 @@ export default function ProvenanceDrawer({
       return;
     }
 
-    const trimmedAmount = String(amountInput ?? '').replaceAll('$', '').replaceAll(',', '').trim();
+    const trimmedAmount = String(amountInput ?? '')
+      .replaceAll('$', '')
+      .replaceAll(',', '')
+      .trim();
     const numericAmount = Number(trimmedAmount);
     if (!trimmedAmount || Number.isNaN(numericAmount) || !Number.isFinite(numericAmount)) {
       setActionError('Please enter a valid dollar amount.');
@@ -303,7 +305,7 @@ export default function ProvenanceDrawer({
       setActionSuccess(
         saveMapping
           ? 'Override applied and persistent label mapping saved.'
-          : 'Line item override saved.'
+          : 'Line item override saved.',
       );
       if (typeof onItemUpdated === 'function') {
         await onItemUpdated(result?.line_item || result);
@@ -404,9 +406,7 @@ export default function ProvenanceDrawer({
 
                 {lineItem.confidence_status === 'needs_confirmation' ? (
                   <div className="alert alert-warning">
-                    <span>
-                      This value requires confirmation before full confidence is granted.
-                    </span>
+                    <span>This value requires confirmation before full confidence is granted.</span>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -702,8 +702,8 @@ export default function ProvenanceDrawer({
                                     <div>
                                       {changes.map((c) => (
                                         <div key={c.field}>
-                                          <span className="mono-value">{c.field}</span>: {c.oldValue}{' '}
-                                          &rarr; {c.newValue}
+                                          <span className="mono-value">{c.field}</span>:{' '}
+                                          {c.oldValue} &rarr; {c.newValue}
                                         </div>
                                       ))}
                                     </div>

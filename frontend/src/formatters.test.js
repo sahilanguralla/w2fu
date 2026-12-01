@@ -15,7 +15,10 @@ test('tax dashboard year options preserve a supported future selection', () => {
   const years = buildTaxEngineYearOptions(2035);
 
   assert.ok(years.includes(2035));
-  assert.deepEqual(years, [...years].sort((a, b) => b - a));
+  assert.deepEqual(
+    years,
+    [...years].sort((a, b) => b - a),
+  );
 });
 
 test('generic document year options still preserve pre-2025 tax documents', () => {

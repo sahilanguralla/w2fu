@@ -129,7 +129,7 @@ export default function App() {
         setBanner({ type: 'error', text: err.message || 'Failed to refresh tax years.' });
       }
     },
-    [handleUnauthorized, includeArchived, syncYearCatalog]
+    [handleUnauthorized, includeArchived, syncYearCatalog],
   );
 
   const loadConfig = useCallback(
@@ -148,7 +148,7 @@ export default function App() {
         setCheckingConn(false);
       }
     },
-    [handleUnauthorized]
+    [handleUnauthorized],
   );
 
   const loadDocuments = useCallback(
@@ -175,10 +175,10 @@ export default function App() {
           selectId !== undefined
             ? selectId
             : currentSelected && docs.some((d) => d.id === currentSelected)
-            ? currentSelected
-            : docs.length > 0
-            ? docs[0].id
-            : null;
+              ? currentSelected
+              : docs.length > 0
+                ? docs[0].id
+                : null;
         applySelectedDocId(nextId);
       } catch (err) {
         if (reqId !== docsReqIdRef.current) {
@@ -195,7 +195,7 @@ export default function App() {
         }
       }
     },
-    [applySelectedDocId, handleUnauthorized, includeArchived, selectedYear, syncYearCatalog]
+    [applySelectedDocId, handleUnauthorized, includeArchived, selectedYear, syncYearCatalog],
   );
 
   const loadDocumentDetail = useCallback(
@@ -229,7 +229,7 @@ export default function App() {
         }
       }
     },
-    [handleUnauthorized]
+    [handleUnauthorized],
   );
 
   useEffect(() => {
@@ -496,9 +496,7 @@ export default function App() {
     }
 
     const targetYear =
-      selectedYear !== 'all' && uploadedDoc?.tax_year !== selectedYear
-        ? 'all'
-        : selectedYear;
+      selectedYear !== 'all' && uploadedDoc?.tax_year !== selectedYear ? 'all' : selectedYear;
 
     if (uploadedDoc?.duplicate) {
       setBanner({
@@ -562,17 +560,17 @@ export default function App() {
   const connBadgeClass = checkingConn
     ? 'conn-badge'
     : conn?.reachable
-    ? 'conn-badge conn-badge-ok'
-    : conn
-    ? 'conn-badge conn-badge-err'
-    : 'conn-badge';
+      ? 'conn-badge conn-badge-ok'
+      : conn
+        ? 'conn-badge conn-badge-err'
+        : 'conn-badge';
   const connLabel = checkingConn
     ? 'Nextcloud: Checking...'
     : conn?.reachable
-    ? 'Nextcloud: Connected'
-    : conn
-    ? 'Nextcloud: Unreachable'
-    : 'Nextcloud: Unknown';
+      ? 'Nextcloud: Connected'
+      : conn
+        ? 'Nextcloud: Unreachable'
+        : 'Nextcloud: Unknown';
   const yearOptions = buildTaxEngineYearOptions(dashboardYear);
   const ownersCfg = householdInfo?.settings?.owners || {};
   const ownerLabels = {
@@ -621,7 +619,9 @@ export default function App() {
             className={connBadgeClass}
             onClick={() => loadConfig({ check: true })}
             disabled={checkingConn}
-            title={conn?.error || `Click to check ${nextcloudConfig?.nextcloud_tax_path || '/Taxes'}`}
+            title={
+              conn?.error || `Click to check ${nextcloudConfig?.nextcloud_tax_path || '/Taxes'}`
+            }
           >
             <span className="conn-dot" aria-hidden="true" />
             <span>{connLabel}</span>
@@ -800,10 +800,7 @@ export default function App() {
         </main>
       ) : activeTab === 'planner' ? (
         <main className="view-container">
-          <WithholdingPlannerView
-            defaultTargetYear={dashboardYear + 1}
-            ownerLabels={ownerLabels}
-          />
+          <WithholdingPlannerView defaultTargetYear={dashboardYear + 1} ownerLabels={ownerLabels} />
         </main>
       ) : (
         <main className="view-container">

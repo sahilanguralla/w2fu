@@ -12,11 +12,7 @@ import {
   updateAccount,
   updateHouseholdSettings,
 } from '../api.js';
-import {
-  formatCurrency,
-  formatDollarsInput,
-  parseDollarsToCents,
-} from '../formatters.js';
+import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../formatters.js';
 
 const OWNER_OPTIONS = [
   { value: 'user', label: 'Primary (user)' },
@@ -33,13 +29,9 @@ const WRAPPER_OPTIONS = [
   { value: 'credit_card', label: 'Credit Card' },
 ];
 
-const WRAPPER_LABELS = Object.fromEntries(
-  WRAPPER_OPTIONS.map((opt) => [opt.value, opt.label])
-);
+const WRAPPER_LABELS = Object.fromEntries(WRAPPER_OPTIONS.map((opt) => [opt.value, opt.label]));
 
-const OWNER_LABELS = Object.fromEntries(
-  OWNER_OPTIONS.map((opt) => [opt.value, opt.label])
-);
+const OWNER_LABELS = Object.fromEntries(OWNER_OPTIONS.map((opt) => [opt.value, opt.label]));
 
 const COMMON_CATEGORIES = [
   'w2_box1_wages',
@@ -154,20 +146,20 @@ function buildTaxConfigFormState(cfg) {
     fed_std_deduction: formatDollarsInput(cfg.fed_std_deduction_cents ?? 0),
     ca_std_deduction: formatDollarsInput(cfg.ca_std_deduction_cents ?? 0),
     ny_std_deduction: formatDollarsInput(cfg.ny_std_deduction_cents ?? 0),
-    oasdi_wage_cap: formatDollarsInput(
-      cfg.oasdi_wage_base_cents ?? cfg.oasdi_wage_cap_cents ?? 0
-    ),
+    oasdi_wage_cap: formatDollarsInput(cfg.oasdi_wage_base_cents ?? cfg.oasdi_wage_cap_cents ?? 0),
     ca_sdi_rate: String(cfg.ca_sdi_rate ?? '0.013'),
     safe_harbor_high_income_pct: String(cfg.safe_harbor_high_income_pct ?? '1.10'),
     prior_year_high_income_agi: formatDollarsInput(
-      cfg.prior_year_high_income_agi_cents ?? 15000000
+      cfg.prior_year_high_income_agi_cents ?? 15000000,
     ),
     ca_high_income_safe_harbor_threshold: formatDollarsInput(
       cfg.ca_high_income_safe_harbor_agi_cents ??
         cfg.ca_high_income_safe_harbor_threshold_cents ??
-        100000000
+        100000000,
     ),
-    ca_mental_health_threshold: formatDollarsInput(cfg.ca_mental_health_threshold_cents ?? 100000000),
+    ca_mental_health_threshold: formatDollarsInput(
+      cfg.ca_mental_health_threshold_cents ?? 100000000,
+    ),
     ca_exemption_phaseout_agi: formatDollarsInput(cfg.ca_exemption_phaseout_agi_cents ?? 0),
   };
 }
@@ -220,8 +212,7 @@ function DollarInputField({ id, label, value, onChange, disabled, hint, badge })
   return (
     <div className="field-group">
       <label className="field-label" htmlFor={id}>
-        {label}{' '}
-        {badge ? <span className="badge badge-scanned">{badge}</span> : null}
+        {label} {badge ? <span className="badge badge-scanned">{badge}</span> : null}
       </label>
       <input
         id={id}
@@ -335,9 +326,7 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
   const [savingPrior, setSavingPrior] = useState(false);
 
   // 3. Tax Config state
-  const [cfgYear, setCfgYear] = useState(
-    effectiveTaxYear >= 2025 ? effectiveTaxYear : 2026
-  );
+  const [cfgYear, setCfgYear] = useState(effectiveTaxYear >= 2025 ? effectiveTaxYear : 2026);
   const [rawTaxConfig, setRawTaxConfig] = useState(null);
   const [isDefaultTaxConfig, setIsDefaultTaxConfig] = useState(true);
   const [taxConfigForm, setTaxConfigForm] = useState(null);
@@ -404,9 +393,13 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
         userDisplayName: owners.user?.display_name || 'Primary',
         userKeywords: Array.isArray(owners.user?.keywords) ? owners.user.keywords.join(', ') : '',
         spouseDisplayName: owners.spouse?.display_name || 'Spouse',
-        spouseKeywords: Array.isArray(owners.spouse?.keywords) ? owners.spouse.keywords.join(', ') : '',
+        spouseKeywords: Array.isArray(owners.spouse?.keywords)
+          ? owners.spouse.keywords.join(', ')
+          : '',
         jointDisplayName: owners.joint?.display_name || 'Joint',
-        jointKeywords: Array.isArray(owners.joint?.keywords) ? owners.joint.keywords.join(', ') : 'joint',
+        jointKeywords: Array.isArray(owners.joint?.keywords)
+          ? owners.joint.keywords.join(', ')
+          : 'joint',
         filingStatus: s.filing_status || 'mfj',
         nextcloudTaxRoot: s.nextcloud_tax_root || '/Taxes',
         mode: ss.mode || 'auto',
@@ -422,7 +415,10 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
         return firstCustom || Object.keys(customCfgs)[0] || 'IL';
       });
     } catch (err) {
-      setBanner({ type: 'error', text: err.message || 'Failed to load household & state settings.' });
+      setBanner({
+        type: 'error',
+        text: err.message || 'Failed to load household & state settings.',
+      });
     } finally {
       setLoadingHousehold(false);
     }
@@ -648,13 +644,19 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
 
     const caSdiRate = parseNonNegativeRate(taxConfigForm.ca_sdi_rate);
     if (caSdiRate === null) {
-      setBanner({ type: 'error', text: 'CA SDI rate must be a decimal fraction between 0 and 1 (e.g., 0.013).' });
+      setBanner({
+        type: 'error',
+        text: 'CA SDI rate must be a decimal fraction between 0 and 1 (e.g., 0.013).',
+      });
       return;
     }
 
     const safeHarborPctNum = Number(String(taxConfigForm.safe_harbor_high_income_pct ?? '').trim());
     if (!Number.isFinite(safeHarborPctNum) || safeHarborPctNum < 0 || safeHarborPctNum > 2) {
-      setBanner({ type: 'error', text: 'High-income safe harbor multiplier must be a decimal (e.g., 1.10).' });
+      setBanner({
+        type: 'error',
+        text: 'High-income safe harbor multiplier must be a decimal (e.g., 1.10).',
+      });
       return;
     }
 
@@ -671,16 +673,16 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
         ca_sdi_rate: caSdiRate,
         safe_harbor_high_income_pct: String(taxConfigForm.safe_harbor_high_income_pct).trim(),
         prior_year_high_income_agi_cents: parseDollarsToCents(
-          taxConfigForm.prior_year_high_income_agi
+          taxConfigForm.prior_year_high_income_agi,
         ),
         ca_high_income_safe_harbor_agi_cents: parseDollarsToCents(
-          taxConfigForm.ca_high_income_safe_harbor_threshold
+          taxConfigForm.ca_high_income_safe_harbor_threshold,
         ),
         ca_mental_health_threshold_cents: parseDollarsToCents(
-          taxConfigForm.ca_mental_health_threshold
+          taxConfigForm.ca_mental_health_threshold,
         ),
         ca_exemption_phaseout_agi_cents: parseDollarsToCents(
-          taxConfigForm.ca_exemption_phaseout_agi
+          taxConfigForm.ca_exemption_phaseout_agi,
         ),
       };
 
@@ -763,9 +765,9 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
     : [];
   const hasUncertainMetadata = Boolean(
     rawTaxConfig?.is_uncertain_metadata ||
-      uncertainFields.length > 0 ||
-      rawTaxConfig?.derived_from_year ||
-      rawTaxConfig?.derived_note
+    uncertainFields.length > 0 ||
+    rawTaxConfig?.derived_from_year ||
+    rawTaxConfig?.derived_note,
   );
 
   return (
@@ -774,7 +776,8 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
         <div className="inspector-title-group">
           <h2 className="inspector-filename">Settings &amp; Tax Rules</h2>
           <div className="inspector-path">
-            Manage household profiles, state detection/overrides, account wrappers, tax brackets, and label mappings
+            Manage household profiles, state detection/overrides, account wrappers, tax brackets,
+            and label mappings
           </div>
         </div>
 
@@ -867,7 +870,9 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                     },
                   };
                   const saved = await updateHouseholdSettings(payload);
-                  setDetectedStates(Array.isArray(saved?.detected_states) ? saved.detected_states : []);
+                  setDetectedStates(
+                    Array.isArray(saved?.detected_states) ? saved.detected_states : [],
+                  );
                   setActiveStates(Array.isArray(saved?.active_states) ? saved.active_states : []);
                   setBanner({ type: 'success', text: 'Saved household and state settings.' });
                   notifyChanged();
@@ -882,7 +887,9 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
               }}
               noValidate
             >
-              <div className="table-card-header">Household Owners &amp; Filing State Configuration</div>
+              <div className="table-card-header">
+                Household Owners &amp; Filing State Configuration
+              </div>
               <div className="inspector-pane">
                 <div className="meta-grid">
                   <div className="field-group">
@@ -1010,10 +1017,10 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                           {!st.has_income_tax
                             ? '(No Income Tax)'
                             : st.engine === 'built_in'
-                            ? '(Built-in Engine)'
-                            : st.engine === 'flat'
-                            ? `(Flat ${(st.default_flat_rate * 100).toFixed(2)}%)`
-                            : '(Configurable)'}
+                              ? '(Built-in Engine)'
+                              : st.engine === 'flat'
+                                ? `(Flat ${(st.default_flat_rate * 100).toFixed(2)}%)`
+                                : '(Configurable)'}
                         </option>
                       ))}
                     </select>
@@ -1036,7 +1043,7 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                           .filter(
                             (st) =>
                               st.code !== householdForm.residentState &&
-                              !householdForm.nonResidentStates.includes(st.code)
+                              !householdForm.nonResidentStates.includes(st.code),
                           )
                           .map((st) => (
                             <option key={st.code} value={st.code}>
@@ -1090,7 +1097,7 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
 
                 {(() => {
                   const configurableStates = stateCatalog.filter(
-                    (st) => st.has_income_tax && st.engine !== 'built_in'
+                    (st) => st.has_income_tax && st.engine !== 'built_in',
                   );
                   const activeCustomCode =
                     customStateCode && configurableStates.some((s) => s.code === customStateCode)
@@ -1228,9 +1235,15 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                                 step="1"
                                 className="text-input"
                                 aria-label={`Bracket ${bIdx + 1} upper limit`}
-                                placeholder={bIdx === currentCfg.brackets.length - 1 ? 'No Cap (Top)' : 'Upper Limit ($)'}
+                                placeholder={
+                                  bIdx === currentCfg.brackets.length - 1
+                                    ? 'No Cap (Top)'
+                                    : 'Upper Limit ($)'
+                                }
                                 value={b.up_to ?? ''}
-                                disabled={savingHousehold || bIdx === currentCfg.brackets.length - 1}
+                                disabled={
+                                  savingHousehold || bIdx === currentCfg.brackets.length - 1
+                                }
                                 onChange={(e) => {
                                   const next = [...currentCfg.brackets];
                                   next[bIdx] = {
@@ -1256,7 +1269,8 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                                   setCfg({ ...currentCfg, brackets: next });
                                 }}
                               />
-                              {currentCfg.brackets.length > 1 && bIdx < currentCfg.brackets.length - 1 ? (
+                              {currentCfg.brackets.length > 1 &&
+                              bIdx < currentCfg.brackets.length - 1 ? (
                                 <button
                                   type="button"
                                   className="btn btn-ghost btn-sm"
@@ -1316,8 +1330,8 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
 
           <div className="alert alert-info" role="note">
             <span>
-              <strong>Tax wrapper treatment:</strong> <strong>Taxable</strong> accounts feed
-              Federal &amp; State investment income. <strong>HSA</strong> accounts are{' '}
+              <strong>Tax wrapper treatment:</strong> <strong>Taxable</strong> accounts feed Federal
+              &amp; State investment income. <strong>HSA</strong> accounts are{' '}
               <strong>Federal-exempt / California-taxable</strong> (CA non-conformity).{' '}
               <strong>401(k)/IRA</strong>, <strong>Roth</strong>, <strong>529</strong>, and{' '}
               <strong>Credit Card</strong> accounts are excluded from current-year taxable income.
@@ -1493,141 +1507,137 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
               <form className="table-card" onSubmit={handleCreateAccount} noValidate>
                 <div className="table-card-header">New Account Details</div>
                 <div className="inspector-pane">
-              <div className="meta-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-institution">
-                    Institution
-                  </label>
-                  <input
-                    id="acct-institution"
-                    type="text"
-                    className="text-input"
-                    placeholder="e.g. Fidelity, Bank of America"
-                    value={newAccount.institution}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, institution: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  />
+                  <div className="meta-grid">
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-institution">
+                        Institution
+                      </label>
+                      <input
+                        id="acct-institution"
+                        type="text"
+                        className="text-input"
+                        placeholder="e.g. Fidelity, Bank of America"
+                        value={newAccount.institution}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, institution: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-name">
+                        Account Name
+                      </label>
+                      <input
+                        id="acct-name"
+                        type="text"
+                        className="text-input"
+                        placeholder="e.g. Individual Brokerage"
+                        value={newAccount.account_label}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, account_label: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-last4">
+                        Last 4 / Mask
+                      </label>
+                      <input
+                        id="acct-last4"
+                        type="text"
+                        className="text-input"
+                        placeholder="e.g. 1234"
+                        maxLength={12}
+                        value={newAccount.account_last4}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, account_last4: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-owner">
+                        Owner
+                      </label>
+                      <select
+                        id="acct-owner"
+                        className="select-input"
+                        value={newAccount.owner}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, owner: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      >
+                        {OWNER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-wrapper">
+                        Tax Wrapper
+                      </label>
+                      <select
+                        id="acct-wrapper"
+                        className="select-input"
+                        value={newAccount.tax_wrapper}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, tax_wrapper: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      >
+                        {WRAPPER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="acct-plan">
+                        Plan Number (optional)
+                      </label>
+                      <input
+                        id="acct-plan"
+                        type="text"
+                        className="text-input"
+                        placeholder="e.g. PLAN-001"
+                        maxLength={24}
+                        value={newAccount.plan_number}
+                        onChange={(e) =>
+                          setNewAccount((prev) => ({ ...prev, plan_number: e.target.value }))
+                        }
+                        disabled={creatingAccount}
+                      />
+                    </div>
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="acct-notes">
+                      Notes (optional)
+                    </label>
+                    <input
+                      id="acct-notes"
+                      type="text"
+                      className="text-input"
+                      placeholder="Optional tax assumptions or account notes"
+                      value={newAccount.notes}
+                      onChange={(e) =>
+                        setNewAccount((prev) => ({ ...prev, notes: e.target.value }))
+                      }
+                      disabled={creatingAccount}
+                    />
+                  </div>
+                  <div className="toolbar-group">
+                    <button type="submit" className="btn btn-primary" disabled={creatingAccount}>
+                      {creatingAccount ? 'Adding Account...' : 'Add Account'}
+                    </button>
+                  </div>
                 </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-name">
-                    Account Name
-                  </label>
-                  <input
-                    id="acct-name"
-                    type="text"
-                    className="text-input"
-                    placeholder="e.g. Individual Brokerage"
-                    value={newAccount.account_label}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, account_label: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-last4">
-                    Last 4 / Mask
-                  </label>
-                  <input
-                    id="acct-last4"
-                    type="text"
-                    className="text-input"
-                    placeholder="e.g. 1234"
-                    maxLength={12}
-                    value={newAccount.account_last4}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, account_last4: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-owner">
-                    Owner
-                  </label>
-                  <select
-                    id="acct-owner"
-                    className="select-input"
-                    value={newAccount.owner}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, owner: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  >
-                    {OWNER_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-wrapper">
-                    Tax Wrapper
-                  </label>
-                  <select
-                    id="acct-wrapper"
-                    className="select-input"
-                    value={newAccount.tax_wrapper}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, tax_wrapper: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  >
-                    {WRAPPER_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="acct-plan">
-                    Plan Number (optional)
-                  </label>
-                  <input
-                    id="acct-plan"
-                    type="text"
-                    className="text-input"
-                    placeholder="e.g. PLAN-001"
-                    maxLength={24}
-                    value={newAccount.plan_number}
-                    onChange={(e) =>
-                      setNewAccount((prev) => ({ ...prev, plan_number: e.target.value }))
-                    }
-                    disabled={creatingAccount}
-                  />
-                </div>
-              </div>
-              <div className="field-group">
-                <label className="field-label" htmlFor="acct-notes">
-                  Notes (optional)
-                </label>
-                <input
-                  id="acct-notes"
-                  type="text"
-                  className="text-input"
-                  placeholder="Optional tax assumptions or account notes"
-                  value={newAccount.notes}
-                  onChange={(e) =>
-                    setNewAccount((prev) => ({ ...prev, notes: e.target.value }))
-                  }
-                  disabled={creatingAccount}
-                />
-              </div>
-              <div className="toolbar-group">
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={creatingAccount}
-                >
-                  {creatingAccount ? 'Adding Account...' : 'Add Account'}
-                </button>
-              </div>
-            </div>
-          </form>
+              </form>
             </div>
           </details>
         </section>
@@ -1964,11 +1974,7 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
                   </div>
 
                   <div className="toolbar-group">
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={savingTaxConfig}
-                    >
+                    <button type="submit" className="btn btn-primary" disabled={savingTaxConfig}>
                       {savingTaxConfig ? 'Saving...' : `Save ${cfgYear} Tax Config`}
                     </button>
                   </div>
@@ -2072,137 +2078,133 @@ export default function SettingsView({ taxYear, ownerLabels: propOwnerLabels, on
               <form className="table-card" onSubmit={handleSaveLabelMapping} noValidate>
                 <div className="table-card-header">Label Mapping Rule</div>
                 <div className="inspector-pane">
-              <div className="meta-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="map-institution">
-                    Institution
-                  </label>
-                  <input
-                    id="map-institution"
-                    type="text"
-                    className="text-input"
-                    placeholder="e.g. Employer Name"
-                    value={mappingForm.institution}
-                    onChange={(e) =>
-                      setMappingForm((prev) => ({ ...prev, institution: e.target.value }))
-                    }
-                    disabled={savingMapping}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="map-raw-label">
-                    Raw Label
-                  </label>
-                  <input
-                    id="map-raw-label"
-                    type="text"
-                    className="text-input"
-                    placeholder="Exact label from payslip or PDF"
-                    value={mappingForm.raw_label}
-                    onChange={(e) =>
-                      setMappingForm((prev) => ({ ...prev, raw_label: e.target.value }))
-                    }
-                    disabled={savingMapping}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="map-category">
-                    Mapped Category
-                  </label>
-                  <input
-                    id="map-category"
-                    type="text"
-                    list="settings-category-options"
-                    className="text-input"
-                    placeholder="e.g. wages, pretax_401k"
-                    value={mappingForm.mapped_category}
-                    onChange={(e) =>
-                      setMappingForm((prev) => ({ ...prev, mapped_category: e.target.value }))
-                    }
-                    disabled={savingMapping}
-                  />
-                  <datalist id="settings-category-options">
-                    {COMMON_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat} />
-                    ))}
-                  </datalist>
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="map-explanation">
-                    Explanation (optional)
-                  </label>
-                  <input
-                    id="map-explanation"
-                    type="text"
-                    className="text-input"
-                    placeholder="Reason for override"
-                    value={mappingForm.explanation}
-                    onChange={(e) =>
-                      setMappingForm((prev) => ({ ...prev, explanation: e.target.value }))
-                    }
-                    disabled={savingMapping}
-                  />
-                </div>
-              </div>
+                  <div className="meta-grid">
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="map-institution">
+                        Institution
+                      </label>
+                      <input
+                        id="map-institution"
+                        type="text"
+                        className="text-input"
+                        placeholder="e.g. Employer Name"
+                        value={mappingForm.institution}
+                        onChange={(e) =>
+                          setMappingForm((prev) => ({ ...prev, institution: e.target.value }))
+                        }
+                        disabled={savingMapping}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="map-raw-label">
+                        Raw Label
+                      </label>
+                      <input
+                        id="map-raw-label"
+                        type="text"
+                        className="text-input"
+                        placeholder="Exact label from payslip or PDF"
+                        value={mappingForm.raw_label}
+                        onChange={(e) =>
+                          setMappingForm((prev) => ({ ...prev, raw_label: e.target.value }))
+                        }
+                        disabled={savingMapping}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="map-category">
+                        Mapped Category
+                      </label>
+                      <input
+                        id="map-category"
+                        type="text"
+                        list="settings-category-options"
+                        className="text-input"
+                        placeholder="e.g. wages, pretax_401k"
+                        value={mappingForm.mapped_category}
+                        onChange={(e) =>
+                          setMappingForm((prev) => ({ ...prev, mapped_category: e.target.value }))
+                        }
+                        disabled={savingMapping}
+                      />
+                      <datalist id="settings-category-options">
+                        {COMMON_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="map-explanation">
+                        Explanation (optional)
+                      </label>
+                      <input
+                        id="map-explanation"
+                        type="text"
+                        className="text-input"
+                        placeholder="Reason for override"
+                        value={mappingForm.explanation}
+                        onChange={(e) =>
+                          setMappingForm((prev) => ({ ...prev, explanation: e.target.value }))
+                        }
+                        disabled={savingMapping}
+                      />
+                    </div>
+                  </div>
 
-              <div className="inspector-toolbar">
-                <div className="toolbar-group">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={mappingForm.taxable_fed}
-                      onChange={(e) =>
-                        setMappingForm((prev) => ({ ...prev, taxable_fed: e.target.checked }))
-                      }
-                      disabled={savingMapping}
-                    />
-                    <span>Taxable Fed</span>
-                  </label>
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={mappingForm.taxable_ca}
-                      onChange={(e) =>
-                        setMappingForm((prev) => ({ ...prev, taxable_ca: e.target.checked }))
-                      }
-                      disabled={savingMapping}
-                    />
-                    <span>Taxable CA</span>
-                  </label>
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={mappingForm.taxable_ny}
-                      onChange={(e) =>
-                        setMappingForm((prev) => ({ ...prev, taxable_ny: e.target.checked }))
-                      }
-                      disabled={savingMapping}
-                    />
-                    <span>Taxable NY</span>
-                  </label>
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={mappingForm.taxable_fica}
-                      onChange={(e) =>
-                        setMappingForm((prev) => ({ ...prev, taxable_fica: e.target.checked }))
-                      }
-                      disabled={savingMapping}
-                    />
-                    <span>Taxable FICA</span>
-                  </label>
-                </div>
+                  <div className="inspector-toolbar">
+                    <div className="toolbar-group">
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={mappingForm.taxable_fed}
+                          onChange={(e) =>
+                            setMappingForm((prev) => ({ ...prev, taxable_fed: e.target.checked }))
+                          }
+                          disabled={savingMapping}
+                        />
+                        <span>Taxable Fed</span>
+                      </label>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={mappingForm.taxable_ca}
+                          onChange={(e) =>
+                            setMappingForm((prev) => ({ ...prev, taxable_ca: e.target.checked }))
+                          }
+                          disabled={savingMapping}
+                        />
+                        <span>Taxable CA</span>
+                      </label>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={mappingForm.taxable_ny}
+                          onChange={(e) =>
+                            setMappingForm((prev) => ({ ...prev, taxable_ny: e.target.checked }))
+                          }
+                          disabled={savingMapping}
+                        />
+                        <span>Taxable NY</span>
+                      </label>
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={mappingForm.taxable_fica}
+                          onChange={(e) =>
+                            setMappingForm((prev) => ({ ...prev, taxable_fica: e.target.checked }))
+                          }
+                          disabled={savingMapping}
+                        />
+                        <span>Taxable FICA</span>
+                      </label>
+                    </div>
 
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={savingMapping}
-                >
-                  {savingMapping ? 'Saving...' : 'Save Label Mapping'}
-                </button>
-              </div>
-            </div>
-          </form>
+                    <button type="submit" className="btn btn-primary" disabled={savingMapping}>
+                      {savingMapping ? 'Saving...' : 'Save Label Mapping'}
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           </details>
         </section>

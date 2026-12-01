@@ -8,7 +8,7 @@ __pycache__/
 *.pyc
 *.py[cod]
 *$py.class
-frontend/node_modules/
+node_modules/
 static/ui.js
 data/
 *.log

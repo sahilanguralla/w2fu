@@ -1,0 +1,40 @@
+{
+  "name": "w2fu",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild frontend/src/main.jsx --bundle --minify --outfile=static/ui.js --define:process.env.NODE_ENV='\"production\"'",
+    "test": "node --test frontend/src/*.test.js",
+    "watch": "esbuild frontend/src/main.jsx --bundle --outfile=static/ui.js --watch",
+    "prepare": "husky",
+    "commit": "cz",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "config": {
+    "commitizen": {
+      "path": "@commitlint/cz-commitlint"
+    }
+  },
+  "lint-staged": {
+    "*.{js,jsx,mjs,cjs,json,yml,yaml,md}": [
+      "prettier --write"
+    ]
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@commitlint/cz-commitlint": "^21.3.0",
+    "commitizen": "^4.3.2",
+    "esbuild": "^0.25.0",
+    "husky": "^9.1.7",
+    "inquirer": "^12.0.0",
+    "lint-staged": "^17.6.3",
+    "prettier": "^3.10.1"
+  }
+}

@@ -1,8 +1,8 @@
 FROM node:24-alpine AS frontend
-WORKDIR /build/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
-COPY frontend/src ./src
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY frontend/src ./frontend/src
 RUN npm run build
 
 FROM python:3.12-slim

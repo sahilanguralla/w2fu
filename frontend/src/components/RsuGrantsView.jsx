@@ -289,7 +289,8 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
   }
 
   function startEditGrant(grant) {
-    const nyWd = grant.ny_workdays !== null && grant.ny_workdays !== undefined ? grant.ny_workdays : null;
+    const nyWd =
+      grant.ny_workdays !== null && grant.ny_workdays !== undefined ? grant.ny_workdays : null;
     const totWd =
       grant.total_workdays !== null && grant.total_workdays !== undefined
         ? grant.total_workdays
@@ -474,8 +475,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
         vestDate: '',
         grossShares: '',
         vestPrice:
-          grant.assumed_share_price_cents !== null &&
-          grant.assumed_share_price_cents !== undefined
+          grant.assumed_share_price_cents !== null && grant.assumed_share_price_cents !== undefined
             ? formatDollarsInput(grant.assumed_share_price_cents)
             : '',
         status: 'projected',
@@ -538,7 +538,9 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
         delete next[grant.id];
         return next;
       });
-      setNotice(`Added vest event on ${vestDate} to ${grant.grant_label || grant.grant_identifier}.`);
+      setNotice(
+        `Added vest event on ${vestDate} to ${grant.grant_label || grant.grant_identifier}.`,
+      );
       await notifyChanged();
     } catch (err) {
       setError(err?.message || 'Failed to add vest event.');
@@ -553,7 +555,8 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
         <div className="inspector-title-group">
           <h2 className="inspector-filename">RSU Grants &amp; Vesting Schedule</h2>
           <div className="inspector-path">
-            Manage grant CA/NY workday sourcing allocations, actual Shareworks releases, and scheduled vests.
+            Manage grant CA/NY workday sourcing allocations, actual Shareworks releases, and
+            scheduled vests.
           </div>
         </div>
 
@@ -668,9 +671,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                   className="text-input"
                   placeholder="e.g. GRANT-2026-01"
                   value={newGrant.grantIdentifier}
-                  onChange={(e) =>
-                    setNewGrant((p) => ({ ...p, grantIdentifier: e.target.value }))
-                  }
+                  onChange={(e) => setNewGrant((p) => ({ ...p, grantIdentifier: e.target.value }))}
                   required
                 />
               </div>
@@ -795,9 +796,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                   className="text-input"
                   placeholder="e.g. 240"
                   value={newGrant.totalWorkdays}
-                  onChange={(e) =>
-                    setNewGrant((p) => ({ ...p, totalWorkdays: e.target.value }))
-                  }
+                  onChange={(e) => setNewGrant((p) => ({ ...p, totalWorkdays: e.target.value }))}
                 />
               </div>
             </div>
@@ -841,7 +840,8 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
         <div className="empty-state">
           <h3 className="empty-state-title">No RSU grants yet</h3>
           <p>
-            Click &ldquo;+ Add RSU Grant&rdquo; above or parse a Shareworks RSU statement to populate grants and vests.
+            Click &ldquo;+ Add RSU Grant&rdquo; above or parse a Shareworks RSU statement to
+            populate grants and vests.
           </p>
         </div>
       ) : (
@@ -885,15 +885,14 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                       {companyLabel}
                       {grant.ticker ? ` (${grant.ticker})` : ''}
                     </span>
-                    <span className="badge badge-extracted">
-                      CA: {formatPercent(caPct)}
-                    </span>
+                    <span className="badge badge-extracted">CA: {formatPercent(caPct)}</span>
                     <span className={nyPct > 0 ? 'badge badge-scanned' : 'badge'}>
                       NY: {formatPercent(nyPct)}
                     </span>
                     {hasWorkdays ? (
                       <span className="badge">
-                        Workdays: {grant.ny_workdays} NY / {caWorkdays} CA ({grant.total_workdays} total)
+                        Workdays: {grant.ny_workdays} NY / {caWorkdays} CA ({grant.total_workdays}{' '}
+                        total)
                       </span>
                     ) : null}
                     <span className="badge">
@@ -1120,7 +1119,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                           const estGrossCents = computeEstimatedGrossCents(
                             vest,
                             grant,
-                            overridePrice
+                            overridePrice,
                           );
                           const nySourcedCents = Math.round((estGrossCents * nyPct) / 100);
                           const vestSource =
@@ -1231,7 +1230,11 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                                           placeholder="0.00"
                                           value={draft.actualTaxes}
                                           onChange={(e) =>
-                                            updateVestDraftField(vest, 'actualTaxes', e.target.value)
+                                            updateVestDraftField(
+                                              vest,
+                                              'actualTaxes',
+                                              e.target.value,
+                                            )
                                           }
                                         />
                                       </div>
@@ -1308,10 +1311,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }) {
                   </table>
                 </div>
 
-                <form
-                  className="inspector-toolbar"
-                  onSubmit={(e) => handleAddVest(e, grant)}
-                >
+                <form className="inspector-toolbar" onSubmit={(e) => handleAddVest(e, grant)}>
                   <div className="toolbar-group">
                     <span className="section-kicker">Add Vest Event</span>
                     <input

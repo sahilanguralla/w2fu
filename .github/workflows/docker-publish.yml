@@ -10,7 +10,59 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
+  commitlint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install commitlint dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Validate Conventional Commits
+        run: npx --no -- commitlint --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}" --verbose
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install lint dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run repository safety and syntax checks
+        run: python3 scripts/repo_checks.py --all
+
+      - name: Check formatting with Prettier
+        run: npm run format:check
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -33,12 +85,11 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Build and test frontend
-        working-directory: frontend
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           npm test
 
@@ -48,9 +99,37 @@ jobs:
           PYTHONPATH: .
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
+  release-please:
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      major: ${{ steps.release.outputs.major }}
+      minor: ${{ steps.release.outputs.minor }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
   publish:
-    needs: [test]
-    if: github.event_name != 'pull_request'
+    needs: [lint, test, release-please]
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      needs.lint.result == 'success' &&
+      needs.test.result == 'success' &&
+      (needs.release-please.result == 'success' || needs.release-please.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -82,7 +161,11 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
-            type=raw,value=latest,enable={{is_default_branch}}
+            ${{ needs.release-please.outputs.release_created == 'true' && format('type=raw,value={0}', needs.release-please.outputs.version) || '' }}
+            ${{ needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.version, '-') && format('type=raw,value={0}.{1}', needs.release-please.outputs.major, needs.release-please.outputs.minor) || '' }}
+            ${{ needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.version, '-') && 'type=raw,value=latest' || '' }}
+          labels: |
+            ${{ needs.release-please.outputs.release_created == 'true' && format('org.opencontainers.image.version={0}', needs.release-please.outputs.version) || '' }}
 
       - name: Build and push multi-arch container image
         uses: docker/build-push-action@v6

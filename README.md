@@ -50,7 +50,7 @@ Self-hosted US Federal and multi-state quarterly tax, reconciliation, and W-4 wi
 
 4. Open `http://127.0.0.1:8080` (or your configured HTTPS reverse-proxy origin) and sign in with `APP_ADMIN_USERNAME` and `APP_ADMIN_PASSWORD`.
 
-Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to `ghcr.io/sahilanguralla/w2fu:latest`.
+Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to `ghcr.io/sahilanguralla/w2fu`: `:latest`, `:X.Y.Z`, and `:X.Y` track official releases, while `:main` tracks the `main` branch.
 
 ## State Auto-Detection & Configuration
 
@@ -81,11 +81,28 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m unittest discover -s 
 Frontend build and headless Chrome render/layout checks (requires Node.js 24+ and Google Chrome):
 
 ```bash
-cd frontend
 npm ci
 npm run build
 npm test
 ```
+
+Git hooks & formatting (`npm ci` / `npm install` activates Husky `pre-commit` checks—auto-formatting staged files with Prettier, safety/syntax checks, and full Python + frontend test suites—and `commit-msg` Conventional Commit linting):
+
+```bash
+npm run commit        # interactive Commitizen prompt
+npm run format        # format JS/JSX/JSON/YAML/MD files with Prettier
+npm run format:check  # check formatting
+```
+
+## Releases
+
+`w2fu` uses [Release Please](https://github.com/googleapis/release-please) with [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `feat!:`, or a `Release-As: X.Y.Z` commit footer for explicit version jumps such as `1.0.0`), enforced locally via Husky + commitlint and on pull requests via GitHub Actions:
+
+1. Commits pushed to `main` keep an open **Release PR** up to date with `CHANGELOG.md` and `package.json` (routine pushes publish `:main` and `:sha-<short>` only, leaving `:latest` on the last release).
+2. Merging the Release PR runs the full test suite, tags `vX.Y.Z`, publishes the GitHub Release, and builds and pushes multi-arch `ghcr.io/sahilanguralla/w2fu` images tagged `:X.Y.Z`, `:X.Y`, `:latest`, `:main`, and `:sha-<short>` in a single workflow run.
+3. Manual `v*` tag pushes remain supported as an escape hatch (pre-release tags such as `v0.2.0-rc.1` omit `:latest`).
+
+> **One-time repository setting:** Enable **Allow GitHub Actions to create and approve pull requests** in GitHub under **Settings → Actions → General → Workflow permissions** so Release Please can open Release PRs with `GITHUB_TOKEN`.
 
 ## Disclaimer
 

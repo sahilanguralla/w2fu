@@ -183,7 +183,7 @@ test('wide Phase 2 tables scroll locally without widening a 375px page', async (
 
   const server = createServer((_request, response) => {
     response.writeHead(200, {
-      'Connection': 'close',
+      Connection: 'close',
       'Content-Type': 'text/html; charset=utf-8',
     });
     response.end(html);
@@ -198,18 +198,22 @@ test('wide Phase 2 tables scroll locally without widening a 375px page', async (
   await closeServer(debugServer);
 
   let browserCdp;
-  const chrome = spawn(chromeBin, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--disable-dev-shm-usage',
-    `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=${profileDir}`,
-    'about:blank',
-  ], {
-    detached: process.platform !== 'win32',
-    stdio: 'ignore',
-  });
+  const chrome = spawn(
+    chromeBin,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      `--remote-debugging-port=${debugPort}`,
+      `--user-data-dir=${profileDir}`,
+      'about:blank',
+    ],
+    {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+    },
+  );
   t.after(async () => {
     await stopChrome(chrome, browserCdp);
     browserCdp?.close();

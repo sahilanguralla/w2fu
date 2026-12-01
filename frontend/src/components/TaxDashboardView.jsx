@@ -25,27 +25,22 @@ function legacyKeyForState(code) {
 }
 
 function buildJurisdictionMetaList(annual, quarterly) {
-  const list = [{ key: 'federal', stateCode: null, label: 'Federal', defaultWeights: '25/25/25/25' }];
+  const list = [
+    { key: 'federal', stateCode: null, label: 'Federal', defaultWeights: '25/25/25/25' },
+  ];
   const statesMap = annual?.states || {};
   const qJurs = quarterly?.jurisdictions || {};
   const rawActive = Array.isArray(quarterly?.active_states)
     ? quarterly.active_states
     : Array.isArray(annual?.active_states)
-    ? annual.active_states
-    : [
-        ...(annual?.california ? ['CA'] : []),
-        ...(annual?.new_york ? ['NY'] : []),
-      ];
+      ? annual.active_states
+      : [...(annual?.california ? ['CA'] : []), ...(annual?.new_york ? ['NY'] : [])];
 
   for (const stCode of rawActive) {
     const key = legacyKeyForState(stCode);
     const stObj = statesMap[stCode] || qJurs[key] || {};
     const label =
-      stCode === 'CA'
-        ? 'California'
-        : stCode === 'NY'
-        ? 'New York'
-        : stObj.state_name || stCode;
+      stCode === 'CA' ? 'California' : stCode === 'NY' ? 'New York' : stObj.state_name || stCode;
     const defaultWeights = stCode === 'CA' ? '30/40/0/30' : '25/25/25/25';
     list.push({ key, stateCode: stCode, label, defaultWeights });
   }
@@ -110,8 +105,8 @@ function SummaryMetricRow({ label, value, emphasize = false, detail = false }) {
   const cls = emphasize
     ? 'summary-row summary-row-emphasis'
     : detail
-    ? 'summary-row summary-row-detail'
-    : 'summary-row';
+      ? 'summary-row summary-row-detail'
+      : 'summary-row';
   return (
     <div className={cls}>
       <span className="summary-row-label">{label}</span>
@@ -435,10 +430,7 @@ export default function TaxDashboardView({
   const statesMap = annual?.states || {};
   const activeStatesList = Array.isArray(annual?.active_states)
     ? annual.active_states
-    : [
-        ...(california ? ['CA'] : []),
-        ...(newYork ? ['NY'] : []),
-      ];
+    : [...(california ? ['CA'] : []), ...(newYork ? ['NY'] : [])];
   const hasCA = activeStatesList.includes('CA') && Boolean(california);
   const payroll = annual?.payroll || {};
   const quarterly = summary?.quarterly || null;
@@ -462,7 +454,11 @@ export default function TaxDashboardView({
     ) {
       setActiveQuarterlyJur('all');
     }
-    if (!jurisdictionMetaList.some((j) => j.key === pmtJurisdiction || j.stateCode === pmtJurisdiction)) {
+    if (
+      !jurisdictionMetaList.some(
+        (j) => j.key === pmtJurisdiction || j.stateCode === pmtJurisdiction,
+      )
+    ) {
       setPmtJurisdiction('federal');
     }
   }, [activeQuarterlyJur, pmtJurisdiction, jurisdictionMetaList]);
@@ -654,8 +650,8 @@ export default function TaxDashboardView({
                   const noteTag = !stObj.has_income_tax
                     ? 'No Income Tax'
                     : stObj.needs_configuration
-                    ? 'Configure Rate in Settings'
-                    : roleTag;
+                      ? 'Configure Rate in Settings'
+                      : roleTag;
                   return (
                     <span
                       key={stCode}
@@ -681,7 +677,11 @@ export default function TaxDashboardView({
               onToggle={() => toggleSummaryCard('federal')}
               headlineRows={[
                 { label: 'Federal AGI', value: formatCurrency(federal.agi_cents) },
-                { label: 'Total Federal Tax', value: formatCurrency(federal.total_tax_cents), emphasize: true },
+                {
+                  label: 'Total Federal Tax',
+                  value: formatCurrency(federal.total_tax_cents),
+                  emphasize: true,
+                },
                 { label: 'Federal Withheld', value: formatCurrency(federal.withheld_cents) },
                 {
                   label: 'Balance Due / (Refund)',
@@ -695,10 +695,22 @@ export default function TaxDashboardView({
                 { label: 'Taxable Income', value: formatCurrency(federal.taxable_income_cents) },
                 { label: 'Ordinary Income Tax', value: formatCurrency(federal.ordinary_tax_cents) },
                 { label: 'LTCG / Qual. Div Tax', value: formatCurrency(federal.ltcg_tax_cents) },
-                { label: 'Additional Medicare Tax', value: formatCurrency(federal.addl_medicare_tax_cents) },
-                { label: 'Net Investment Income Tax (NIIT)', value: formatCurrency(federal.niit_tax_cents) },
-                { label: 'Foreign Tax Credit Applied', value: formatCurrency(federal.foreign_tax_credit_applied_cents) },
-                { label: 'Excess OASDI Credit', value: formatCurrency(federal.excess_oasdi_credit_cents) },
+                {
+                  label: 'Additional Medicare Tax',
+                  value: formatCurrency(federal.addl_medicare_tax_cents),
+                },
+                {
+                  label: 'Net Investment Income Tax (NIIT)',
+                  value: formatCurrency(federal.niit_tax_cents),
+                },
+                {
+                  label: 'Foreign Tax Credit Applied',
+                  value: formatCurrency(federal.foreign_tax_credit_applied_cents),
+                },
+                {
+                  label: 'Excess OASDI Credit',
+                  value: formatCurrency(federal.excess_oasdi_credit_cents),
+                },
               ]}
             />
 
@@ -713,7 +725,11 @@ export default function TaxDashboardView({
                     onToggle={() => toggleSummaryCard('california')}
                     headlineRows={[
                       { label: 'CA AGI', value: formatCurrency(california.agi_cents) },
-                      { label: 'Total CA Income Tax', value: formatCurrency(california.total_tax_cents), emphasize: true },
+                      {
+                        label: 'Total CA Income Tax',
+                        value: formatCurrency(california.total_tax_cents),
+                        emphasize: true,
+                      },
                       { label: 'CA Withheld', value: formatCurrency(california.withheld_cents) },
                       {
                         label: 'Balance Due / (Refund)',
@@ -722,16 +738,43 @@ export default function TaxDashboardView({
                       },
                     ]}
                     detailRows={[
-                      { label: 'HSA Add-Back (Non-Conformity)', value: formatCurrency(california.hsa_addback_cents) },
-                      { label: 'CA Commuter Add-Back', value: formatCurrency(california.ca_commuter_addback_cents) },
-                      { label: 'Standard Deduction', value: formatCurrency(california.std_deduction_cents) },
-                      { label: 'Taxable Income', value: formatCurrency(california.taxable_income_cents) },
-                      { label: 'Schedule Y Tax', value: formatCurrency(california.schedule_y_tax_cents) },
-                      { label: 'Personal Exemption Credit', value: formatCurrency(california.personal_exemption_credit_cents) },
-                      { label: 'Mental Health Services Tax', value: formatCurrency(california.mental_health_tax_cents) },
-                      { label: 'Other State Tax Credit (OSTC)', value: formatCurrency(california.ostc_cents) },
+                      {
+                        label: 'HSA Add-Back (Non-Conformity)',
+                        value: formatCurrency(california.hsa_addback_cents),
+                      },
+                      {
+                        label: 'CA Commuter Add-Back',
+                        value: formatCurrency(california.ca_commuter_addback_cents),
+                      },
+                      {
+                        label: 'Standard Deduction',
+                        value: formatCurrency(california.std_deduction_cents),
+                      },
+                      {
+                        label: 'Taxable Income',
+                        value: formatCurrency(california.taxable_income_cents),
+                      },
+                      {
+                        label: 'Schedule Y Tax',
+                        value: formatCurrency(california.schedule_y_tax_cents),
+                      },
+                      {
+                        label: 'Personal Exemption Credit',
+                        value: formatCurrency(california.personal_exemption_credit_cents),
+                      },
+                      {
+                        label: 'Mental Health Services Tax',
+                        value: formatCurrency(california.mental_health_tax_cents),
+                      },
+                      {
+                        label: 'Other State Tax Credit (OSTC)',
+                        value: formatCurrency(california.ostc_cents),
+                      },
                       { label: 'CASDI Tax', value: formatCurrency(california.casdi_tax_cents) },
-                      { label: 'CASDI Withheld', value: formatCurrency(california.casdi_withheld_cents) },
+                      {
+                        label: 'CASDI Withheld',
+                        value: formatCurrency(california.casdi_withheld_cents),
+                      },
                     ]}
                   />
                 );
@@ -745,8 +788,15 @@ export default function TaxDashboardView({
                     expanded={Boolean(expandedCards.new_york)}
                     onToggle={() => toggleSummaryCard('new_york')}
                     headlineRows={[
-                      { label: 'NY-Sourced Wages', value: formatCurrency(newYork.ny_sourced_wages_cents) },
-                      { label: 'Allocated NY Tax', value: formatCurrency(newYork.total_tax_cents), emphasize: true },
+                      {
+                        label: 'NY-Sourced Wages',
+                        value: formatCurrency(newYork.ny_sourced_wages_cents),
+                      },
+                      {
+                        label: 'Allocated NY Tax',
+                        value: formatCurrency(newYork.total_tax_cents),
+                        emphasize: true,
+                      },
                       { label: 'NY Withheld', value: formatCurrency(newYork.withheld_cents) },
                       {
                         label: 'Balance Due / (Refund)',
@@ -757,9 +807,15 @@ export default function TaxDashboardView({
                     detailRows={[
                       {
                         label: 'NY Income Allocation',
-                        value: formatPercent(newYork.ny_income_pct, { digits: 2, isFraction: true }),
+                        value: formatPercent(newYork.ny_income_pct, {
+                          digits: 2,
+                          isFraction: true,
+                        }),
                       },
-                      { label: 'NY Base Total Tax', value: formatCurrency(newYork.base_total_tax_cents) },
+                      {
+                        label: 'NY Base Total Tax',
+                        value: formatCurrency(newYork.base_total_tax_cents),
+                      },
                     ]}
                   />
                 );
@@ -772,8 +828,8 @@ export default function TaxDashboardView({
               const badgeLabel = !stData.has_income_tax
                 ? 'No Income Tax ($0)'
                 : stData.needs_configuration
-                ? `Est: ${formatCurrency(stData.balance_due_cents, { showSign: true })}`
-                : `Due: ${formatCurrency(stData.balance_due_cents, { showSign: true })}`;
+                  ? `Est: ${formatCurrency(stData.balance_due_cents, { showSign: true })}`
+                  : `Due: ${formatCurrency(stData.balance_due_cents, { showSign: true })}`;
               return (
                 <ExpandableSummaryCard
                   key={stCode}
@@ -783,7 +839,11 @@ export default function TaxDashboardView({
                   onToggle={() => toggleSummaryCard(stCode)}
                   headlineRows={[
                     { label: `${stCode} AGI / Sourced`, value: formatCurrency(stData.agi_cents) },
-                    { label: `Total ${stCode} Tax`, value: formatCurrency(stData.total_tax_cents), emphasize: true },
+                    {
+                      label: `Total ${stCode} Tax`,
+                      value: formatCurrency(stData.total_tax_cents),
+                      emphasize: true,
+                    },
                     { label: `${stCode} Withheld`, value: formatCurrency(stData.withheld_cents) },
                     {
                       label: 'Balance Due / (Refund)',
@@ -792,21 +852,34 @@ export default function TaxDashboardView({
                     },
                   ]}
                   detailRows={[
-                    { label: 'Standard Deduction', value: formatCurrency(stData.std_deduction_cents) },
+                    {
+                      label: 'Standard Deduction',
+                      value: formatCurrency(stData.std_deduction_cents),
+                    },
                     { label: 'Taxable Income', value: formatCurrency(stData.taxable_income_cents) },
                     {
                       label: 'Effective Rate',
-                      value: formatPercent(stData.effective_rate || 0, { digits: 2, isFraction: true }),
+                      value: formatPercent(stData.effective_rate || 0, {
+                        digits: 2,
+                        isFraction: true,
+                      }),
                     },
                     { label: 'SDI / Local Tax', value: formatCurrency(stData.sdi_tax_cents) },
-                    { label: 'Engine Mode', value: stData.notes || stData.engine_type || 'Standard' },
+                    {
+                      label: 'Engine Mode',
+                      value: stData.notes || stData.engine_type || 'Standard',
+                    },
                   ]}
                 />
               );
             })}
 
             <ExpandableSummaryCard
-              title={hasCA ? 'Payroll Taxes (OASDI / Medicare / CASDI)' : 'Payroll Taxes (OASDI / Medicare)'}
+              title={
+                hasCA
+                  ? 'Payroll Taxes (OASDI / Medicare / CASDI)'
+                  : 'Payroll Taxes (OASDI / Medicare)'
+              }
               badgeText={`Excess OASDI: ${formatCurrency(payroll.excess_oasdi_withheld_cents)}`}
               expanded={Boolean(expandedCards.payroll)}
               onToggle={() => toggleSummaryCard('payroll')}
@@ -818,14 +891,26 @@ export default function TaxDashboardView({
                   value: formatCurrency(payroll.excess_oasdi_withheld_cents),
                   emphasize: true,
                 },
-                { label: 'Total Medicare Tax', value: formatCurrency(payroll.total_medicare_tax_cents) },
+                {
+                  label: 'Total Medicare Tax',
+                  value: formatCurrency(payroll.total_medicare_tax_cents),
+                },
               ]}
               detailRows={[
-                { label: 'Medicare Withheld', value: formatCurrency(payroll.medicare_withheld_cents) },
+                {
+                  label: 'Medicare Withheld',
+                  value: formatCurrency(payroll.medicare_withheld_cents),
+                },
                 ...(hasCA
                   ? [
-                      { label: 'Total CASDI Tax', value: formatCurrency(payroll.total_casdi_tax_cents) },
-                      { label: 'CASDI Withheld', value: formatCurrency(payroll.casdi_withheld_cents) },
+                      {
+                        label: 'Total CASDI Tax',
+                        value: formatCurrency(payroll.total_casdi_tax_cents),
+                      },
+                      {
+                        label: 'CASDI Withheld',
+                        value: formatCurrency(payroll.casdi_withheld_cents),
+                      },
                     ]
                   : []),
               ]}
@@ -922,113 +1007,113 @@ export default function TaxDashboardView({
           ) : null}
 
           <div className="quarterly-jurisdictions">
-            {jurisdictionMetaList.filter(
-              ({ key }) => activeQuarterlyJur === 'all' || activeQuarterlyJur === key
-            ).map(({ key, label, defaultWeights }) => {
-              const jur = quarterly.jurisdictions?.[key];
-              if (!jur) {
-                return null;
-              }
-              const weightsLabel = formatWeightsLabel(jur.quarterly_weights, defaultWeights);
-              const showSafeHarbor =
-                quarterlyViewMode === 'side_by_side' || quarterlyViewMode === 'safe_harbor';
-              const showProjected =
-                quarterlyViewMode === 'side_by_side' || quarterlyViewMode === 'projected_actual';
-              const schedAiQuarters = Array.isArray(jur.schedule_ai?.quarters)
-                ? jur.schedule_ai.quarters
-                : [];
+            {jurisdictionMetaList
+              .filter(({ key }) => activeQuarterlyJur === 'all' || activeQuarterlyJur === key)
+              .map(({ key, label, defaultWeights }) => {
+                const jur = quarterly.jurisdictions?.[key];
+                if (!jur) {
+                  return null;
+                }
+                const weightsLabel = formatWeightsLabel(jur.quarterly_weights, defaultWeights);
+                const showSafeHarbor =
+                  quarterlyViewMode === 'side_by_side' || quarterlyViewMode === 'safe_harbor';
+                const showProjected =
+                  quarterlyViewMode === 'side_by_side' || quarterlyViewMode === 'projected_actual';
+                const schedAiQuarters = Array.isArray(jur.schedule_ai?.quarters)
+                  ? jur.schedule_ai.quarters
+                  : [];
 
-              return (
-                <div key={key} className="table-card quarterly-jurisdiction-card">
-                  <div className="table-card-header section-header-row">
-                    <span>
-                      {label} ({weightsLabel})
-                    </span>
-                    <span className="mono-value">
-                      Current Tax: {formatCurrency(jur.current_total_tax_cents)} | Withheld:{' '}
-                      {formatCurrency(jur.withheld_cents)} | Direct Paid:{' '}
-                      {formatCurrency(jur.direct_payments_total_cents)}
-                    </span>
-                  </div>
-
-                  <div
-                    className={
-                      quarterlyViewMode === 'side_by_side'
-                        ? 'quarterly-grid quarterly-grid-two-col'
-                        : 'quarterly-grid'
-                    }
-                  >
-                    {showSafeHarbor ? (
-                      <ModePlanBlock title="Safe Harbor" plan={jur.safe_harbor} />
-                    ) : null}
-                    {showProjected ? (
-                      <ModePlanBlock title="Projected Actual" plan={jur.projected_actual} />
-                    ) : null}
-                  </div>
-
-                  {quarterly.schedule_ai_enabled && jur.schedule_ai ? (
-                    <div className="schedule-ai-block">
-                      <div className="section-header-row schedule-ai-header">
-                        <h4 className="section-title">
-                          Schedule AI Annualized Installment Method
-                        </h4>
-                        {!jur.schedule_ai.has_dated_events ? (
-                          <span className="badge">
-                            No dated income events — mirrors Safe Harbor
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="table-scroll">
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              <th>Quarter</th>
-                              <th>Period</th>
-                              <th>Factor</th>
-                              <th className="text-right">Annualized AGI</th>
-                              <th className="text-right">Annualized Tax</th>
-                              <th className="text-right">Ann. Cum</th>
-                              <th className="text-right">Effective Cum</th>
-                              <th className="text-right">Credited Cum</th>
-                              <th className="text-right">Shortfall</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {schedAiQuarters.map((sq) => (
-                              <tr key={sq.quarter}>
-                                <td>Q{sq.quarter}</td>
-                                <td className="mono-value">
-                                  {sq.period_start} to {sq.period_end}
-                                </td>
-                                <td className="mono-value">{sq.annualization_factor}x</td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.annualized_agi_cents)}
-                                </td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.annualized_total_tax_cents)}
-                                </td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.annualized_cumulative_cents)}
-                                </td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.effective_cumulative_cents)}
-                                </td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.credited_cumulative_cents)}
-                                </td>
-                                <td className="text-right mono-value">
-                                  {formatCurrency(sq.cumulative_shortfall_cents)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                return (
+                  <div key={key} className="table-card quarterly-jurisdiction-card">
+                    <div className="table-card-header section-header-row">
+                      <span>
+                        {label} ({weightsLabel})
+                      </span>
+                      <span className="mono-value">
+                        Current Tax: {formatCurrency(jur.current_total_tax_cents)} | Withheld:{' '}
+                        {formatCurrency(jur.withheld_cents)} | Direct Paid:{' '}
+                        {formatCurrency(jur.direct_payments_total_cents)}
+                      </span>
                     </div>
-                  ) : null}
-                </div>
-              );
-            })}
+
+                    <div
+                      className={
+                        quarterlyViewMode === 'side_by_side'
+                          ? 'quarterly-grid quarterly-grid-two-col'
+                          : 'quarterly-grid'
+                      }
+                    >
+                      {showSafeHarbor ? (
+                        <ModePlanBlock title="Safe Harbor" plan={jur.safe_harbor} />
+                      ) : null}
+                      {showProjected ? (
+                        <ModePlanBlock title="Projected Actual" plan={jur.projected_actual} />
+                      ) : null}
+                    </div>
+
+                    {quarterly.schedule_ai_enabled && jur.schedule_ai ? (
+                      <div className="schedule-ai-block">
+                        <div className="section-header-row schedule-ai-header">
+                          <h4 className="section-title">
+                            Schedule AI Annualized Installment Method
+                          </h4>
+                          {!jur.schedule_ai.has_dated_events ? (
+                            <span className="badge">
+                              No dated income events — mirrors Safe Harbor
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="table-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Quarter</th>
+                                <th>Period</th>
+                                <th>Factor</th>
+                                <th className="text-right">Annualized AGI</th>
+                                <th className="text-right">Annualized Tax</th>
+                                <th className="text-right">Ann. Cum</th>
+                                <th className="text-right">Effective Cum</th>
+                                <th className="text-right">Credited Cum</th>
+                                <th className="text-right">Shortfall</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {schedAiQuarters.map((sq) => (
+                                <tr key={sq.quarter}>
+                                  <td>Q{sq.quarter}</td>
+                                  <td className="mono-value">
+                                    {sq.period_start} to {sq.period_end}
+                                  </td>
+                                  <td className="mono-value">{sq.annualization_factor}x</td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.annualized_agi_cents)}
+                                  </td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.annualized_total_tax_cents)}
+                                  </td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.annualized_cumulative_cents)}
+                                  </td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.effective_cumulative_cents)}
+                                  </td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.credited_cumulative_cents)}
+                                  </td>
+                                  <td className="text-right mono-value">
+                                    {formatCurrency(sq.cumulative_shortfall_cents)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
           </div>
         </section>
       ) : null}
@@ -1170,9 +1255,7 @@ export default function TaxDashboardView({
                     <tr key={pmt.id}>
                       <td>{jurLabel}</td>
                       <td className="mono-value">{pmt.payment_date}</td>
-                      <td className="mono-value">
-                        {pmt.quarter ? `Q${pmt.quarter}` : 'Auto'}
-                      </td>
+                      <td className="mono-value">{pmt.quarter ? `Q${pmt.quarter}` : 'Auto'}</td>
                       <td className="text-right mono-value">{formatCurrency(pmt.amount_cents)}</td>
                       <td>{pmt.notes || '—'}</td>
                       <td>

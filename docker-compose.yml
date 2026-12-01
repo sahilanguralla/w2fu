@@ -14,7 +14,7 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      - "127.0.0.1:${W2FU_PORT:-8080}:8080"
+      - '127.0.0.1:${W2FU_PORT:-8080}:8080'
     volumes:
       - w2fu-cache:/data/cache
     networks:
@@ -49,10 +49,16 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -79,10 +85,10 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${DATABASE_NAME:-w2fu}"]
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${DATABASE_NAME:-w2fu}']
       interval: 10s
       timeout: 5s
       retries: 5

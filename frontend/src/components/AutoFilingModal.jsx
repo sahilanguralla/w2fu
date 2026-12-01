@@ -76,7 +76,7 @@ export default function AutoFilingModal({
       const items = Array.isArray(data?.previews) ? data.previews : [];
       setPreviews(items);
       setSelectedIds(
-        items.filter((item) => item.action === 'move').map((item) => String(item.document_id))
+        items.filter((item) => item.action === 'move').map((item) => String(item.document_id)),
       );
       setConfirmApplyOpen(false);
     } catch (err) {
@@ -166,7 +166,7 @@ export default function AutoFilingModal({
       previews
         .filter((item) => isSelectableAction(item.action))
         .map((item) => String(item.document_id)),
-    [previews]
+    [previews],
   );
 
   const filteredPreviews = useMemo(() => {
@@ -184,14 +184,14 @@ export default function AutoFilingModal({
     const key = String(docId);
     setConfirmApplyOpen(false);
     setSelectedIds((prev) =>
-      prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]
+      prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key],
     );
   }
 
   function selectAllMoveOnly() {
     setConfirmApplyOpen(false);
     setSelectedIds(
-      previews.filter((item) => item.action === 'move').map((item) => String(item.document_id))
+      previews.filter((item) => item.action === 'move').map((item) => String(item.document_id)),
     );
   }
 
@@ -240,7 +240,7 @@ export default function AutoFilingModal({
       setUndoResult(
         result?.restored_path
           ? `Restored document to ${result.restored_path}`
-          : `Move #${moveId} undone.`
+          : `Move #${moveId} undone.`,
       );
       await Promise.all([loadHistory(), loadPreview()]);
       if (typeof onCompleted === 'function') {
@@ -255,13 +255,13 @@ export default function AutoFilingModal({
 
   const movedCount = Array.isArray(applyResult?.moved)
     ? applyResult.moved.length
-    : applyResult?.moved_count ?? 0;
+    : (applyResult?.moved_count ?? 0);
   const skippedCount =
     typeof applyResult?.skipped === 'number'
       ? applyResult.skipped
       : Array.isArray(applyResult?.skipped)
         ? applyResult.skipped.length
-        : applyResult?.skipped_count ?? 0;
+        : (applyResult?.skipped_count ?? 0);
   const applyErrors = Array.isArray(applyResult?.errors) ? applyResult.errors : [];
 
   return (
@@ -374,7 +374,9 @@ export default function AutoFilingModal({
                     <ul>
                       {applyErrors.map((errItem, idx) => (
                         <li key={errItem.document_id || idx}>
-                          <span className="mono-value">{errItem.from_path || errItem.document_id}</span>
+                          <span className="mono-value">
+                            {errItem.from_path || errItem.document_id}
+                          </span>
                           : {errItem.error}
                         </li>
                       ))}
@@ -491,7 +493,10 @@ export default function AutoFilingModal({
                         };
                         const destination = item.target_path || item.target_relative_path || '—';
                         return (
-                          <tr key={docId} className={item.action === 'noop' ? 'waterfall-row-dimmed' : ''}>
+                          <tr
+                            key={docId}
+                            className={item.action === 'noop' ? 'waterfall-row-dimmed' : ''}
+                          >
                             <td>
                               <input
                                 type="checkbox"
@@ -510,7 +515,9 @@ export default function AutoFilingModal({
                               <div>Category: {item.doc_category || 'Unclassified'}</div>
                             </td>
                             <td>
-                              <div className="path-from mono-value">&minus; {item.current_path || '—'}</div>
+                              <div className="path-from mono-value">
+                                &minus; {item.current_path || '—'}
+                              </div>
                               <div className="path-to mono-value">+ {destination}</div>
                             </td>
                             <td>
@@ -527,7 +534,11 @@ export default function AutoFilingModal({
             )}
 
             {confirmApplyOpen ? (
-              <div className="alert alert-warning" role="alertdialog" aria-label="Confirm WebDAV moves">
+              <div
+                className="alert alert-warning"
+                role="alertdialog"
+                aria-label="Confirm WebDAV moves"
+              >
                 <div>
                   <strong>
                     Confirm WebDAV MOVE inside {taxPath} for {selectedIds.length} document(s)? No
@@ -556,12 +567,7 @@ export default function AutoFilingModal({
             ) : null}
 
             <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onClose}
-                disabled={busy}
-              >
+              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
                 Close
               </button>
               <button
@@ -690,12 +696,7 @@ export default function AutoFilingModal({
             )}
 
             <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onClose}
-                disabled={busy}
-              >
+              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
                 Close
               </button>
             </div>

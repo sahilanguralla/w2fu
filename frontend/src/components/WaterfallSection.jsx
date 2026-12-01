@@ -1,9 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  formatCurrency,
-  getConfidenceBadge,
-  getReconciliationBadge,
-} from '../formatters.js';
+import { formatCurrency, getConfidenceBadge, getReconciliationBadge } from '../formatters.js';
 
 const OWNER_LABELS = {
   user: 'Primary',
@@ -48,12 +44,7 @@ function getJurisdictionPills(item) {
   return pills;
 }
 
-export default function WaterfallSection({
-  waterfall,
-  loading,
-  onInspectItem,
-  onOpenDocument,
-}) {
+export default function WaterfallSection({ waterfall, loading, onInspectItem, onOpenDocument }) {
   const [stageOverrides, setStageOverrides] = useState({});
 
   const stages = Array.isArray(waterfall?.stages) ? waterfall.stages : [];
@@ -141,10 +132,13 @@ export default function WaterfallSection({
             const activeCents = Math.abs(Number(stage.active_total_cents || 0));
             const pctValue = Math.min(
               100,
-              Math.max(activeCents > 0 ? 4 : 0, Math.round((activeCents / maxStageTotalCents) * 100))
+              Math.max(
+                activeCents > 0 ? 4 : 0,
+                Math.round((activeCents / maxStageTotalCents) * 100),
+              ),
             );
             const needsReviewCount = items.filter(
-              (it) => it?.confidence_status === 'needs_confirmation'
+              (it) => it?.confidence_status === 'needs_confirmation',
             ).length;
 
             return (
@@ -164,9 +158,7 @@ export default function WaterfallSection({
                       {items.length} item{items.length === 1 ? '' : 's'}
                     </span>
                     {needsReviewCount > 0 ? (
-                      <span className="badge badge-scanned">
-                        {needsReviewCount} needs review
-                      </span>
+                      <span className="badge badge-scanned">{needsReviewCount} needs review</span>
                     ) : null}
                   </span>
                   <span className="waterfall-stage-total-group">
@@ -213,9 +205,7 @@ export default function WaterfallSection({
                               <tr
                                 key={item.id}
                                 className={
-                                  isActive
-                                    ? 'waterfall-row'
-                                    : 'waterfall-row waterfall-row-dimmed'
+                                  isActive ? 'waterfall-row' : 'waterfall-row waterfall-row-dimmed'
                                 }
                               >
                                 <td>
@@ -253,9 +243,7 @@ export default function WaterfallSection({
                                     ) : (
                                       <span className="badge badge-muted">Excluded</span>
                                     )}
-                                    <span className={confBadge.className}>
-                                      {confBadge.label}
-                                    </span>
+                                    <span className={confBadge.className}>{confBadge.label}</span>
                                     {!isActive ? (
                                       <span className={reconBadge.className}>
                                         {reconBadge.label}
