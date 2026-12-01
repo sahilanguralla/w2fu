@@ -10,7 +10,8 @@ import test from 'node:test';
 const indexHtmlUrl = new URL('../../static/index.html', import.meta.url);
 const styleCssUrl = new URL('../../static/style.css', import.meta.url);
 const uiJsUrl = new URL('../../static/ui.js', import.meta.url);
-const chromeBin = process.env.GOOGLE_CHROME_BIN || '/usr/bin/google-chrome';
+const chromeBin =
+  process.env.GOOGLE_CHROME_BIN || process.env.CHROME_BIN || '/usr/bin/google-chrome';
 
 interface CdpMessage {
   id?: number;
@@ -47,18 +48,67 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
-async function waitForJson<T>(url: string, attempts = 60): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) return (await response.json()) as T;
-    } catch (error) {
-      lastError = error;
+function waitForDevToolsUrl(chrome: ChildProcess, timeoutMs = 20_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const stderr = chrome.stderr;
+    if (!stderr) {
+      reject(new Error('Expected Chrome stderr pipe to be available'));
+      return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw lastError instanceof Error ? lastError : new Error(`Timed out waiting for ${url}`);
+
+    let stderrTail = '';
+    const appendStderr = (chunk: string) => {
+      stderrTail += chunk;
+      if (stderrTail.length > 16_384) {
+        stderrTail = stderrTail.slice(-16_384);
+      }
+    };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      stderr.off('data', onData);
+      chrome.off('error', onError);
+      chrome.off('exit', onExit);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      appendStderr(chunk.toString());
+      const match = stderrTail.match(/DevTools listening on (ws:\/\/\S+)/);
+      const wsUrl = match?.[1];
+      if (wsUrl) {
+        cleanup();
+        stderr.resume();
+        resolve(wsUrl);
+      }
+    };
+
+    const onError = (error: Error) => {
+      cleanup();
+      reject(new Error(`Failed to launch Chrome: ${error.message}\n${stderrTail.trim()}`));
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `Chrome exited before DevTools was ready (code=${code}, signal=${signal})\n${stderrTail.trim()}`,
+        ),
+      );
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `Timed out after ${timeoutMs}ms waiting for Chrome DevTools\n${stderrTail.trim()}`,
+        ),
+      );
+    }, timeoutMs);
+
+    stderr.on('data', onData);
+    chrome.once('error', onError);
+    chrome.once('exit', onExit);
+  });
 }
 
 async function openCdp(webSocketUrl: string): Promise<CdpClient> {
@@ -147,12 +197,13 @@ async function stopChrome(chrome: ChildProcess, browserCdp: CdpClient | undefine
     } catch {
       // ignore
     }
+    const done = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+    ]);
+    if (done) return;
   }
-  const done = await Promise.race([
-    exited.then(() => true),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
-  ]);
-  if (!done && chrome.exitCode === null) {
+  if (chrome.exitCode === null) {
     signal('SIGTERM');
     await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
   }
@@ -285,9 +336,6 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   t.after(() => closeServer(server));
 
   const profileDir = await mkdtemp(join(tmpdir(), 'w2fu-render-'));
-  const debugServer = createServer();
-  const debugPort = await listen(debugServer);
-  await closeServer(debugServer);
 
   let browserCdp: CdpClient | undefined;
   const chrome = spawn(
@@ -295,26 +343,33 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     [
       '--headless=new',
       '--no-sandbox',
+      '--disable-setuid-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
-      `--remote-debugging-port=${debugPort}`,
+      '--password-store=basic',
+      '--use-mock-keychain',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--no-proxy-server',
+      '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ],
-    { detached: process.platform !== 'win32', stdio: 'ignore' },
+    { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  const devToolsUrlPromise = waitForDevToolsUrl(chrome);
   t.after(async () => {
     await stopChrome(chrome, browserCdp);
     browserCdp?.close();
     await rm(profileDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
-  const browserInfo = await waitForJson<{ webSocketDebuggerUrl: string }>(
-    `http://127.0.0.1:${debugPort}/json/version`,
-  );
-  browserCdp = await openCdp(browserInfo.webSocketDebuggerUrl);
+  const wsUrl = await devToolsUrlPromise;
+  const debugOrigin = new URL(wsUrl).origin.replace(/^ws/, 'http');
+  browserCdp = await openCdp(wsUrl);
   const targetResponse = await fetch(
-    `http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
+    `${debugOrigin}/json/new?${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
     { method: 'PUT' },
   );
   assert.equal(targetResponse.ok, true);
