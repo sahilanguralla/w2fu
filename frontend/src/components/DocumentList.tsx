@@ -1,12 +1,7 @@
 import React from 'react';
-import type { DocumentRecord, NextcloudConfigResponse } from '../../../shared/types';
+import type { DocumentRecord } from '../../../shared/types';
 import type { DocumentYearFilter, OwnerLabels } from '../api';
-import {
-  formatBytes,
-  formatTimestamp,
-  getConfidenceBadge,
-  getExtractionBadge,
-} from '../formatters';
+import { formatBytes, getConfidenceBadge, getExtractionBadge } from '../formatters';
 
 const DEFAULT_OWNER_LABELS: OwnerLabels = {
   user: 'Primary',
@@ -26,7 +21,6 @@ export interface DocumentListProps {
   onSearchChange: (query: string) => void;
   selectedDocId: string | null;
   onSelectDoc: (docId: string) => void;
-  nextcloudConfig: NextcloudConfigResponse | null;
   ownerLabels?: OwnerLabels;
   loading: boolean;
 }
@@ -43,16 +37,12 @@ export default function DocumentList({
   onSearchChange,
   selectedDocId,
   onSelectDoc,
-  nextcloudConfig,
   ownerLabels,
   loading,
 }: DocumentListProps) {
   const OWNER_LABELS: Record<string, string> = {
     ...(ownerLabels || DEFAULT_OWNER_LABELS),
   };
-  const latestRun = nextcloudConfig?.latest_sync_run || null;
-  const latestStats = latestRun?.stats_json || null;
-  const conn = nextcloudConfig?.connection || null;
 
   const filteredDocs = documents.filter((doc) => {
     if (selectedYear === 'unassigned' && doc.tax_year !== null && doc.tax_year !== undefined) {
@@ -70,63 +60,6 @@ export default function DocumentList({
 
   return (
     <aside className="panel sidebar" aria-label="Tax documents">
-      <section className="sync-summary" aria-label="Nextcloud sync summary">
-        <div className="sync-summary-header">
-          <span className="section-kicker">Nextcloud Sync</span>
-          {latestRun ? (
-            <span
-              className={`badge ${
-                latestRun.status === 'success'
-                  ? 'badge-extracted'
-                  : latestRun.status === 'error'
-                    ? 'badge-error'
-                    : ''
-              }`}
-            >
-              {latestRun.status}
-            </span>
-          ) : (
-            <span className="badge">no runs yet</span>
-          )}
-        </div>
-
-        <div className="sync-meta-line">
-          Path:{' '}
-          <span className="mono-value">{nextcloudConfig?.nextcloud_tax_path || '/Taxes'}</span>
-        </div>
-
-        {conn ? (
-          <div className="sync-meta-line">
-            Status: {conn.reachable ? 'Connected' : `Unreachable (${conn.error || conn.status})`}
-          </div>
-        ) : null}
-
-        <div className="sync-meta-line">
-          Last sync:{' '}
-          {latestRun
-            ? `${formatTimestamp(latestRun.finished_at || latestRun.started_at)} (${latestRun.trigger})`
-            : 'Never'}
-        </div>
-
-        {latestRun?.error_message ? (
-          <div className="alert alert-error" role="status">
-            <span>{latestRun.error_message}</span>
-          </div>
-        ) : null}
-
-        {latestStats ? (
-          <div className="sync-stats-row">
-            <span className="mini-stat">Found: {latestStats.discovered ?? 0}</span>
-            <span className="mini-stat">Added: {latestStats.added ?? 0}</span>
-            <span className="mini-stat">Updated: {latestStats.updated ?? 0}</span>
-            <span className="mini-stat">Archived: {latestStats.archived ?? 0}</span>
-            {(latestStats.errors ?? 0) > 0 ? (
-              <span className="mini-stat">Errors: {latestStats.errors}</span>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
       <div className="sidebar-controls">
         <div className="year-tabs" role="tablist" aria-label="Filter by tax year">
           <button

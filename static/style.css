@@ -2056,3 +2056,60 @@ select {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+/* Focused Workspace — Conditional Topbar PII Warning & Documents Slim Sync Bar */
+.pii-warning-btn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.pii-warning-btn:hover:not(:disabled) {
+  background: #fef3c7;
+  border-color: var(--warning);
+}
+
+.documents-shell {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 18px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.documents-shell > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.documents-sync-bar {
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.documents-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.documents-workspace {
+  padding: 0;
+  max-width: none;
+}
+
+@media (max-width: 640px) {
+  .documents-shell {
+    padding: 12px 12px 32px;
+  }
+}

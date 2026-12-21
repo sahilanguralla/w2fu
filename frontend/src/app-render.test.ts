@@ -258,7 +258,43 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       active_states: [],
       roles: {},
     },
-    '/api/documents': { documents: [] },
+    '/api/documents': {
+      documents: [
+        {
+          id: 'doc-1',
+          original_filename: 'W2_2026.pdf',
+          tax_year: 2026,
+          extraction_status: 'extracted',
+          parse_status: 'confirmed',
+          status: 'active',
+          source: 'nextcloud',
+          page_count: 1,
+          size_bytes: 24576,
+          folder_path: '/2026',
+          doc_owner: 'user',
+          doc_category: 'w2',
+        },
+      ],
+    },
+    '/api/documents/doc-1': {
+      document: {
+        id: 'doc-1',
+        original_filename: 'W2_2026.pdf',
+        tax_year: 2026,
+        extraction_status: 'extracted',
+        parse_status: 'confirmed',
+        status: 'active',
+        source: 'nextcloud',
+        page_count: 1,
+        size_bytes: 24576,
+        folder_path: '/2026',
+        doc_owner: 'user',
+        doc_category: 'w2',
+      },
+      pages: [{ id: 1, page_number: 1, raw_text: 'Form W-2 SSN ***-**-1234', tables_json: [] }],
+      masked: true,
+    },
+    '/api/documents/doc-1/line-items': { line_items: [] },
     '/api/tax/2026/summary': {
       annual: {
         active_states: ['CA'],
@@ -690,6 +726,105 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     (fullTableCheck.result as { value?: boolean })?.value,
     true,
     'Switching to Full Accounting Table should render .quarterly-mode-card',
+  );
+
+  // Task 3: Streamlined topbar, conditional PII warning button, Documents slim sync bar
+  const topbarInit = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      tabLabels: Array.from(document.querySelectorAll('.nav-tab')).map((el) => (el.textContent || '').trim()),
+      hasPiiWarningInitially: Boolean(document.querySelector('.pii-warning-btn')),
+      hasPermanentPiiBadge: (document.querySelector('.topbar-actions')?.textContent || '').includes('PII Masked'),
+    }))()`,
+    returnByValue: true,
+  });
+  const topbarVal = (
+    topbarInit.result as {
+      value?: {
+        tabLabels?: string[];
+        hasPiiWarningInitially?: boolean;
+        hasPermanentPiiBadge?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    topbarVal?.hasPiiWarningInitially,
+    false,
+    'PII warning button should be hidden when masked',
+  );
+  assert.equal(
+    topbarVal?.hasPermanentPiiBadge,
+    false,
+    'Permanent PII Masked badge should be removed from topbar',
+  );
+  assert.equal(topbarVal?.tabLabels?.[0], 'Overview', 'First tab should be labeled Overview');
+  assert.equal(topbarVal?.tabLabels?.[4], 'Settings', 'Fifth tab should be labeled Settings');
+
+  // Open Documents tab: slim sync bar above .workspace, no .sidebar .sync-summary
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[1].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const docsCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasSlimSyncBar: Boolean(document.querySelector('.documents-sync-bar')),
+      hasSidebarSyncSummary: Boolean(document.querySelector('.sidebar .sync-summary')),
+      hasRevealBtn: Array.from(document.querySelectorAll('.segmented-btn')).some((b) => (b.textContent || '').includes('Reveal Unmasked')),
+    }))()`,
+    returnByValue: true,
+  });
+  const docsVal = (
+    docsCheck.result as {
+      value?: {
+        hasSlimSyncBar?: boolean;
+        hasSidebarSyncSummary?: boolean;
+        hasRevealBtn?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    docsVal?.hasSlimSyncBar,
+    true,
+    'Documents tab should render .documents-sync-bar above workspace',
+  );
+  assert.equal(
+    docsVal?.hasSidebarSyncSummary,
+    false,
+    'DocumentList sidebar must not render legacy .sync-summary',
+  );
+  assert.equal(docsVal?.hasRevealBtn, true, 'PdfInspector should expose Reveal Unmasked toggle');
+
+  // Reveal Unmasked -> switch back to Overview -> topbar shows clickable .pii-warning-btn -> clicking it re-masks
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.segmented-btn')).find((b) => (b.textContent || '').includes('Reveal Unmasked')).click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[0].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const piiActiveCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const btn = document.querySelector('.pii-warning-btn');
+      const visible = Boolean(btn);
+      btn?.click();
+      return visible;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (piiActiveCheck.result as { value?: boolean })?.value,
+    true,
+    'Unmasked PII must show clickable .pii-warning-btn on other tabs',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const piiClearedCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.pii-warning-btn'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (piiClearedCheck.result as { value?: boolean })?.value,
+    false,
+    'Clicking .pii-warning-btn should re-mask and hide the warning button',
   );
 
   for (let idx = 0; idx < 5; idx += 1) {
