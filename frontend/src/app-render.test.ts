@@ -260,12 +260,110 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     },
     '/api/documents': { documents: [] },
     '/api/tax/2026/summary': {
-      annual: { combined: {}, federal: {}, california: {}, new_york: {}, payroll: {} },
-      quarterly: { as_of_date: '2026-11-30', jurisdictions: {} },
+      annual: {
+        active_states: ['CA'],
+        combined: {
+          total_income_tax_cents: 15000000,
+          total_withheld_cents: 13500000,
+          total_balance_due_cents: 1500000,
+        },
+        federal: {
+          agi_cents: 45000000,
+          total_tax_cents: 11000000,
+          withheld_cents: 10000000,
+          balance_due_cents: 1000000,
+        },
+        california: {
+          agi_cents: 45000000,
+          total_tax_cents: 4000000,
+          withheld_cents: 3500000,
+          balance_due_cents: 500000,
+        },
+        payroll: {},
+      },
+      quarterly: {
+        as_of_date: '2026-11-30',
+        active_states: ['CA'],
+        jurisdictions: {
+          federal: {
+            quarterly_weights: ['0.25', '0.25', '0.25', '0.25'],
+            current_total_tax_cents: 11000000,
+            withheld_cents: 10000000,
+            direct_payments_total_cents: 0,
+            safe_harbor: {
+              rule_used: '110pct_prior',
+              annual_target_cents: 10425000,
+              cumulative_catchup_cents: 425000,
+              even_remaining_split_cents: 425000,
+              quarters: [
+                {
+                  quarter: 1,
+                  due_date: '2026-04-15',
+                  weight: '0.25',
+                  required_cumulative_cents: 2606250,
+                  credited_cumulative_cents: 2700000,
+                  cumulative_shortfall_cents: 0,
+                  cumulative_catchup_cents: 0,
+                  even_remaining_split_cents: 0,
+                  status: 'covered',
+                },
+                {
+                  quarter: 4,
+                  due_date: '2027-01-15',
+                  weight: '0.25',
+                  required_cumulative_cents: 10425000,
+                  credited_cumulative_cents: 10000000,
+                  cumulative_shortfall_cents: 425000,
+                  cumulative_catchup_cents: 425000,
+                  even_remaining_split_cents: 425000,
+                  status: 'upcoming',
+                },
+              ],
+            },
+            projected_actual: {
+              rule_used: '100pct_current',
+              annual_target_cents: 11000000,
+              cumulative_catchup_cents: 1000000,
+              even_remaining_split_cents: 1000000,
+              quarters: [],
+            },
+          },
+        },
+      },
       reconciliation_warnings: [],
       estimated_payments: [],
     },
-    '/api/tax/2026/waterfall': { tax_year: 2026, stages: [] },
+    '/api/tax/2026/waterfall': {
+      tax_year: 2026,
+      stages: [
+        {
+          stage_key: 'wages',
+          title: 'Wages & Salary',
+          active_total_cents: 24500000,
+          items: [
+            {
+              id: 101,
+              document_id: 'doc-1',
+              document_filename: 'Workday_Payslip.pdf',
+              page_number: 1,
+              label: 'GTL Imputed Income',
+              category: 'wage_imputed',
+              owner: 'user',
+              amount_cents: 64000,
+              amount_scope: 'ytd',
+              taxable_fed: true,
+              taxable_ca: true,
+              taxable_ny: false,
+              taxable_fica: true,
+              confidence_status: 'needs_confirmation',
+              reconciliation_status: 'active',
+            },
+          ],
+        },
+      ],
+    },
+    '/api/line-items/101/confirm': { line_item: { id: 101, confidence_status: 'confirmed' } },
+    '/api/estimated-payments': { id: 99, status: 'created' },
     '/api/rsu/grants': { grants: [] },
     '/api/withholding/plan': {
       target_year: 2027,
@@ -411,13 +509,21 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         title: document.querySelector('.topbar-title')?.textContent || '',
         tabs: document.querySelectorAll('.nav-tab').length,
         rootLen: (document.querySelector('#root')?.textContent || '').trim().length,
+        summaryLoaded: Boolean(document.querySelector('.review-callout')) && document.querySelectorAll('progress.coverage-progress').length > 0,
       }))()`,
       returnByValue: true,
     });
     const resultObj = evalRes.result as
-      { value?: { title?: string; tabs?: number; rootLen?: number } } | undefined;
+      | { value?: { title?: string; tabs?: number; rootLen?: number; summaryLoaded?: boolean } }
+      | undefined;
     const val = resultObj?.value;
-    if (val && val.title === 'w2fu' && val.tabs === 5 && (val.rootLen ?? 0) > 50) {
+    if (
+      val &&
+      val.title === 'w2fu' &&
+      val.tabs === 5 &&
+      (val.rootLen ?? 0) > 50 &&
+      val.summaryLoaded
+    ) {
       ready = true;
       break;
     }
@@ -428,6 +534,162 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     ready,
     true,
     `App shell did not mount cleanly. Errors: ${JSON.stringify(uncaughtErrors)}`,
+  );
+
+  // Task 2: Overview sub-tabs, collapsed Scenario Controls with Active badge, Review Now -> Waterfall inline confirm, Quarterly Simple Cards & EstimatedPaymentModal
+  const overviewInitial = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasDupYear: Boolean(document.querySelector('#dashboard-tax-year')),
+      subTabs: Array.from(document.querySelectorAll('.subnav-tab')).map((el) => (el.textContent || '').trim()),
+      scenarioExpanded: document.querySelector('[data-testid="scenario-toggle"]')?.getAttribute('aria-expanded') || null,
+      hasReviewCallout: Boolean(document.querySelector('.review-callout')),
+      hasCoverageProgress: document.querySelectorAll('progress.coverage-progress').length > 0,
+    }))()`,
+    returnByValue: true,
+  });
+  const overviewVal = (
+    overviewInitial.result as {
+      value?: {
+        hasDupYear?: boolean;
+        subTabs?: string[];
+        scenarioExpanded?: string | null;
+        hasReviewCallout?: boolean;
+        hasCoverageProgress?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    overviewVal?.hasDupYear,
+    false,
+    'Duplicate dashboard tax-year select must be removed',
+  );
+  assert.equal(
+    overviewVal?.subTabs?.length,
+    3,
+    `Expected 3 Overview sub-tabs, got: ${JSON.stringify(overviewVal?.subTabs)}`,
+  );
+  assert.equal(overviewVal?.scenarioExpanded, 'false', 'Scenario Controls should start collapsed');
+  assert.equal(
+    overviewVal?.hasReviewCallout,
+    true,
+    'Annual Summary should show Needs Review callout',
+  );
+  assert.equal(
+    overviewVal?.hasCoverageProgress,
+    true,
+    'Jurisdiction cards should render CSP-safe progress bars',
+  );
+
+  // Open Scenario Controls, select 37%, collapse, and confirm Active badge persists
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="scenario-toggle"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const scenarioCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const priceInput = document.querySelector('#rsu-price-override');
+      const rateSelect = document.querySelector('#rsu-fed-supp-rate');
+      if (rateSelect) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(rateSelect, '0.37');
+        rateSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return Boolean(priceInput);
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (scenarioCheck.result as { value?: boolean })?.value,
+    true,
+    'Opening Scenario Controls should reveal #rsu-price-override',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="scenario-toggle"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const activeBadgeCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.scenario-active-badge'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (activeBadgeCheck.result as { value?: boolean })?.value,
+    true,
+    'Collapsed Scenario Controls must display Active badge when overridden',
+  );
+
+  // Review Now jumps to Waterfall filtered to Needs Review with inline Confirm button
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('.review-callout button').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const waterfallCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasConfirmBtn: Boolean(document.querySelector('[data-testid="inline-confirm-101"]')),
+      needsReviewActive: document.querySelector('[data-testid="wf-filter-needs-review"]')?.classList.contains('segmented-btn-active') || false,
+    }))()`,
+    returnByValue: true,
+  });
+  const wfVal = (
+    waterfallCheck.result as { value?: { hasConfirmBtn?: boolean; needsReviewActive?: boolean } }
+  )?.value;
+  assert.equal(
+    wfVal?.needsReviewActive,
+    true,
+    'Review Now should activate Needs Review filter in Waterfall',
+  );
+  assert.equal(
+    wfVal?.hasConfirmBtn,
+    true,
+    'Waterfall needs_confirmation row should render inline Confirm button',
+  );
+
+  // Quarterly & Payments: Simple Cards default -> Record Q4 Payment modal -> Full Accounting Table
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.subnav-tab')[1].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const qtrSimpleCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.quarterly-cards-grid'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (qtrSimpleCheck.result as { value?: boolean })?.value,
+    true,
+    'Quarterly & Payments should default to Simple Cards grid',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="record-q-payment-4"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const modalCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const title = document.querySelector('#estimated-payment-modal-title')?.textContent || '';
+      const closeBtn = document.querySelector('[aria-label="Close payment dialog"]');
+      closeBtn?.click();
+      return title;
+    })()`,
+    returnByValue: true,
+  });
+  assert.ok(
+    ((modalCheck.result as { value?: string })?.value || '').length > 0,
+    'Clicking Record Q4 Payment should open EstimatedPaymentModal',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="qtr-density-full"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const fullTableCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.quarterly-mode-card'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (fullTableCheck.result as { value?: boolean })?.value,
+    true,
+    'Switching to Full Accounting Table should render .quarterly-mode-card',
   );
 
   for (let idx = 0; idx < 5; idx += 1) {

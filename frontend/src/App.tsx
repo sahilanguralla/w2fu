@@ -793,10 +793,8 @@ export default function App() {
         <main className="view-container">
           <TaxDashboardView
             taxYear={dashboardYear}
-            onTaxYearChange={setDashboardYear}
             onInspectItem={(itemId) => setInspectItemId(itemId)}
             onOpenDocument={handleOpenDocumentAtPage}
-            onOpenAutoFiling={() => setShowAutoFilingModal(true)}
             refreshToken={dashboardRefreshToken}
           />
         </main>
