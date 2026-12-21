@@ -221,7 +221,16 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
 
   const apiStubs: Record<string, unknown> = {
     '/api/auth/me': { username: 'demo' },
-    '/api/config/nextcloud': { nextcloud_tax_path: '/Taxes', connection: { reachable: true } },
+    '/api/config/nextcloud': {
+      nextcloud_tax_path: '/Taxes',
+      connection: { reachable: true },
+      latest_sync_run: {
+        status: 'error',
+        trigger: 'manual',
+        finished_at: '2026-12-20T18:00:00Z',
+        stats_json: { discovered: 5, added: 1, updated: 0, archived: 0, errors: 2 },
+      },
+    },
     '/api/settings/household': {
       settings: {
         owners: {
@@ -718,8 +727,12 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   const modalCheck = await cdp.call('Runtime.evaluate', {
     expression: `(() => {
       const title = document.querySelector('#estimated-payment-modal-title')?.textContent || '';
-      const closeBtn = document.querySelector('[aria-label="Close payment dialog"]');
-      closeBtn?.click();
+      const noteEl = document.querySelector('#modal-pmt-notes');
+      if (noteEl) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(noteEl, 'Keep this memo across re-render');
+        noteEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       return title;
     })()`,
     returnByValue: true,
@@ -727,6 +740,24 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   assert.ok(
     ((modalCheck.result as { value?: string })?.value || '').length > 0,
     'Clicking Record Q4 Payment should open EstimatedPaymentModal',
+  );
+  // Trigger a parent TaxDashboardView re-render (Refresh button) while modal is open and verify typed note is NOT wiped
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.overview-subnav-bar button')).find((b) => (b.textContent || '').includes('Refresh'))?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const modalSurvivedCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const val = document.querySelector('#modal-pmt-notes')?.value || '';
+      document.querySelector('[aria-label="Close payment dialog"]')?.click();
+      return val;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (modalSurvivedCheck.result as { value?: string })?.value,
+    'Keep this memo across re-render',
+    'EstimatedPaymentModal must preserve typed inputs across parent re-renders',
   );
   await new Promise((resolve) => setTimeout(resolve, 80));
 
@@ -785,6 +816,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       hasSlimSyncBar: Boolean(document.querySelector('.documents-sync-bar')),
       hasSidebarSyncSummary: Boolean(document.querySelector('.sidebar .sync-summary')),
       hasRevealBtn: Array.from(document.querySelectorAll('.segmented-btn')).some((b) => (b.textContent || '').includes('Reveal Unmasked')),
+      syncBarText: document.querySelector('.documents-sync-bar')?.textContent || '',
     }))()`,
     returnByValue: true,
   });
@@ -794,6 +826,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         hasSlimSyncBar?: boolean;
         hasSidebarSyncSummary?: boolean;
         hasRevealBtn?: boolean;
+        syncBarText?: string;
       };
     }
   )?.value;
@@ -808,6 +841,10 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     'DocumentList sidebar must not render legacy .sync-summary',
   );
   assert.equal(docsVal?.hasRevealBtn, true, 'PdfInspector should expose Reveal Unmasked toggle');
+  assert.ok(
+    (docsVal?.syncBarText || '').includes('Errors: 2'),
+    `Documents sync bar must display partial sync Errors count, got: ${docsVal?.syncBarText}`,
+  );
 
   // Reveal Unmasked -> switch back to Overview -> topbar shows clickable .pii-warning-btn -> clicking it re-masks
   await cdp.call('Runtime.evaluate', {
@@ -969,6 +1006,45 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     settingsVal?.customStateClosed,
     true,
     'Custom State Rate / Brackets Override should be collapsed when unused',
+  );
+  // Open custom-state disclosure, switch to flat then back to default -> disclosure must stay open
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const det = document.querySelector('[data-testid="custom-state-disclosure"]');
+      det?.querySelector('summary')?.click();
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const sel = document.querySelector('#hh-custom-mode');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(sel, 'flat');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const sel = document.querySelector('#hh-custom-mode');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(sel, 'default');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const customStaysOpen = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="custom-state-disclosure"]')?.hasAttribute('open') || false`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (customStaysOpen.result as { value?: boolean })?.value,
+    true,
+    'Custom State disclosure must stay open when resetting a state back to default',
   );
   for (let sIdx = 0; sIdx < 5; sIdx += 1) {
     await cdp.call('Runtime.evaluate', {

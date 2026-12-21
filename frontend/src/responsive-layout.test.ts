@@ -433,6 +433,13 @@ test('Focused Workspace containers fit within a 375px viewport without horizonta
           <div class="quarterly-cards-grid">
             <article class="quarter-card quarter-card-due"><div class="quarter-card-top"><strong>Q4</strong><span class="badge badge-scanned">Upcoming</span></div></article>
           </div>
+          <section class="panel inspector-pane">
+            <div class="segmented" id="qtr-segmented-test">
+              <button class="segmented-btn segmented-btn-active">Safe Harbor</button>
+              <button class="segmented-btn">Projected Actual</button>
+              <button class="segmented-btn">Side-by-Side</button>
+            </div>
+          </section>
           <div class="planner-split-grid">
             <div class="table-card planner-levers-col"><div class="table-card-header">What-If Levers</div></div>
             <div class="inspector-section planner-targets-col"><div class="target-card">Recommended Paycheck Targets</div></div>
@@ -517,24 +524,37 @@ test('Focused Workspace containers fit within a 375px viewport without horizonta
   });
   await cdp.call('Page.reload', { ignoreCache: true });
 
-  let widths: { viewportWidth: number; pageScrollWidth: number } | undefined;
+  let widths: { viewportWidth: number; pageScrollWidth: number; segOverflowX: string } | undefined;
   for (let attempt = 0; attempt < 30; attempt += 1) {
     try {
       const res = await cdp.call('Runtime.evaluate', {
-        expression: `(() => ({
-          ready: document.readyState,
-          viewportWidth: window.innerWidth,
-          pageScrollWidth: document.documentElement.scrollWidth,
-        }))()`,
+        expression: `(() => {
+          const seg = document.querySelector('#qtr-segmented-test');
+          return {
+            ready: document.readyState,
+            viewportWidth: window.innerWidth,
+            pageScrollWidth: document.documentElement.scrollWidth,
+            segOverflowX: seg ? getComputedStyle(seg).overflowX : '',
+          };
+        })()`,
         returnByValue: true,
       });
       const val = (
         res.result as {
-          value?: { ready?: string; viewportWidth: number; pageScrollWidth: number };
+          value?: {
+            ready?: string;
+            viewportWidth: number;
+            pageScrollWidth: number;
+            segOverflowX: string;
+          };
         }
       )?.value;
       if (val?.ready === 'complete' && val.viewportWidth === 375) {
-        widths = { viewportWidth: val.viewportWidth, pageScrollWidth: val.pageScrollWidth };
+        widths = {
+          viewportWidth: val.viewportWidth,
+          pageScrollWidth: val.pageScrollWidth,
+          segOverflowX: val.segOverflowX,
+        };
         break;
       }
     } catch {
@@ -547,6 +567,11 @@ test('Focused Workspace containers fit within a 375px viewport without horizonta
   assert.ok(
     widths.pageScrollWidth <= widths.viewportWidth,
     `Focused Workspace widened 375px page: ${JSON.stringify(widths)}`,
+  );
+  assert.equal(
+    widths.segOverflowX,
+    'auto',
+    `Quarterly .segmented must allow horizontal scroll at 375px instead of clipping: ${JSON.stringify(widths)}`,
   );
 });
 

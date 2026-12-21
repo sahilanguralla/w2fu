@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { addEstimatedPayment, getErrorMessage } from '../api';
 import { formatDollarsInput, parseDollarsToCents } from '../formatters';
 import { getDefaultPaymentDate } from '../overview-helpers';
@@ -31,9 +31,12 @@ export default function EstimatedPaymentModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) {
       return;
     }
     const fallbackJur = jurisdictions[0]?.key || 'federal';

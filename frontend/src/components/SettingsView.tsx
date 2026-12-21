@@ -441,6 +441,7 @@ export default function SettingsView({
   const [activeStates, setActiveStates] = useState<string[]>([]);
   const [nonResidentAddCode, setNonResidentAddCode] = useState('');
   const [customStateCode, setCustomStateCode] = useState('');
+  const [customStateDisclosureOpen, setCustomStateDisclosureOpen] = useState(false);
   const [loadingHousehold, setLoadingHousehold] = useState(true);
   const [savingHousehold, setSavingHousehold] = useState(false);
 
@@ -558,6 +559,9 @@ export default function SettingsView({
         const firstCustom = activeList.find((c) => c !== 'CA' && c !== 'NY');
         return firstCustom || Object.keys(customCfgs)[0] || 'IL';
       });
+      if (Object.values(customCfgs).some((cfg) => cfg?.rate_mode && cfg.rate_mode !== 'default')) {
+        setCustomStateDisclosureOpen(true);
+      }
     } catch (err: unknown) {
       setBanner({
         type: 'error',
@@ -909,10 +913,6 @@ export default function SettingsView({
   const showSection = (id: SettingsSectionId) => activeSection === id;
   const priorYearOptions = buildPriorYearOptions(defaultPriorYear);
   const configYearOptions = buildConfigYearOptions(effectiveTaxYear);
-
-  const hasCustomStateOverrides = Object.values(householdForm.customStateConfigs || {}).some(
-    (cfg) => cfg?.rate_mode && cfg.rate_mode !== 'default',
-  );
 
   const sectionSubtitles: Record<SettingsSectionId, string> = {
     household: `${householdForm.filingStatus.toUpperCase()} · ${
@@ -1316,7 +1316,8 @@ export default function SettingsView({
                         <details
                           className="disclosure-panel"
                           data-testid="custom-state-disclosure"
-                          open={hasCustomStateOverrides}
+                          open={customStateDisclosureOpen}
+                          onToggle={(e) => setCustomStateDisclosureOpen(e.currentTarget.open)}
                         >
                           <summary className="disclosure-summary">
                             Custom State Rate / Brackets Override

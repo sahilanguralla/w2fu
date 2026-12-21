@@ -17,6 +17,7 @@ import {
   computeCoveragePercent,
   countNeedsConfirmationItems,
   countQuarterlyActionItems,
+  formatBalanceBadge,
   hasActiveScenarioOverrides,
 } from '../overview-helpers';
 import EstimatedPaymentModal from './EstimatedPaymentModal';
@@ -480,6 +481,10 @@ export default function TaxDashboardView({
     () => buildJurisdictionMetaList(annual, quarterly),
     [annual, quarterly],
   );
+  const paymentModalJurisdictions = useMemo(
+    () => jurisdictionMetaList.map(({ key, label }) => ({ key, label })),
+    [jurisdictionMetaList],
+  );
   const combinedHintParts = [
     'Federal',
     ...activeStatesList.map((st) => statesMap[st]?.state_name || st),
@@ -788,82 +793,81 @@ export default function TaxDashboardView({
             ) : null}
 
             <div className="summary-cards-grid">
-              <ExpandableSummaryCard
-                title="Federal (Form 1040)"
-                badgeText={
-                  Number(federal?.balance_due_cents || 0) <= 0
-                    ? `Refund: ${formatCurrency(Math.abs(Number(federal?.balance_due_cents || 0)))}`
-                    : `Due: ${formatCurrency(federal?.balance_due_cents)}`
-                }
-                badgeClassName={
-                  Number(federal?.balance_due_cents || 0) <= 0
-                    ? 'badge badge-extracted'
-                    : 'badge badge-scanned'
-                }
-                coveragePct={computeCoveragePercent(
-                  federal?.withheld_cents,
-                  federal?.total_tax_cents,
-                )}
-                expanded={Boolean(expandedCards.federal)}
-                onToggle={() => toggleSummaryCard('federal')}
-                headlineRows={[
-                  { label: 'Federal AGI', value: formatCurrency(federal?.agi_cents) },
-                  {
-                    label: 'Total Federal Tax',
-                    value: formatCurrency(federal?.total_tax_cents),
-                    emphasize: true,
-                  },
-                  { label: 'Federal Withheld', value: formatCurrency(federal?.withheld_cents) },
-                  {
-                    label: 'Balance Due / (Refund)',
-                    value: formatCurrency(federal?.balance_due_cents, { showSign: true }),
-                    emphasize: true,
-                  },
-                ]}
-                detailRows={[
-                  { label: 'Wages', value: formatCurrency(federal?.wages_cents) },
-                  {
-                    label: 'Standard Deduction',
-                    value: formatCurrency(federal?.std_deduction_cents),
-                  },
-                  { label: 'Taxable Income', value: formatCurrency(federal?.taxable_income_cents) },
-                  {
-                    label: 'Ordinary Income Tax',
-                    value: formatCurrency(federal?.ordinary_tax_cents),
-                  },
-                  { label: 'LTCG / Qual. Div Tax', value: formatCurrency(federal?.ltcg_tax_cents) },
-                  {
-                    label: 'Additional Medicare Tax',
-                    value: formatCurrency(federal?.addl_medicare_tax_cents),
-                  },
-                  {
-                    label: 'Net Investment Income Tax (NIIT)',
-                    value: formatCurrency(federal?.niit_tax_cents),
-                  },
-                  {
-                    label: 'Foreign Tax Credit Applied',
-                    value: formatCurrency(federal?.foreign_tax_credit_applied_cents),
-                  },
-                  {
-                    label: 'Excess OASDI Credit',
-                    value: formatCurrency(federal?.excess_oasdi_credit_cents),
-                  },
-                ]}
-              />
+              {(() => {
+                const fedBadge = formatBalanceBadge(federal?.balance_due_cents);
+                return (
+                  <ExpandableSummaryCard
+                    title="Federal (Form 1040)"
+                    badgeText={fedBadge.text}
+                    badgeClassName={fedBadge.className}
+                    coveragePct={computeCoveragePercent(
+                      federal?.withheld_cents,
+                      federal?.total_tax_cents,
+                    )}
+                    expanded={Boolean(expandedCards.federal)}
+                    onToggle={() => toggleSummaryCard('federal')}
+                    headlineRows={[
+                      { label: 'Federal AGI', value: formatCurrency(federal?.agi_cents) },
+                      {
+                        label: 'Total Federal Tax',
+                        value: formatCurrency(federal?.total_tax_cents),
+                        emphasize: true,
+                      },
+                      { label: 'Federal Withheld', value: formatCurrency(federal?.withheld_cents) },
+                      {
+                        label: 'Balance Due / (Refund)',
+                        value: formatCurrency(federal?.balance_due_cents, { showSign: true }),
+                        emphasize: true,
+                      },
+                    ]}
+                    detailRows={[
+                      { label: 'Wages', value: formatCurrency(federal?.wages_cents) },
+                      {
+                        label: 'Standard Deduction',
+                        value: formatCurrency(federal?.std_deduction_cents),
+                      },
+                      {
+                        label: 'Taxable Income',
+                        value: formatCurrency(federal?.taxable_income_cents),
+                      },
+                      {
+                        label: 'Ordinary Income Tax',
+                        value: formatCurrency(federal?.ordinary_tax_cents),
+                      },
+                      {
+                        label: 'LTCG / Qual. Div Tax',
+                        value: formatCurrency(federal?.ltcg_tax_cents),
+                      },
+                      {
+                        label: 'Additional Medicare Tax',
+                        value: formatCurrency(federal?.addl_medicare_tax_cents),
+                      },
+                      {
+                        label: 'Net Investment Income Tax (NIIT)',
+                        value: formatCurrency(federal?.niit_tax_cents),
+                      },
+                      {
+                        label: 'Foreign Tax Credit Applied',
+                        value: formatCurrency(federal?.foreign_tax_credit_applied_cents),
+                      },
+                      {
+                        label: 'Excess OASDI Credit',
+                        value: formatCurrency(federal?.excess_oasdi_credit_cents),
+                      },
+                    ]}
+                  />
+                );
+              })()}
 
               {activeStatesList.map((stCode) => {
                 if (stCode === 'CA' && california) {
-                  const caDue = Number(california.balance_due_cents || 0);
+                  const caBadge = formatBalanceBadge(california.balance_due_cents);
                   return (
                     <ExpandableSummaryCard
                       key="CA"
                       title="California (FTB Form 540)"
-                      badgeText={
-                        caDue <= 0
-                          ? `Refund: ${formatCurrency(Math.abs(caDue))}`
-                          : `Due: ${formatCurrency(caDue)}`
-                      }
-                      badgeClassName={caDue <= 0 ? 'badge badge-extracted' : 'badge badge-scanned'}
+                      badgeText={caBadge.text}
+                      badgeClassName={caBadge.className}
                       coveragePct={computeCoveragePercent(
                         california.withheld_cents,
                         california.total_tax_cents,
@@ -927,17 +931,13 @@ export default function TaxDashboardView({
                   );
                 }
                 if (stCode === 'NY' && newYork) {
-                  const nyDue = Number(newYork.balance_due_cents || 0);
+                  const nyBadge = formatBalanceBadge(newYork.balance_due_cents);
                   return (
                     <ExpandableSummaryCard
                       key="NY"
                       title="New York (IT-203 Non-Resident)"
-                      badgeText={
-                        nyDue <= 0
-                          ? `Refund: ${formatCurrency(Math.abs(nyDue))}`
-                          : `Due: ${formatCurrency(nyDue)}`
-                      }
-                      badgeClassName={nyDue <= 0 ? 'badge badge-extracted' : 'badge badge-scanned'}
+                      badgeText={nyBadge.text}
+                      badgeClassName={nyBadge.className}
                       coveragePct={computeCoveragePercent(
                         newYork.withheld_cents,
                         newYork.total_tax_cents,
@@ -983,23 +983,23 @@ export default function TaxDashboardView({
                 }
                 const roleLabel = stData.role === 'resident' ? 'Resident' : 'Non-Resident';
                 const stDue = Number(stData.balance_due_cents || 0);
+                const stBadge = formatBalanceBadge(stDue);
                 const badgeLabel = !stData.has_income_tax
                   ? 'No Income Tax ($0)'
                   : stData.needs_configuration
                     ? `Est: ${formatCurrency(stDue, { showSign: true })}`
-                    : stDue <= 0
-                      ? `Refund: ${formatCurrency(Math.abs(stDue))}`
-                      : `Due: ${formatCurrency(stDue)}`;
+                    : stBadge.text;
+                const badgeClassName = !stData.has_income_tax
+                  ? 'badge badge-extracted'
+                  : stData.needs_configuration
+                    ? 'badge badge-warning'
+                    : stBadge.className;
                 return (
                   <ExpandableSummaryCard
                     key={stCode}
                     title={`${stData.state_name || stCode} (${stCode} · ${roleLabel})`}
                     badgeText={badgeLabel}
-                    badgeClassName={
-                      !stData.has_income_tax || stDue <= 0
-                        ? 'badge badge-extracted'
-                        : 'badge badge-scanned'
-                    }
+                    badgeClassName={badgeClassName}
                     coveragePct={
                       stData.has_income_tax
                         ? computeCoveragePercent(stData.withheld_cents, stData.total_tax_cents)
@@ -1547,7 +1547,7 @@ export default function TaxDashboardView({
       <EstimatedPaymentModal
         isOpen={paymentModalPrefill !== null}
         taxYear={effectiveYear}
-        jurisdictions={jurisdictionMetaList.map(({ key, label }) => ({ key, label }))}
+        jurisdictions={paymentModalJurisdictions}
         initialJurisdiction={paymentModalPrefill?.jurisdiction}
         initialQuarter={paymentModalPrefill?.quarter}
         initialAmountCents={paymentModalPrefill?.amountCents}

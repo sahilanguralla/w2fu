@@ -86,3 +86,25 @@ export function getDefaultPaymentDate(taxYear: number, now: Date = new Date()): 
   }
   return `${taxYear}-04-15`;
 }
+
+export interface BalanceBadgeInfo {
+  text: string;
+  className: string;
+}
+
+export function formatBalanceBadge(
+  balanceDueCents: number | string | null | undefined,
+): BalanceBadgeInfo {
+  const cents = Number(balanceDueCents) || 0;
+  const absFormatted = (Math.abs(cents) / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (cents < 0) {
+    return { text: `Refund: $${absFormatted}`, className: 'badge badge-extracted' };
+  }
+  if (cents === 0) {
+    return { text: 'Settled: $0.00', className: 'badge badge-extracted' };
+  }
+  return { text: `Due: $${absFormatted}`, className: 'badge badge-scanned' };
+}

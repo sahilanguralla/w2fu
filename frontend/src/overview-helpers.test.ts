@@ -4,6 +4,7 @@ import {
   computeCoveragePercent,
   countNeedsConfirmationItems,
   countQuarterlyActionItems,
+  formatBalanceBadge,
   getDefaultPaymentDate,
   hasActiveScenarioOverrides,
 } from './overview-helpers';
@@ -93,4 +94,19 @@ test('getDefaultPaymentDate uses today within payment window and falls back to A
   assert.equal(getDefaultPaymentDate(2026, new Date(2027, 0, 15)), '2027-01-15');
   assert.equal(getDefaultPaymentDate(2025, new Date(2026, 11, 20)), '2025-04-15');
   assert.equal(getDefaultPaymentDate(2027, new Date(2026, 11, 20)), '2027-04-15');
+});
+
+test('formatBalanceBadge distinguishes refund (<0), settled (0), and due (>0)', () => {
+  assert.deepEqual(formatBalanceBadge(-150000), {
+    text: 'Refund: $1,500.00',
+    className: 'badge badge-extracted',
+  });
+  assert.deepEqual(formatBalanceBadge(0), {
+    text: 'Settled: $0.00',
+    className: 'badge badge-extracted',
+  });
+  assert.deepEqual(formatBalanceBadge(250000), {
+    text: 'Due: $2,500.00',
+    className: 'badge badge-scanned',
+  });
 });

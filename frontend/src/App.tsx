@@ -831,6 +831,16 @@ export default function App() {
                     )} (${nextcloudConfig.latest_sync_run.trigger})`
                   : 'Never'}
               </span>
+              {nextcloudConfig?.latest_sync_run?.status &&
+              nextcloudConfig.latest_sync_run.status !== 'success' ? (
+                <span
+                  className={`badge ${
+                    nextcloudConfig.latest_sync_run.status === 'error' ? 'badge-error' : ''
+                  }`}
+                >
+                  Last run: {nextcloudConfig.latest_sync_run.status}
+                </span>
+              ) : null}
               {nextcloudConfig?.latest_sync_run?.stats_json ? (
                 <div className="sync-stats-row">
                   <span className="mini-stat">
@@ -845,6 +855,11 @@ export default function App() {
                   {(nextcloudConfig.latest_sync_run.stats_json.archived ?? 0) > 0 ? (
                     <span className="mini-stat">
                       Archived: {nextcloudConfig.latest_sync_run.stats_json.archived}
+                    </span>
+                  ) : null}
+                  {(nextcloudConfig.latest_sync_run.stats_json.errors ?? 0) > 0 ? (
+                    <span className="mini-stat badge-error">
+                      Errors: {nextcloudConfig.latest_sync_run.stats_json.errors}
                     </span>
                   ) : null}
                 </div>
