@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.0](https://github.com/sahilanguralla/w2fu/compare/v0.0.1...v0.1.0) (2026-12-21)
+
+
+### Features
+
+* **ui:** add Overview helper utilities and unit tests ([cea7d50](https://github.com/sahilanguralla/w2fu/commit/cea7d50edc41eb824f8e7c29a5c4c68de5d1d1fd5b8abac4196cf38ee12259cd))
+* **ui:** focused workspace interface redesign ([a4986a5](https://github.com/sahilanguralla/w2fu/commit/a4986a5458dae5ebb03b5fb26d83f2c23d2ac2e2a1b777b4c305c2ad7afff2ba))
+* **ui:** replace Settings pill bar with focused 5-section navigation ([43ea2d9](https://github.com/sahilanguralla/w2fu/commit/43ea2d9fb4d873a72b24ea2502fb499477dfe8488a5becb652919ebc149c5e40))
+* **ui:** split Overview into sub-tabs with scenario drawer and payment modal ([1c08992](https://github.com/sahilanguralla/w2fu/commit/1c0899281a835bbb5e30cde7e2e99d57ce68af40e9e44c2281c692737299b34a))
+* **ui:** streamline RSU vest entry and Withholding Planner split layout ([edbf38b](https://github.com/sahilanguralla/w2fu/commit/edbf38ba28e7f12d3130704297111a3c5b31bf5ded1af05b71b20583cee43467))
+* **ui:** streamline topbar PII warning and move Documents sync bar ([74013af](https://github.com/sahilanguralla/w2fu/commit/74013af42a23a4119311ade14b64aba4cd51a538ed125856e8b4585ed5f320a6))
+
+
+### Bug Fixes
+
+* **ui:** preserve payment modal inputs, show sync errors, and prevent 375px segmented clipping ([7eaa0c8](https://github.com/sahilanguralla/w2fu/commit/7eaa0c82c070f92613fe8a5931ac85fc1e8e264e8fec82621df8b042e8ef76f0))
+
 ## 0.0.1 (2026-12-01)
 
 
