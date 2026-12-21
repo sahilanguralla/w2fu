@@ -1850,7 +1850,6 @@ select {
   }
 }
 
-
 /* Focused Workspace — Overview Sub-Tabs, Scenario Drawer, Coverage Progress, Simple Quarterly Cards */
 .overview-subnav-bar {
   display: flex;
@@ -2057,7 +2056,6 @@ select {
   }
 }
 
-
 /* Focused Workspace — Conditional Topbar PII Warning & Documents Slim Sync Bar */
 .pii-warning-btn {
   background: var(--warning-bg);
@@ -2114,7 +2112,6 @@ select {
   }
 }
 
-
 /* Focused Workspace — Withholding Planner 2-Column Split */
 .planner-split-grid {
   display: grid;
@@ -2135,7 +2132,6 @@ select {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-
 
 /* Focused Workspace — Settings 2-Column Navigation */
 .settings-layout {
