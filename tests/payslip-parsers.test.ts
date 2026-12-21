@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { DocumentPageRecord, LabelMappingRecord, PdfTable } from '../shared/types.js';
+import { inferOwnerFromText } from '../src/account-registry.js';
 import { CalEmployeeConnectPayslipParser } from '../src/parsers/cal-employee-connect.js';
 import { WorkdayPayslipParser } from '../src/parsers/workday-payslip.js';
 
@@ -1179,5 +1180,13 @@ describe('WorkdayUSOnlinePayslipFormatTests', () => {
     assert.equal(med?.category, 'pretax_sec125');
     assert.equal(med?.amountCents, 25000);
     assert.equal(med?.payPeriodStart, '2026-09-01');
+  });
+
+  it('inferOwnerFromText ignores "Married filing jointly" on payslips while still matching joint accounts', () => {
+    assert.equal(
+      inferOwnerFromText('FEDERAL Married filing jointly or Qualifying widow(er)'),
+      null,
+    );
+    assert.equal(inferOwnerFromText('Joint Brokerage Account'), 'joint');
   });
 });

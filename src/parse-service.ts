@@ -177,7 +177,11 @@ export class ParseService implements ParseServicePort {
     if (householdSettings && result.docCategory !== 'tax_return') {
       const combinedText = pages.map((p) => String(p.raw_text ?? '')).join('\n');
       const matchedOwner = inferOwnerFromText(combinedText, householdSettings);
-      if (matchedOwner === 'user' || matchedOwner === 'spouse' || matchedOwner === 'joint') {
+      const isIndividualDoc = result.docCategory === 'payslip' || result.docCategory === 'w2';
+      if (
+        (matchedOwner === 'user' || matchedOwner === 'spouse' || matchedOwner === 'joint') &&
+        !(isIndividualDoc && matchedOwner === 'joint')
+      ) {
         result.docOwner = matchedOwner as OwnerRole;
         for (const item of result.lineItems) {
           item.owner = matchedOwner as OwnerRole;

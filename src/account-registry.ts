@@ -67,6 +67,15 @@ export function inferOwnerFromText(
     ownersCfg = DEFAULT_HOUSEHOLD_SETTINGS.owners as unknown as Record<string, unknown>;
   }
 
+  const matchesKeyword = (kw: string): boolean => {
+    const clean = kw.trim().toLowerCase();
+    if (!clean) return false;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefix = /^[a-z0-9]/.test(clean) ? '\\b' : '';
+    const suffix = /[a-z0-9]$/.test(clean) ? '\\b' : '';
+    return new RegExp(`${prefix}${escaped}${suffix}`).test(lowered);
+  };
+
   const matches = (role: OwnerRole): boolean => {
     const entry = ownersCfg[role];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -76,10 +85,7 @@ export function inferOwnerFromText(
     if (!Array.isArray(keywords)) {
       return false;
     }
-    return keywords.some(
-      (kw) =>
-        typeof kw === 'string' && kw.trim() !== '' && lowered.includes(kw.trim().toLowerCase()),
-    );
+    return keywords.some((kw) => typeof kw === 'string' && matchesKeyword(kw));
   };
 
   const hasUser = matches('user');
