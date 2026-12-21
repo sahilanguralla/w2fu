@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/sahilanguralla/w2fu/compare/v0.1.0...v0.2.0) (2026-12-21)
+
+
+### Features
+
+* add Komodo UI stack and Forgejo compatibility ([91f25a0](https://github.com/sahilanguralla/w2fu/commit/91f25a0ad989919557c9f84e77079906b5b6314dac90b358dda6f482ef47de0d))
+* add Komodo UI stack and Forgejo compatibility ([2795082](https://github.com/sahilanguralla/w2fu/commit/279508275db9c07f826d32a818f9667e88b525cc0346829fc98dd2e4c127ca9c))
+
 ## [0.1.0](https://github.com/sahilanguralla/w2fu/compare/v0.0.1...v0.1.0) (2026-12-21)
 
 
