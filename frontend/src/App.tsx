@@ -35,7 +35,7 @@ import SettingsView from './components/SettingsView';
 import TaxDashboardView from './components/TaxDashboardView';
 import UploadModal from './components/UploadModal';
 import WithholdingPlannerView from './components/WithholdingPlannerView';
-import { buildTaxEngineYearOptions } from './formatters';
+import { buildTaxEngineYearOptions, formatTimestamp } from './formatters';
 
 type AppTab = 'dashboard' | 'documents' | 'rsu' | 'planner' | 'settings';
 
@@ -45,11 +45,11 @@ interface BannerState {
 }
 
 const APP_TABS: Array<{ id: AppTab; label: string }> = [
-  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'dashboard', label: 'Overview' },
   { id: 'documents', label: 'Documents' },
   { id: 'rsu', label: 'RSU Grants' },
   { id: 'planner', label: 'Withholding Planner' },
-  { id: 'settings', label: 'Accounts & Settings' },
+  { id: 'settings', label: 'Settings' },
 ];
 
 export default function App() {
@@ -679,9 +679,16 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
-          <span className={revealUnmasked ? 'badge badge-warning' : 'badge badge-extracted'}>
-            {revealUnmasked ? 'PII Unmasked' : 'PII Masked'}
-          </span>
+          {revealUnmasked ? (
+            <button
+              type="button"
+              className="btn btn-sm pii-warning-btn"
+              onClick={() => setRevealUnmasked(false)}
+              title="Click to re-mask SSNs and account numbers"
+            >
+              PII Unmasked · Mask
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -793,47 +800,137 @@ export default function App() {
         <main className="view-container">
           <TaxDashboardView
             taxYear={dashboardYear}
-            onTaxYearChange={setDashboardYear}
             onInspectItem={(itemId) => setInspectItemId(itemId)}
             onOpenDocument={handleOpenDocumentAtPage}
-            onOpenAutoFiling={() => setShowAutoFilingModal(true)}
             refreshToken={dashboardRefreshToken}
           />
         </main>
       ) : activeTab === 'documents' ? (
-        <main className="workspace">
-          <DocumentList
-            documents={documents}
-            availableYears={availableYears}
-            hasUnassignedYear={hasUnassignedYear}
-            selectedYear={selectedYear}
-            onSelectYear={setSelectedYear}
-            includeArchived={includeArchived}
-            onToggleIncludeArchived={setIncludeArchived}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            selectedDocId={selectedDocId}
-            onSelectDoc={handleSelectDoc}
-            nextcloudConfig={nextcloudConfig}
-            ownerLabels={ownerLabels}
-            loading={loadingDocs}
-          />
+        <div className="documents-shell">
+          <section
+            className="panel documents-sync-bar"
+            aria-label="Nextcloud sync status and actions"
+          >
+            <div className="documents-sync-meta">
+              <span className={connBadgeClass}>
+                <span className="conn-dot" aria-hidden="true" />
+                <span>{connLabel}</span>
+              </span>
+              <span className="sync-meta-line">
+                Path:{' '}
+                <span className="mono-value">
+                  {nextcloudConfig?.nextcloud_tax_path || '/Taxes'}
+                </span>
+              </span>
+              <span className="sync-meta-line">
+                Last sync:{' '}
+                {nextcloudConfig?.latest_sync_run
+                  ? `${formatTimestamp(
+                      nextcloudConfig.latest_sync_run.finished_at ||
+                        nextcloudConfig.latest_sync_run.started_at,
+                    )} (${nextcloudConfig.latest_sync_run.trigger})`
+                  : 'Never'}
+              </span>
+              {nextcloudConfig?.latest_sync_run?.status &&
+              nextcloudConfig.latest_sync_run.status !== 'success' ? (
+                <span
+                  className={`badge ${
+                    nextcloudConfig.latest_sync_run.status === 'error' ? 'badge-error' : ''
+                  }`}
+                >
+                  Last run: {nextcloudConfig.latest_sync_run.status}
+                </span>
+              ) : null}
+              {nextcloudConfig?.latest_sync_run?.stats_json ? (
+                <div className="sync-stats-row">
+                  <span className="mini-stat">
+                    Found: {nextcloudConfig.latest_sync_run.stats_json.discovered ?? 0}
+                  </span>
+                  <span className="mini-stat">
+                    Added: {nextcloudConfig.latest_sync_run.stats_json.added ?? 0}
+                  </span>
+                  <span className="mini-stat">
+                    Updated: {nextcloudConfig.latest_sync_run.stats_json.updated ?? 0}
+                  </span>
+                  {(nextcloudConfig.latest_sync_run.stats_json.archived ?? 0) > 0 ? (
+                    <span className="mini-stat">
+                      Archived: {nextcloudConfig.latest_sync_run.stats_json.archived}
+                    </span>
+                  ) : null}
+                  {(nextcloudConfig.latest_sync_run.stats_json.errors ?? 0) > 0 ? (
+                    <span className="mini-stat badge-error">
+                      Errors: {nextcloudConfig.latest_sync_run.stats_json.errors}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
 
-          <PdfInspector
-            selectedDocId={selectedDocId}
-            detail={docDetail}
-            loading={loadingDetail}
-            revealUnmasked={revealUnmasked}
-            onToggleReveal={setRevealUnmasked}
-            onReextract={handleReextract}
-            reextracting={reextracting}
-            onUpdateTaxYear={handleUpdateTaxYear}
-            updatingYear={updatingYear}
-            initialPageNumber={jumpPageNumber}
-            onParsed={refreshAfterMutation}
-            onInspectItem={(itemId) => setInspectItemId(itemId)}
-          />
-        </main>
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleSyncNow}
+                disabled={syncing}
+              >
+                {syncing ? 'Syncing...' : 'Sync Now'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowAutoFilingModal(true)}
+              >
+                Auto-File
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShowUploadModal(true)}
+              >
+                Upload PDF
+              </button>
+            </div>
+          </section>
+
+          {nextcloudConfig?.latest_sync_run?.error_message ? (
+            <div className="alert alert-error" role="status">
+              <span>Last sync error: {nextcloudConfig.latest_sync_run.error_message}</span>
+            </div>
+          ) : null}
+
+          <main className="workspace documents-workspace">
+            <DocumentList
+              documents={documents}
+              availableYears={availableYears}
+              hasUnassignedYear={hasUnassignedYear}
+              selectedYear={selectedYear}
+              onSelectYear={setSelectedYear}
+              includeArchived={includeArchived}
+              onToggleIncludeArchived={setIncludeArchived}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              selectedDocId={selectedDocId}
+              onSelectDoc={handleSelectDoc}
+              ownerLabels={ownerLabels}
+              loading={loadingDocs}
+            />
+
+            <PdfInspector
+              selectedDocId={selectedDocId}
+              detail={docDetail}
+              loading={loadingDetail}
+              revealUnmasked={revealUnmasked}
+              onToggleReveal={setRevealUnmasked}
+              onReextract={handleReextract}
+              reextracting={reextracting}
+              onUpdateTaxYear={handleUpdateTaxYear}
+              updatingYear={updatingYear}
+              initialPageNumber={jumpPageNumber}
+              onParsed={refreshAfterMutation}
+              onInspectItem={(itemId) => setInspectItemId(itemId)}
+            />
+          </main>
+        </div>
       ) : activeTab === 'rsu' ? (
         <main className="view-container">
           <RsuGrantsView

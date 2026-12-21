@@ -86,10 +86,9 @@ const COMMON_CATEGORIES = [
   'other_income_misc',
 ];
 
-type SettingsSectionId = 'all' | 'household' | 'accounts' | 'prior' | 'config' | 'mappings';
+type SettingsSectionId = 'household' | 'accounts' | 'prior' | 'config' | 'mappings';
 
 const SECTION_TABS: Array<{ id: SettingsSectionId; label: string }> = [
-  { id: 'all', label: 'All Sections' },
   { id: 'household', label: 'Household & States' },
   { id: 'accounts', label: 'Accounts' },
   { id: 'prior', label: 'Prior-Year Return' },
@@ -442,6 +441,7 @@ export default function SettingsView({
   const [activeStates, setActiveStates] = useState<string[]>([]);
   const [nonResidentAddCode, setNonResidentAddCode] = useState('');
   const [customStateCode, setCustomStateCode] = useState('');
+  const [customStateDisclosureOpen, setCustomStateDisclosureOpen] = useState(false);
   const [loadingHousehold, setLoadingHousehold] = useState(true);
   const [savingHousehold, setSavingHousehold] = useState(false);
 
@@ -559,6 +559,9 @@ export default function SettingsView({
         const firstCustom = activeList.find((c) => c !== 'CA' && c !== 'NY');
         return firstCustom || Object.keys(customCfgs)[0] || 'IL';
       });
+      if (Object.values(customCfgs).some((cfg) => cfg?.rate_mode && cfg.rate_mode !== 'default')) {
+        setCustomStateDisclosureOpen(true);
+      }
     } catch (err: unknown) {
       setBanner({
         type: 'error',
@@ -907,9 +910,19 @@ export default function SettingsView({
     }
   }
 
-  const showSection = (id: SettingsSectionId) => activeSection === 'all' || activeSection === id;
+  const showSection = (id: SettingsSectionId) => activeSection === id;
   const priorYearOptions = buildPriorYearOptions(defaultPriorYear);
   const configYearOptions = buildConfigYearOptions(effectiveTaxYear);
+
+  const sectionSubtitles: Record<SettingsSectionId, string> = {
+    household: `${householdForm.filingStatus.toUpperCase()} · ${
+      activeStates.length > 0 ? activeStates.join(', ') : 'Auto-Detect'
+    }`,
+    accounts: `${accounts.length} linked`,
+    prior: priorForm.confirmed ? `${priorYear} Confirmed` : `${priorYear} Unconfirmed`,
+    config: `${cfgYear} rules`,
+    mappings: `${labelMappings.length} rule${labelMappings.length === 1 ? '' : 's'}`,
+  };
 
   const uncertainFields = Array.isArray(rawTaxConfig?.uncertain_fields)
     ? rawTaxConfig.uncertain_fields
@@ -931,21 +944,6 @@ export default function SettingsView({
             and label mappings
           </div>
         </div>
-
-        <div className="tab-scroll-row" role="tablist" aria-label="Settings sections">
-          {SECTION_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeSection === tab.id}
-              className={`segmented-btn ${activeSection === tab.id ? 'segmented-btn-active' : ''}`}
-              onClick={() => setActiveSection(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
       </div>
 
       {banner ? (
@@ -962,1459 +960,1540 @@ export default function SettingsView({
         </div>
       ) : null}
 
-      {/* 0. Household & Multi-State Configuration */}
-      {showSection('household') ? (
-        <section className="inspector-section" aria-labelledby="settings-household-heading">
-          <div className="section-header-row">
-            <h3 id="settings-household-heading" className="section-title">
-              Household Profiles &amp; Multi-State Rules
-            </h3>
-            <span className="section-kicker">states &amp; owners</span>
-          </div>
-
-          <div className="state-status-strip">
-            <span className="badge badge-info">
-              Detected in Docs: {detectedStates.length > 0 ? detectedStates.join(', ') : 'None yet'}
-            </span>
-            <span className="badge badge-extracted">
-              Active States: {activeStates.length > 0 ? activeStates.join(', ') : 'Federal Only'}
-            </span>
-          </div>
-
-          {loadingHousehold ? (
-            <p className="field-hint">Loading household &amp; state settings...</p>
-          ) : (
-            <form
-              className="table-card"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSavingHousehold(true);
-                setBanner(null);
-                const parseKw = (raw: string) =>
-                  String(raw || '')
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                try {
-                  const payload = {
-                    owners: {
-                      user: {
-                        display_name: householdForm.userDisplayName.trim() || 'Primary',
-                        keywords: parseKw(householdForm.userKeywords),
-                      },
-                      spouse: {
-                        display_name: householdForm.spouseDisplayName.trim() || 'Spouse',
-                        keywords: parseKw(householdForm.spouseKeywords),
-                      },
-                      joint: {
-                        display_name: householdForm.jointDisplayName.trim() || 'Joint',
-                        keywords: parseKw(householdForm.jointKeywords),
-                      },
-                    },
-                    filing_status: householdForm.filingStatus,
-                    nextcloud_tax_root: householdForm.nextcloudTaxRoot.trim() || '/Taxes',
-                    state_settings: {
-                      mode: householdForm.mode,
-                      resident_state: householdForm.residentState || null,
-                      non_resident_states: householdForm.nonResidentStates,
-                      custom_state_configs: householdForm.customStateConfigs,
-                    },
-                  };
-                  const saved = await updateHouseholdSettings(payload);
-                  setDetectedStates(
-                    Array.isArray(saved?.detected_states) ? saved.detected_states : [],
-                  );
-                  setActiveStates(Array.isArray(saved?.active_states) ? saved.active_states : []);
-                  setBanner({ type: 'success', text: 'Saved household and state settings.' });
-                  notifyChanged();
-                } catch (err: unknown) {
-                  setBanner({
-                    type: 'error',
-                    text: getErrorMessage(err, 'Failed to save household settings.'),
-                  });
-                } finally {
-                  setSavingHousehold(false);
-                }
-              }}
-              noValidate
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SECTION_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              aria-current={activeSection === tab.id ? 'page' : undefined}
+              className={`settings-nav-item ${
+                activeSection === tab.id ? 'settings-nav-item-active' : ''
+              }`}
+              onClick={() => setActiveSection(tab.id)}
             >
-              <div className="table-card-header">
-                Household Owners &amp; Filing State Configuration
+              <span className="settings-nav-title">{tab.label}</span>
+              <span className="settings-nav-sub">{sectionSubtitles[tab.id]}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="settings-content">
+          {/* 0. Household & Multi-State Configuration */}
+          {showSection('household') ? (
+            <section className="inspector-section" aria-labelledby="settings-household-heading">
+              <div className="section-header-row">
+                <h3 id="settings-household-heading" className="section-title">
+                  Household Profiles &amp; Multi-State Rules
+                </h3>
+                <span className="section-kicker">states &amp; owners</span>
               </div>
-              <div className="inspector-pane">
-                <div className="meta-grid">
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-user-name">
-                      Primary Owner Label
-                    </label>
-                    <input
-                      id="hh-user-name"
-                      type="text"
-                      className="text-input"
-                      value={householdForm.userDisplayName}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({ ...p, userDisplayName: e.target.value }))
-                      }
-                      disabled={savingHousehold}
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-user-kw">
-                      Primary PDF Keywords (comma-separated)
-                    </label>
-                    <input
-                      id="hh-user-kw"
-                      type="text"
-                      className="text-input"
-                      placeholder="e.g. alice smith, acme corp"
-                      value={householdForm.userKeywords}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({ ...p, userKeywords: e.target.value }))
-                      }
-                      disabled={savingHousehold}
-                    />
-                  </div>
 
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-spouse-name">
-                      Spouse Owner Label
-                    </label>
-                    <input
-                      id="hh-spouse-name"
-                      type="text"
-                      className="text-input"
-                      value={householdForm.spouseDisplayName}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({ ...p, spouseDisplayName: e.target.value }))
-                      }
-                      disabled={savingHousehold}
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-spouse-kw">
-                      Spouse PDF Keywords (comma-separated)
-                    </label>
-                    <input
-                      id="hh-spouse-kw"
-                      type="text"
-                      className="text-input"
-                      placeholder="e.g. bob smith, state university"
-                      value={householdForm.spouseKeywords}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({ ...p, spouseKeywords: e.target.value }))
-                      }
-                      disabled={savingHousehold}
-                    />
-                  </div>
+              <div className="state-status-strip">
+                <span className="badge badge-info">
+                  Detected in Docs:{' '}
+                  {detectedStates.length > 0 ? detectedStates.join(', ') : 'None yet'}
+                </span>
+                <span className="badge badge-extracted">
+                  Active States:{' '}
+                  {activeStates.length > 0 ? activeStates.join(', ') : 'Federal Only'}
+                </span>
+              </div>
 
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-filing-status">
-                      Filing Status
-                    </label>
-                    <select
-                      id="hh-filing-status"
-                      className="select-input"
-                      value={householdForm.filingStatus}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({
-                          ...p,
-                          filingStatus: e.target.value as FilingStatus,
-                        }))
-                      }
-                      disabled={savingHousehold}
-                    >
-                      <option value="mfj">Married Filing Jointly (MFJ)</option>
-                      <option value="single">Single</option>
-                      <option value="mfs">Married Filing Separately (MFS)</option>
-                      <option value="hoh">Head of Household (HOH)</option>
-                    </select>
+              {loadingHousehold ? (
+                <p className="field-hint">Loading household &amp; state settings...</p>
+              ) : (
+                <form
+                  className="table-card"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSavingHousehold(true);
+                    setBanner(null);
+                    const parseKw = (raw: string) =>
+                      String(raw || '')
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                    try {
+                      const payload = {
+                        owners: {
+                          user: {
+                            display_name: householdForm.userDisplayName.trim() || 'Primary',
+                            keywords: parseKw(householdForm.userKeywords),
+                          },
+                          spouse: {
+                            display_name: householdForm.spouseDisplayName.trim() || 'Spouse',
+                            keywords: parseKw(householdForm.spouseKeywords),
+                          },
+                          joint: {
+                            display_name: householdForm.jointDisplayName.trim() || 'Joint',
+                            keywords: parseKw(householdForm.jointKeywords),
+                          },
+                        },
+                        filing_status: householdForm.filingStatus,
+                        nextcloud_tax_root: householdForm.nextcloudTaxRoot.trim() || '/Taxes',
+                        state_settings: {
+                          mode: householdForm.mode,
+                          resident_state: householdForm.residentState || null,
+                          non_resident_states: householdForm.nonResidentStates,
+                          custom_state_configs: householdForm.customStateConfigs,
+                        },
+                      };
+                      const saved = await updateHouseholdSettings(payload);
+                      setDetectedStates(
+                        Array.isArray(saved?.detected_states) ? saved.detected_states : [],
+                      );
+                      setActiveStates(
+                        Array.isArray(saved?.active_states) ? saved.active_states : [],
+                      );
+                      setBanner({ type: 'success', text: 'Saved household and state settings.' });
+                      notifyChanged();
+                    } catch (err: unknown) {
+                      setBanner({
+                        type: 'error',
+                        text: getErrorMessage(err, 'Failed to save household settings.'),
+                      });
+                    } finally {
+                      setSavingHousehold(false);
+                    }
+                  }}
+                  noValidate
+                >
+                  <div className="table-card-header">
+                    Household Owners &amp; Filing State Configuration
                   </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-state-mode">
-                      State Detection Mode
-                    </label>
-                    <select
-                      id="hh-state-mode"
-                      className="select-input"
-                      value={householdForm.mode}
-                      onChange={(e) =>
-                        setHouseholdForm((p) => ({
-                          ...p,
-                          mode: e.target.value === 'custom' ? 'custom' : 'auto',
-                        }))
-                      }
-                      disabled={savingHousehold}
-                    >
-                      <option value="auto">Auto-Detect from Documents + Configured Resident</option>
-                      <option value="custom">Custom Selection Only</option>
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-resident-state">
-                      Resident State
-                    </label>
-                    <select
-                      id="hh-resident-state"
-                      className="select-input"
-                      value={householdForm.residentState}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        setHouseholdForm((p) => ({
-                          ...p,
-                          residentState: code,
-                          nonResidentStates: p.nonResidentStates.filter((c) => c !== code),
-                        }));
-                      }}
-                      disabled={savingHousehold}
-                    >
-                      <option value="">Auto / None Selected</option>
-                      {stateCatalog.map((st) => (
-                        <option key={st.code} value={st.code}>
-                          {st.code} — {st.name}{' '}
-                          {!st.has_income_tax
-                            ? '(No Income Tax)'
-                            : st.engine === 'built_in'
-                              ? '(Built-in Engine)'
-                              : st.engine === 'flat'
-                                ? `(Flat ${(st.default_flat_rate * 100).toFixed(2)}%)`
-                                : '(Configurable)'}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="hh-add-nonres">
-                      Add Non-Resident / Extra State
-                    </label>
-                    <div className="toolbar-group">
-                      <select
-                        id="hh-add-nonres"
-                        className="select-input"
-                        value={nonResidentAddCode}
-                        onChange={(e) => setNonResidentAddCode(e.target.value)}
-                        disabled={savingHousehold}
-                      >
-                        <option value="">Select state...</option>
-                        {stateCatalog
-                          .filter(
-                            (st) =>
-                              st.code !== householdForm.residentState &&
-                              !householdForm.nonResidentStates.includes(st.code),
-                          )
-                          .map((st) => (
-                            <option key={st.code} value={st.code}>
-                              {st.code} — {st.name}
-                            </option>
-                          ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={!nonResidentAddCode || savingHousehold}
-                        onClick={() => {
-                          if (!nonResidentAddCode) {
-                            return;
+                  <div className="inspector-pane">
+                    <div className="meta-grid">
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-user-name">
+                          Primary Owner Label
+                        </label>
+                        <input
+                          id="hh-user-name"
+                          type="text"
+                          className="text-input"
+                          value={householdForm.userDisplayName}
+                          onChange={(e) =>
+                            setHouseholdForm((p) => ({ ...p, userDisplayName: e.target.value }))
                           }
-                          setHouseholdForm((p) => ({
-                            ...p,
-                            nonResidentStates: [...p.nonResidentStates, nonResidentAddCode],
-                          }));
-                          setNonResidentAddCode('');
-                        }}
-                      >
-                        Add
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                          disabled={savingHousehold}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-user-kw">
+                          Primary PDF Keywords (comma-separated)
+                        </label>
+                        <input
+                          id="hh-user-kw"
+                          type="text"
+                          className="text-input"
+                          placeholder="e.g. alice smith, acme corp"
+                          value={householdForm.userKeywords}
+                          onChange={(e) =>
+                            setHouseholdForm((p) => ({ ...p, userKeywords: e.target.value }))
+                          }
+                          disabled={savingHousehold}
+                        />
+                      </div>
 
-                {householdForm.nonResidentStates.length > 0 ? (
-                  <div className="chip-row">
-                    {householdForm.nonResidentStates.map((code) => (
-                      <span key={code} className="chip-pill">
-                        <span>{code}</span>
-                        <button
-                          type="button"
-                          className="chip-remove"
-                          aria-label={`Remove ${code}`}
-                          onClick={() =>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-spouse-name">
+                          Spouse Owner Label
+                        </label>
+                        <input
+                          id="hh-spouse-name"
+                          type="text"
+                          className="text-input"
+                          value={householdForm.spouseDisplayName}
+                          onChange={(e) =>
+                            setHouseholdForm((p) => ({ ...p, spouseDisplayName: e.target.value }))
+                          }
+                          disabled={savingHousehold}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-spouse-kw">
+                          Spouse PDF Keywords (comma-separated)
+                        </label>
+                        <input
+                          id="hh-spouse-kw"
+                          type="text"
+                          className="text-input"
+                          placeholder="e.g. bob smith, state university"
+                          value={householdForm.spouseKeywords}
+                          onChange={(e) =>
+                            setHouseholdForm((p) => ({ ...p, spouseKeywords: e.target.value }))
+                          }
+                          disabled={savingHousehold}
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-filing-status">
+                          Filing Status
+                        </label>
+                        <select
+                          id="hh-filing-status"
+                          className="select-input"
+                          value={householdForm.filingStatus}
+                          onChange={(e) =>
                             setHouseholdForm((p) => ({
                               ...p,
-                              nonResidentStates: p.nonResidentStates.filter((c) => c !== code),
+                              filingStatus: e.target.value as FilingStatus,
                             }))
                           }
+                          disabled={savingHousehold}
                         >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+                          <option value="mfj">Married Filing Jointly (MFJ)</option>
+                          <option value="single">Single</option>
+                          <option value="mfs">Married Filing Separately (MFS)</option>
+                          <option value="hoh">Head of Household (HOH)</option>
+                        </select>
+                      </div>
 
-                {(() => {
-                  const configurableStates = stateCatalog.filter(
-                    (st) => st.has_income_tax && st.engine !== 'built_in',
-                  );
-                  const activeCustomCode =
-                    customStateCode && configurableStates.some((s) => s.code === customStateCode)
-                      ? customStateCode
-                      : configurableStates[0]?.code || 'IL';
-                  const currentCfg: CustomStateConfig = householdForm.customStateConfigs?.[
-                    activeCustomCode
-                  ] || {
-                    rate_mode: 'default',
-                  };
-                  const setCfg = (
-                    updater: CustomStateConfig | ((prev: CustomStateConfig) => CustomStateConfig),
-                  ) =>
-                    setHouseholdForm((p) => {
-                      const prevCfg: CustomStateConfig = p.customStateConfigs?.[
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-state-mode">
+                          State Detection Mode
+                        </label>
+                        <select
+                          id="hh-state-mode"
+                          className="select-input"
+                          value={householdForm.mode}
+                          onChange={(e) =>
+                            setHouseholdForm((p) => ({
+                              ...p,
+                              mode: e.target.value === 'custom' ? 'custom' : 'auto',
+                            }))
+                          }
+                          disabled={savingHousehold}
+                        >
+                          <option value="auto">
+                            Auto-Detect from Documents + Configured Resident
+                          </option>
+                          <option value="custom">Custom Selection Only</option>
+                        </select>
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-resident-state">
+                          Resident State
+                        </label>
+                        <select
+                          id="hh-resident-state"
+                          className="select-input"
+                          value={householdForm.residentState}
+                          onChange={(e) => {
+                            const code = e.target.value;
+                            setHouseholdForm((p) => ({
+                              ...p,
+                              residentState: code,
+                              nonResidentStates: p.nonResidentStates.filter((c) => c !== code),
+                            }));
+                          }}
+                          disabled={savingHousehold}
+                        >
+                          <option value="">Auto / None Selected</option>
+                          {stateCatalog.map((st) => (
+                            <option key={st.code} value={st.code}>
+                              {st.code} — {st.name}{' '}
+                              {!st.has_income_tax
+                                ? '(No Income Tax)'
+                                : st.engine === 'built_in'
+                                  ? '(Built-in Engine)'
+                                  : st.engine === 'flat'
+                                    ? `(Flat ${(st.default_flat_rate * 100).toFixed(2)}%)`
+                                    : '(Configurable)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="hh-add-nonres">
+                          Add Non-Resident / Extra State
+                        </label>
+                        <div className="toolbar-group">
+                          <select
+                            id="hh-add-nonres"
+                            className="select-input"
+                            value={nonResidentAddCode}
+                            onChange={(e) => setNonResidentAddCode(e.target.value)}
+                            disabled={savingHousehold}
+                          >
+                            <option value="">Select state...</option>
+                            {stateCatalog
+                              .filter(
+                                (st) =>
+                                  st.code !== householdForm.residentState &&
+                                  !householdForm.nonResidentStates.includes(st.code),
+                              )
+                              .map((st) => (
+                                <option key={st.code} value={st.code}>
+                                  {st.code} — {st.name}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={!nonResidentAddCode || savingHousehold}
+                            onClick={() => {
+                              if (!nonResidentAddCode) {
+                                return;
+                              }
+                              setHouseholdForm((p) => ({
+                                ...p,
+                                nonResidentStates: [...p.nonResidentStates, nonResidentAddCode],
+                              }));
+                              setNonResidentAddCode('');
+                            }}
+                          >
+                            Add
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {householdForm.nonResidentStates.length > 0 ? (
+                      <div className="chip-row">
+                        {householdForm.nonResidentStates.map((code) => (
+                          <span key={code} className="chip-pill">
+                            <span>{code}</span>
+                            <button
+                              type="button"
+                              className="chip-remove"
+                              aria-label={`Remove ${code}`}
+                              onClick={() =>
+                                setHouseholdForm((p) => ({
+                                  ...p,
+                                  nonResidentStates: p.nonResidentStates.filter((c) => c !== code),
+                                }))
+                              }
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {(() => {
+                      const configurableStates = stateCatalog.filter(
+                        (st) => st.has_income_tax && st.engine !== 'built_in',
+                      );
+                      const activeCustomCode =
+                        customStateCode &&
+                        configurableStates.some((s) => s.code === customStateCode)
+                          ? customStateCode
+                          : configurableStates[0]?.code || 'IL';
+                      const currentCfg: CustomStateConfig = householdForm.customStateConfigs?.[
                         activeCustomCode
                       ] || {
                         rate_mode: 'default',
                       };
-                      const nextCfg = typeof updater === 'function' ? updater(prevCfg) : updater;
-                      return {
-                        ...p,
-                        customStateConfigs: {
-                          ...p.customStateConfigs,
-                          [activeCustomCode]: nextCfg,
-                        },
-                      };
-                    });
+                      const setCfg = (
+                        updater:
+                          CustomStateConfig | ((prev: CustomStateConfig) => CustomStateConfig),
+                      ) =>
+                        setHouseholdForm((p) => {
+                          const prevCfg: CustomStateConfig = p.customStateConfigs?.[
+                            activeCustomCode
+                          ] || {
+                            rate_mode: 'default',
+                          };
+                          const nextCfg =
+                            typeof updater === 'function' ? updater(prevCfg) : updater;
+                          return {
+                            ...p,
+                            customStateConfigs: {
+                              ...p.customStateConfigs,
+                              [activeCustomCode]: nextCfg,
+                            },
+                          };
+                        });
 
-                  return (
-                    <div className="custom-state-box">
-                      <div className="section-kicker">Custom State Rate / Brackets Override</div>
+                      return (
+                        <details
+                          className="disclosure-panel"
+                          data-testid="custom-state-disclosure"
+                          open={customStateDisclosureOpen}
+                          onToggle={(e) => setCustomStateDisclosureOpen(e.currentTarget.open)}
+                        >
+                          <summary className="disclosure-summary">
+                            Custom State Rate / Brackets Override
+                          </summary>
+                          <div className="disclosure-body custom-state-box">
+                            <div className="meta-grid">
+                              <div className="field-group">
+                                <label className="field-label" htmlFor="hh-custom-state">
+                                  State to Configure
+                                </label>
+                                <select
+                                  id="hh-custom-state"
+                                  className="select-input"
+                                  value={activeCustomCode}
+                                  onChange={(e) => setCustomStateCode(e.target.value)}
+                                  disabled={savingHousehold}
+                                >
+                                  {configurableStates.map((st) => (
+                                    <option key={st.code} value={st.code}>
+                                      {st.code} — {st.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="field-group">
+                                <label className="field-label" htmlFor="hh-custom-mode">
+                                  Calculation Mode
+                                </label>
+                                <select
+                                  id="hh-custom-mode"
+                                  className="select-input"
+                                  value={currentCfg.rate_mode || 'default'}
+                                  onChange={(e) => {
+                                    const nextMode = e.target
+                                      .value as CustomStateConfig['rate_mode'];
+                                    if (
+                                      nextMode === 'brackets' &&
+                                      !Array.isArray(currentCfg.brackets)
+                                    ) {
+                                      setCfg({
+                                        ...currentCfg,
+                                        rate_mode: 'brackets',
+                                        brackets: [
+                                          { up_to: 50000, rate: 0.03 },
+                                          { up_to: null, rate: 0.05 },
+                                        ],
+                                      });
+                                    } else {
+                                      setCfg({ ...currentCfg, rate_mode: nextMode });
+                                    }
+                                  }}
+                                  disabled={savingHousehold}
+                                >
+                                  <option value="default">Use Built-In Default Rate</option>
+                                  <option value="flat">Custom Flat Rate</option>
+                                  <option value="brackets">Custom Progressive Brackets</option>
+                                </select>
+                              </div>
+
+                              {currentCfg.rate_mode === 'flat' ? (
+                                <div className="field-group">
+                                  <label className="field-label" htmlFor="hh-custom-flat">
+                                    Flat Rate (decimal, e.g. 0.0495)
+                                  </label>
+                                  <input
+                                    id="hh-custom-flat"
+                                    type="number"
+                                    min="0"
+                                    max="0.25"
+                                    step="0.0001"
+                                    className="text-input"
+                                    value={currentCfg.flat_rate ?? '0.05'}
+                                    onChange={(e) =>
+                                      setCfg({
+                                        ...currentCfg,
+                                        flat_rate: Number(e.target.value || 0),
+                                      })
+                                    }
+                                    disabled={savingHousehold}
+                                  />
+                                </div>
+                              ) : null}
+
+                              {currentCfg.rate_mode !== 'default' ? (
+                                <div className="field-group">
+                                  <label className="field-label" htmlFor="hh-custom-ded">
+                                    Standard Deduction ($)
+                                  </label>
+                                  <input
+                                    id="hh-custom-ded"
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    className="text-input"
+                                    placeholder="Optional"
+                                    value={currentCfg.standard_deduction ?? ''}
+                                    onChange={(e) =>
+                                      setCfg({
+                                        ...currentCfg,
+                                        standard_deduction:
+                                          e.target.value === ''
+                                            ? undefined
+                                            : Number(e.target.value),
+                                      })
+                                    }
+                                    disabled={savingHousehold}
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
+
+                            {currentCfg.rate_mode === 'brackets' &&
+                            Array.isArray(currentCfg.brackets) ? (
+                              <div className="custom-brackets-list">
+                                {currentCfg.brackets.map((b, bIdx) => {
+                                  const brackets = currentCfg.brackets ?? [];
+                                  return (
+                                    <div key={bIdx} className="bracket-row">
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        className="text-input"
+                                        aria-label={`Bracket ${bIdx + 1} upper limit`}
+                                        placeholder={
+                                          bIdx === brackets.length - 1
+                                            ? 'No Cap (Top)'
+                                            : 'Upper Limit ($)'
+                                        }
+                                        value={b.up_to ?? ''}
+                                        disabled={savingHousehold || bIdx === brackets.length - 1}
+                                        onChange={(e) => {
+                                          const next = [...brackets];
+                                          const existing = next[bIdx];
+                                          if (!existing) {
+                                            return;
+                                          }
+                                          next[bIdx] = {
+                                            ...existing,
+                                            up_to:
+                                              e.target.value === '' ? null : Number(e.target.value),
+                                          };
+                                          setCfg({ ...currentCfg, brackets: next });
+                                        }}
+                                      />
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="0.25"
+                                        step="0.0001"
+                                        className="text-input"
+                                        aria-label={`Bracket ${bIdx + 1} rate`}
+                                        placeholder="Rate (e.g. 0.05)"
+                                        value={b.rate}
+                                        disabled={savingHousehold}
+                                        onChange={(e) => {
+                                          const next = [...brackets];
+                                          const existing = next[bIdx];
+                                          if (!existing) {
+                                            return;
+                                          }
+                                          next[bIdx] = {
+                                            ...existing,
+                                            rate: Number(e.target.value || 0),
+                                          };
+                                          setCfg({ ...currentCfg, brackets: next });
+                                        }}
+                                      />
+                                      {brackets.length > 1 && bIdx < brackets.length - 1 ? (
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-sm"
+                                          onClick={() => {
+                                            const next = brackets.filter((_, i) => i !== bIdx);
+                                            setCfg({ ...currentCfg, brackets: next });
+                                          }}
+                                        >
+                                          Remove
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => {
+                                    const brackets = currentCfg.brackets ?? [];
+                                    const len = brackets.length;
+                                    const prevEntry = len >= 2 ? brackets[len - 2] : undefined;
+                                    const lastEntry = len >= 1 ? brackets[len - 1] : undefined;
+                                    const prevUpper = prevEntry
+                                      ? Number(prevEntry.up_to || 25000)
+                                      : 0;
+                                    const next = [
+                                      ...brackets.slice(0, -1),
+                                      { up_to: prevUpper + 25000, rate: 0.04 },
+                                      ...(lastEntry ? [lastEntry] : []),
+                                    ];
+                                    setCfg({ ...currentCfg, brackets: next });
+                                  }}
+                                >
+                                  + Add Bracket Tier
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        </details>
+                      );
+                    })()}
+
+                    <div className="modal-actions">
+                      <button type="submit" className="btn btn-primary" disabled={savingHousehold}>
+                        {savingHousehold ? 'Saving...' : 'Save Household & State Settings'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </section>
+          ) : null}
+
+          {/* 1. Account Registry */}
+          {showSection('accounts') ? (
+            <section className="inspector-section" aria-labelledby="settings-accounts-heading">
+              <div className="section-header-row">
+                <h3 id="settings-accounts-heading" className="section-title">
+                  1. Account Registry ({accounts.length})
+                </h3>
+                <span className="section-kicker">accounts</span>
+              </div>
+
+              <div className="alert alert-info" role="note">
+                <span>
+                  <strong>Tax wrapper treatment:</strong> <strong>Taxable</strong> accounts feed
+                  Federal &amp; State investment income. <strong>HSA</strong> accounts are{' '}
+                  <strong>Federal-exempt / California-taxable</strong> (CA non-conformity).{' '}
+                  <strong>401(k)/IRA</strong>, <strong>Roth</strong>, <strong>529</strong>, and{' '}
+                  <strong>Credit Card</strong> accounts are excluded from current-year taxable
+                  income.
+                </span>
+              </div>
+
+              <div className="table-card">
+                <div className="table-card-header">Registered Accounts</div>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Institution</th>
+                        <th>Account Name</th>
+                        <th>Mask / Last 4</th>
+                        <th>Owner</th>
+                        <th>Tax Wrapper</th>
+                        <th>Plan #</th>
+                        <th>Notes</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loadingAccounts ? (
+                        <tr>
+                          <td colSpan={8}>Loading accounts...</td>
+                        </tr>
+                      ) : accounts.length === 0 ? (
+                        <tr>
+                          <td colSpan={8}>No accounts registered yet. Add one below.</td>
+                        </tr>
+                      ) : (
+                        accounts.map((acct) => {
+                          const isEditing = editingAccountId === acct.id;
+                          const isSaving = savingAccountId === acct.id;
+                          return (
+                            <tr key={acct.id}>
+                              <td>{acct.institution}</td>
+                              <td>
+                                {isEditing ? (
+                                  <input
+                                    type="text"
+                                    className="text-input"
+                                    aria-label="Edit account name"
+                                    value={editAccountForm.account_label}
+                                    onChange={(e) =>
+                                      setEditAccountForm((prev) => ({
+                                        ...prev,
+                                        account_label: e.target.value,
+                                      }))
+                                    }
+                                    disabled={isSaving}
+                                  />
+                                ) : (
+                                  getAccountName(acct)
+                                )}
+                              </td>
+                              <td className="mono-value">{getAccountMaskDisplay(acct)}</td>
+                              <td>
+                                {isEditing ? (
+                                  <select
+                                    className="select-input"
+                                    aria-label="Edit account owner"
+                                    value={editAccountForm.owner}
+                                    onChange={(e) =>
+                                      setEditAccountForm((prev) => ({
+                                        ...prev,
+                                        owner: e.target.value as OwnerRole,
+                                      }))
+                                    }
+                                    disabled={isSaving}
+                                  >
+                                    {OWNER_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="badge">
+                                    {OWNER_LABELS[acct.owner] || acct.owner}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                {isEditing ? (
+                                  <select
+                                    className="select-input"
+                                    aria-label="Edit tax wrapper"
+                                    value={editAccountForm.tax_wrapper}
+                                    onChange={(e) =>
+                                      setEditAccountForm((prev) => ({
+                                        ...prev,
+                                        tax_wrapper: e.target.value as TaxWrapper,
+                                      }))
+                                    }
+                                    disabled={isSaving}
+                                  >
+                                    {WRAPPER_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="badge badge-year">
+                                    {WRAPPER_LABELS[acct.tax_wrapper] || acct.tax_wrapper}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="mono-value">{acct.plan_number || '—'}</td>
+                              <td>
+                                {isEditing ? (
+                                  <input
+                                    type="text"
+                                    className="text-input"
+                                    aria-label="Edit account notes"
+                                    value={editAccountForm.notes}
+                                    onChange={(e) =>
+                                      setEditAccountForm((prev) => ({
+                                        ...prev,
+                                        notes: e.target.value,
+                                      }))
+                                    }
+                                    disabled={isSaving}
+                                  />
+                                ) : (
+                                  getAccountNotes(acct) || '—'
+                                )}
+                              </td>
+                              <td>
+                                {isEditing ? (
+                                  <div className="toolbar-group">
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      onClick={() => handleSaveAccountEdit(acct)}
+                                      disabled={isSaving}
+                                    >
+                                      {isSaving ? 'Saving...' : 'Save'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={cancelEditingAccount}
+                                      disabled={isSaving}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => startEditingAccount(acct)}
+                                  >
+                                    Edit
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <details className="disclosure-panel">
+                <summary className="disclosure-summary">+ Add Account</summary>
+                <div className="disclosure-body">
+                  <form className="table-card" onSubmit={handleCreateAccount} noValidate>
+                    <div className="table-card-header">New Account Details</div>
+                    <div className="inspector-pane">
                       <div className="meta-grid">
                         <div className="field-group">
-                          <label className="field-label" htmlFor="hh-custom-state">
-                            State to Configure
+                          <label className="field-label" htmlFor="acct-institution">
+                            Institution
+                          </label>
+                          <input
+                            id="acct-institution"
+                            type="text"
+                            className="text-input"
+                            placeholder="e.g. Fidelity, Bank of America"
+                            value={newAccount.institution}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({ ...prev, institution: e.target.value }))
+                            }
+                            disabled={creatingAccount}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="acct-name">
+                            Account Name
+                          </label>
+                          <input
+                            id="acct-name"
+                            type="text"
+                            className="text-input"
+                            placeholder="e.g. Individual Brokerage"
+                            value={newAccount.account_label}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({ ...prev, account_label: e.target.value }))
+                            }
+                            disabled={creatingAccount}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="acct-last4">
+                            Last 4 / Mask
+                          </label>
+                          <input
+                            id="acct-last4"
+                            type="text"
+                            className="text-input"
+                            placeholder="e.g. 1234"
+                            maxLength={12}
+                            value={newAccount.account_last4}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({ ...prev, account_last4: e.target.value }))
+                            }
+                            disabled={creatingAccount}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="acct-owner">
+                            Owner
                           </label>
                           <select
-                            id="hh-custom-state"
+                            id="acct-owner"
                             className="select-input"
-                            value={activeCustomCode}
-                            onChange={(e) => setCustomStateCode(e.target.value)}
-                            disabled={savingHousehold}
+                            value={newAccount.owner}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({
+                                ...prev,
+                                owner: e.target.value as OwnerRole,
+                              }))
+                            }
+                            disabled={creatingAccount}
                           >
-                            {configurableStates.map((st) => (
-                              <option key={st.code} value={st.code}>
-                                {st.code} — {st.name}
+                            {OWNER_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
                               </option>
                             ))}
                           </select>
                         </div>
-
                         <div className="field-group">
-                          <label className="field-label" htmlFor="hh-custom-mode">
-                            Calculation Mode
+                          <label className="field-label" htmlFor="acct-wrapper">
+                            Tax Wrapper
                           </label>
                           <select
-                            id="hh-custom-mode"
+                            id="acct-wrapper"
                             className="select-input"
-                            value={currentCfg.rate_mode || 'default'}
-                            onChange={(e) => {
-                              const nextMode = e.target.value as CustomStateConfig['rate_mode'];
-                              if (nextMode === 'brackets' && !Array.isArray(currentCfg.brackets)) {
-                                setCfg({
-                                  ...currentCfg,
-                                  rate_mode: 'brackets',
-                                  brackets: [
-                                    { up_to: 50000, rate: 0.03 },
-                                    { up_to: null, rate: 0.05 },
-                                  ],
-                                });
-                              } else {
-                                setCfg({ ...currentCfg, rate_mode: nextMode });
-                              }
-                            }}
-                            disabled={savingHousehold}
+                            value={newAccount.tax_wrapper}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({
+                                ...prev,
+                                tax_wrapper: e.target.value as TaxWrapper,
+                              }))
+                            }
+                            disabled={creatingAccount}
                           >
-                            <option value="default">Use Built-In Default Rate</option>
-                            <option value="flat">Custom Flat Rate</option>
-                            <option value="brackets">Custom Progressive Brackets</option>
+                            {WRAPPER_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
                           </select>
                         </div>
-
-                        {currentCfg.rate_mode === 'flat' ? (
-                          <div className="field-group">
-                            <label className="field-label" htmlFor="hh-custom-flat">
-                              Flat Rate (decimal, e.g. 0.0495)
-                            </label>
-                            <input
-                              id="hh-custom-flat"
-                              type="number"
-                              min="0"
-                              max="0.25"
-                              step="0.0001"
-                              className="text-input"
-                              value={currentCfg.flat_rate ?? '0.05'}
-                              onChange={(e) =>
-                                setCfg({
-                                  ...currentCfg,
-                                  flat_rate: Number(e.target.value || 0),
-                                })
-                              }
-                              disabled={savingHousehold}
-                            />
-                          </div>
-                        ) : null}
-
-                        {currentCfg.rate_mode !== 'default' ? (
-                          <div className="field-group">
-                            <label className="field-label" htmlFor="hh-custom-ded">
-                              Standard Deduction ($)
-                            </label>
-                            <input
-                              id="hh-custom-ded"
-                              type="number"
-                              min="0"
-                              step="1"
-                              className="text-input"
-                              placeholder="Optional"
-                              value={currentCfg.standard_deduction ?? ''}
-                              onChange={(e) =>
-                                setCfg({
-                                  ...currentCfg,
-                                  standard_deduction:
-                                    e.target.value === '' ? undefined : Number(e.target.value),
-                                })
-                              }
-                              disabled={savingHousehold}
-                            />
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {currentCfg.rate_mode === 'brackets' && Array.isArray(currentCfg.brackets) ? (
-                        <div className="custom-brackets-list">
-                          {currentCfg.brackets.map((b, bIdx) => {
-                            const brackets = currentCfg.brackets ?? [];
-                            return (
-                              <div key={bIdx} className="bracket-row">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  step="1"
-                                  className="text-input"
-                                  aria-label={`Bracket ${bIdx + 1} upper limit`}
-                                  placeholder={
-                                    bIdx === brackets.length - 1
-                                      ? 'No Cap (Top)'
-                                      : 'Upper Limit ($)'
-                                  }
-                                  value={b.up_to ?? ''}
-                                  disabled={savingHousehold || bIdx === brackets.length - 1}
-                                  onChange={(e) => {
-                                    const next = [...brackets];
-                                    const existing = next[bIdx];
-                                    if (!existing) {
-                                      return;
-                                    }
-                                    next[bIdx] = {
-                                      ...existing,
-                                      up_to: e.target.value === '' ? null : Number(e.target.value),
-                                    };
-                                    setCfg({ ...currentCfg, brackets: next });
-                                  }}
-                                />
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max="0.25"
-                                  step="0.0001"
-                                  className="text-input"
-                                  aria-label={`Bracket ${bIdx + 1} rate`}
-                                  placeholder="Rate (e.g. 0.05)"
-                                  value={b.rate}
-                                  disabled={savingHousehold}
-                                  onChange={(e) => {
-                                    const next = [...brackets];
-                                    const existing = next[bIdx];
-                                    if (!existing) {
-                                      return;
-                                    }
-                                    next[bIdx] = {
-                                      ...existing,
-                                      rate: Number(e.target.value || 0),
-                                    };
-                                    setCfg({ ...currentCfg, brackets: next });
-                                  }}
-                                />
-                                {brackets.length > 1 && bIdx < brackets.length - 1 ? (
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-sm"
-                                    onClick={() => {
-                                      const next = brackets.filter((_, i) => i !== bIdx);
-                                      setCfg({ ...currentCfg, brackets: next });
-                                    }}
-                                  >
-                                    Remove
-                                  </button>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              const brackets = currentCfg.brackets ?? [];
-                              const len = brackets.length;
-                              const prevEntry = len >= 2 ? brackets[len - 2] : undefined;
-                              const lastEntry = len >= 1 ? brackets[len - 1] : undefined;
-                              const prevUpper = prevEntry ? Number(prevEntry.up_to || 25000) : 0;
-                              const next = [
-                                ...brackets.slice(0, -1),
-                                { up_to: prevUpper + 25000, rate: 0.04 },
-                                ...(lastEntry ? [lastEntry] : []),
-                              ];
-                              setCfg({ ...currentCfg, brackets: next });
-                            }}
-                          >
-                            + Add Bracket Tier
-                          </button>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="acct-plan">
+                            Plan Number (optional)
+                          </label>
+                          <input
+                            id="acct-plan"
+                            type="text"
+                            className="text-input"
+                            placeholder="e.g. PLAN-001"
+                            maxLength={24}
+                            value={newAccount.plan_number}
+                            onChange={(e) =>
+                              setNewAccount((prev) => ({ ...prev, plan_number: e.target.value }))
+                            }
+                            disabled={creatingAccount}
+                          />
                         </div>
-                      ) : null}
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="acct-notes">
+                          Notes (optional)
+                        </label>
+                        <input
+                          id="acct-notes"
+                          type="text"
+                          className="text-input"
+                          placeholder="Optional tax assumptions or account notes"
+                          value={newAccount.notes}
+                          onChange={(e) =>
+                            setNewAccount((prev) => ({ ...prev, notes: e.target.value }))
+                          }
+                          disabled={creatingAccount}
+                        />
+                      </div>
+                      <div className="toolbar-group">
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          disabled={creatingAccount}
+                        >
+                          {creatingAccount ? 'Adding Account...' : 'Add Account'}
+                        </button>
+                      </div>
                     </div>
-                  );
-                })()}
-
-                <div className="modal-actions">
-                  <button type="submit" className="btn btn-primary" disabled={savingHousehold}>
-                    {savingHousehold ? 'Saving...' : 'Save Household & State Settings'}
-                  </button>
+                  </form>
                 </div>
-              </div>
-            </form>
-          )}
-        </section>
-      ) : null}
-
-      {/* 1. Account Registry */}
-      {showSection('accounts') ? (
-        <section className="inspector-section" aria-labelledby="settings-accounts-heading">
-          <div className="section-header-row">
-            <h3 id="settings-accounts-heading" className="section-title">
-              1. Account Registry ({accounts.length})
-            </h3>
-            <span className="section-kicker">accounts</span>
-          </div>
-
-          <div className="alert alert-info" role="note">
-            <span>
-              <strong>Tax wrapper treatment:</strong> <strong>Taxable</strong> accounts feed Federal
-              &amp; State investment income. <strong>HSA</strong> accounts are{' '}
-              <strong>Federal-exempt / California-taxable</strong> (CA non-conformity).{' '}
-              <strong>401(k)/IRA</strong>, <strong>Roth</strong>, <strong>529</strong>, and{' '}
-              <strong>Credit Card</strong> accounts are excluded from current-year taxable income.
-            </span>
-          </div>
-
-          <div className="table-card">
-            <div className="table-card-header">Registered Accounts</div>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Institution</th>
-                    <th>Account Name</th>
-                    <th>Mask / Last 4</th>
-                    <th>Owner</th>
-                    <th>Tax Wrapper</th>
-                    <th>Plan #</th>
-                    <th>Notes</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingAccounts ? (
-                    <tr>
-                      <td colSpan={8}>Loading accounts...</td>
-                    </tr>
-                  ) : accounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={8}>No accounts registered yet. Add one below.</td>
-                    </tr>
-                  ) : (
-                    accounts.map((acct) => {
-                      const isEditing = editingAccountId === acct.id;
-                      const isSaving = savingAccountId === acct.id;
-                      return (
-                        <tr key={acct.id}>
-                          <td>{acct.institution}</td>
-                          <td>
-                            {isEditing ? (
-                              <input
-                                type="text"
-                                className="text-input"
-                                aria-label="Edit account name"
-                                value={editAccountForm.account_label}
-                                onChange={(e) =>
-                                  setEditAccountForm((prev) => ({
-                                    ...prev,
-                                    account_label: e.target.value,
-                                  }))
-                                }
-                                disabled={isSaving}
-                              />
-                            ) : (
-                              getAccountName(acct)
-                            )}
-                          </td>
-                          <td className="mono-value">{getAccountMaskDisplay(acct)}</td>
-                          <td>
-                            {isEditing ? (
-                              <select
-                                className="select-input"
-                                aria-label="Edit account owner"
-                                value={editAccountForm.owner}
-                                onChange={(e) =>
-                                  setEditAccountForm((prev) => ({
-                                    ...prev,
-                                    owner: e.target.value as OwnerRole,
-                                  }))
-                                }
-                                disabled={isSaving}
-                              >
-                                {OWNER_OPTIONS.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="badge">
-                                {OWNER_LABELS[acct.owner] || acct.owner}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {isEditing ? (
-                              <select
-                                className="select-input"
-                                aria-label="Edit tax wrapper"
-                                value={editAccountForm.tax_wrapper}
-                                onChange={(e) =>
-                                  setEditAccountForm((prev) => ({
-                                    ...prev,
-                                    tax_wrapper: e.target.value as TaxWrapper,
-                                  }))
-                                }
-                                disabled={isSaving}
-                              >
-                                {WRAPPER_OPTIONS.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="badge badge-year">
-                                {WRAPPER_LABELS[acct.tax_wrapper] || acct.tax_wrapper}
-                              </span>
-                            )}
-                          </td>
-                          <td className="mono-value">{acct.plan_number || '—'}</td>
-                          <td>
-                            {isEditing ? (
-                              <input
-                                type="text"
-                                className="text-input"
-                                aria-label="Edit account notes"
-                                value={editAccountForm.notes}
-                                onChange={(e) =>
-                                  setEditAccountForm((prev) => ({
-                                    ...prev,
-                                    notes: e.target.value,
-                                  }))
-                                }
-                                disabled={isSaving}
-                              />
-                            ) : (
-                              getAccountNotes(acct) || '—'
-                            )}
-                          </td>
-                          <td>
-                            {isEditing ? (
-                              <div className="toolbar-group">
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-sm"
-                                  onClick={() => handleSaveAccountEdit(acct)}
-                                  disabled={isSaving}
-                                >
-                                  {isSaving ? 'Saving...' : 'Save'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  onClick={cancelEditingAccount}
-                                  disabled={isSaving}
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => startEditingAccount(acct)}
-                              >
-                                Edit
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <details className="disclosure-panel">
-            <summary className="disclosure-summary">+ Add Account</summary>
-            <div className="disclosure-body">
-              <form className="table-card" onSubmit={handleCreateAccount} noValidate>
-                <div className="table-card-header">New Account Details</div>
-                <div className="inspector-pane">
-                  <div className="meta-grid">
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-institution">
-                        Institution
-                      </label>
-                      <input
-                        id="acct-institution"
-                        type="text"
-                        className="text-input"
-                        placeholder="e.g. Fidelity, Bank of America"
-                        value={newAccount.institution}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({ ...prev, institution: e.target.value }))
-                        }
-                        disabled={creatingAccount}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-name">
-                        Account Name
-                      </label>
-                      <input
-                        id="acct-name"
-                        type="text"
-                        className="text-input"
-                        placeholder="e.g. Individual Brokerage"
-                        value={newAccount.account_label}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({ ...prev, account_label: e.target.value }))
-                        }
-                        disabled={creatingAccount}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-last4">
-                        Last 4 / Mask
-                      </label>
-                      <input
-                        id="acct-last4"
-                        type="text"
-                        className="text-input"
-                        placeholder="e.g. 1234"
-                        maxLength={12}
-                        value={newAccount.account_last4}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({ ...prev, account_last4: e.target.value }))
-                        }
-                        disabled={creatingAccount}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-owner">
-                        Owner
-                      </label>
-                      <select
-                        id="acct-owner"
-                        className="select-input"
-                        value={newAccount.owner}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({
-                            ...prev,
-                            owner: e.target.value as OwnerRole,
-                          }))
-                        }
-                        disabled={creatingAccount}
-                      >
-                        {OWNER_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-wrapper">
-                        Tax Wrapper
-                      </label>
-                      <select
-                        id="acct-wrapper"
-                        className="select-input"
-                        value={newAccount.tax_wrapper}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({
-                            ...prev,
-                            tax_wrapper: e.target.value as TaxWrapper,
-                          }))
-                        }
-                        disabled={creatingAccount}
-                      >
-                        {WRAPPER_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="acct-plan">
-                        Plan Number (optional)
-                      </label>
-                      <input
-                        id="acct-plan"
-                        type="text"
-                        className="text-input"
-                        placeholder="e.g. PLAN-001"
-                        maxLength={24}
-                        value={newAccount.plan_number}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({ ...prev, plan_number: e.target.value }))
-                        }
-                        disabled={creatingAccount}
-                      />
-                    </div>
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label" htmlFor="acct-notes">
-                      Notes (optional)
-                    </label>
-                    <input
-                      id="acct-notes"
-                      type="text"
-                      className="text-input"
-                      placeholder="Optional tax assumptions or account notes"
-                      value={newAccount.notes}
-                      onChange={(e) =>
-                        setNewAccount((prev) => ({ ...prev, notes: e.target.value }))
-                      }
-                      disabled={creatingAccount}
-                    />
-                  </div>
-                  <div className="toolbar-group">
-                    <button type="submit" className="btn btn-primary" disabled={creatingAccount}>
-                      {creatingAccount ? 'Adding Account...' : 'Add Account'}
-                    </button>
-                  </div>
-                </div>
-              </form>
-            </div>
-          </details>
-        </section>
-      ) : null}
-
-      {/* 2. Prior-Year Return (Safe Harbor Basis) */}
-      {showSection('prior') ? (
-        <section className="inspector-section" aria-labelledby="settings-prior-heading">
-          <div className="section-header-row">
-            <h3 id="settings-prior-heading" className="section-title">
-              2. Prior-Year Return (Safe Harbor Basis)
-            </h3>
-            <div className="toolbar-group">
-              <label className="field-label" htmlFor="prior-year-select">
-                Prior Tax Year
-              </label>
-              <select
-                id="prior-year-select"
-                className="select-input tax-year-select"
-                value={priorYear}
-                onChange={(e) => setPriorYear(Number.parseInt(e.target.value, 10))}
-                disabled={loadingPrior || savingPrior}
-              >
-                {priorYearOptions.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {!priorForm.confirmed ? (
-            <div className="alert alert-warning" role="status">
-              <span>
-                Safe Harbor defaults to 90% of current-year projected tax until confirmed.
-              </span>
-            </div>
-          ) : (
-            <div className="alert alert-success" role="status">
-              <span>
-                {priorYear} prior-year return figures are confirmed and active for Safe Harbor
-                calculations.
-              </span>
-            </div>
-          )}
-
-          <form className="table-card" onSubmit={handleSavePriorYear} noValidate>
-            <div className="table-card-header">
-              {priorYear} Return Figures ({loadingPrior ? 'Loading...' : 'MFJ Basis'})
-            </div>
-            <div className="inspector-pane">
-              <div className="meta-grid">
-                <DollarInputField
-                  id="prior-fed-agi"
-                  label="Federal AGI ($)"
-                  value={priorForm.fed_agi}
-                  onChange={(val) => setPriorForm((prev) => ({ ...prev, fed_agi: val }))}
-                  disabled={loadingPrior || savingPrior}
-                />
-                <DollarInputField
-                  id="prior-fed-tax"
-                  label="Federal Total Tax ($)"
-                  value={priorForm.fed_total_tax}
-                  onChange={(val) => setPriorForm((prev) => ({ ...prev, fed_total_tax: val }))}
-                  disabled={loadingPrior || savingPrior}
-                />
-                <DollarInputField
-                  id="prior-ca-tax"
-                  label="California Total Tax ($)"
-                  value={priorForm.ca_total_tax}
-                  onChange={(val) => setPriorForm((prev) => ({ ...prev, ca_total_tax: val }))}
-                  disabled={loadingPrior || savingPrior}
-                />
-                <DollarInputField
-                  id="prior-ny-tax"
-                  label="New York Total Tax ($)"
-                  value={priorForm.ny_total_tax}
-                  onChange={(val) => setPriorForm((prev) => ({ ...prev, ny_total_tax: val }))}
-                  disabled={loadingPrior || savingPrior}
-                />
-                <DollarInputField
-                  id="prior-fed-loss"
-                  label="Federal Cap Loss Carryforward ($)"
-                  value={priorForm.fed_cap_loss_carryforward}
-                  onChange={(val) =>
-                    setPriorForm((prev) => ({ ...prev, fed_cap_loss_carryforward: val }))
-                  }
-                  disabled={loadingPrior || savingPrior}
-                />
-                <DollarInputField
-                  id="prior-ca-loss"
-                  label="California Cap Loss Carryforward ($)"
-                  value={priorForm.ca_cap_loss_carryforward}
-                  onChange={(val) =>
-                    setPriorForm((prev) => ({ ...prev, ca_cap_loss_carryforward: val }))
-                  }
-                  disabled={loadingPrior || savingPrior}
-                />
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="prior-notes">
-                  Notes
-                </label>
-                <input
-                  id="prior-notes"
-                  type="text"
-                  className="text-input"
-                  placeholder="e.g. From filed Form 1040 Line 11 & Line 24"
-                  value={priorForm.notes}
-                  onChange={(e) => setPriorForm((prev) => ({ ...prev, notes: e.target.value }))}
-                  disabled={loadingPrior || savingPrior}
-                />
-              </div>
-
-              <div className="inspector-toolbar">
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={priorForm.confirmed}
-                    onChange={(e) =>
-                      setPriorForm((prev) => ({ ...prev, confirmed: e.target.checked }))
-                    }
-                    disabled={loadingPrior || savingPrior}
-                  />
-                  <span>Confirmed against filed {priorYear} tax return</span>
-                </label>
-
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={loadingPrior || savingPrior}
-                >
-                  {savingPrior ? 'Saving...' : `Save ${priorYear} Prior-Year Return`}
-                </button>
-              </div>
-            </div>
-          </form>
-        </section>
-      ) : null}
-
-      {/* 3. Tax Year Brackets & Rules */}
-      {showSection('config') ? (
-        <section className="inspector-section" aria-labelledby="settings-config-heading">
-          <div className="section-header-row">
-            <h3 id="settings-config-heading" className="section-title">
-              3. Tax Year Brackets &amp; Rules
-            </h3>
-            <div className="toolbar-group">
-              <span className={`badge ${isDefaultTaxConfig ? '' : 'badge-extracted'}`}>
-                {isDefaultTaxConfig ? 'Built-in Default' : 'Custom Saved'}
-              </span>
-              <label className="field-label" htmlFor="cfg-year-select">
-                Tax Year
-              </label>
-              <select
-                id="cfg-year-select"
-                className="select-input tax-year-select"
-                value={cfgYear}
-                onChange={(e) => setCfgYear(Number.parseInt(e.target.value, 10))}
-                disabled={loadingTaxConfig || savingTaxConfig}
-              >
-                {configYearOptions.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {hasUncertainMetadata ? (
-            <div className="alert alert-warning" role="status">
-              <span>
-                <span className="badge badge-scanned">[uncertain]</span>{' '}
-                {rawTaxConfig?.derived_note
-                  ? rawTaxConfig.derived_note
-                  : `Tax year ${cfgYear} includes indexed constant(s) marked uncertain:`}{' '}
-                {uncertainFields.length > 0 ? (
-                  <strong className="mono-value">{uncertainFields.join(', ')}</strong>
-                ) : null}
-              </span>
-            </div>
+              </details>
+            </section>
           ) : null}
 
-          {loadingTaxConfig || !taxConfigForm ? (
-            <div className="table-card">
-              <div className="inspector-pane">Loading {cfgYear} tax configuration...</div>
-            </div>
-          ) : (
-            <div className="tables-stack">
-              <form className="table-card" onSubmit={handleSaveTaxConfig} noValidate>
-                <div className="table-card-header">
-                  {cfgYear} Deductions, Caps, Rates &amp; Safe Harbor Thresholds
+          {/* 2. Prior-Year Return (Safe Harbor Basis) */}
+          {showSection('prior') ? (
+            <section className="inspector-section" aria-labelledby="settings-prior-heading">
+              <div className="section-header-row">
+                <h3 id="settings-prior-heading" className="section-title">
+                  2. Prior-Year Return (Safe Harbor Basis)
+                </h3>
+                <div className="toolbar-group">
+                  <label className="field-label" htmlFor="prior-year-select">
+                    Prior Tax Year
+                  </label>
+                  <select
+                    id="prior-year-select"
+                    className="select-input tax-year-select"
+                    value={priorYear}
+                    onChange={(e) => setPriorYear(Number.parseInt(e.target.value, 10))}
+                    disabled={loadingPrior || savingPrior}
+                  >
+                    {priorYearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="inspector-pane">
-                  <div className="meta-grid">
-                    <DollarInputField
-                      id="cfg-fed-std-ded"
-                      label="Federal Standard Deduction ($)"
-                      value={taxConfigForm.fed_std_deduction}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, fed_std_deduction: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      badge={
-                        uncertainFields.includes('fed_std_deduction_cents') ? '[uncertain]' : null
-                      }
-                    />
-                    <DollarInputField
-                      id="cfg-ca-std-ded"
-                      label="CA Standard Deduction ($)"
-                      value={taxConfigForm.ca_std_deduction}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, ca_std_deduction: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      badge={
-                        uncertainFields.includes('ca_std_deduction_cents') ? '[uncertain]' : null
-                      }
-                    />
-                    <DollarInputField
-                      id="cfg-ny-std-ded"
-                      label="NY Standard Deduction ($)"
-                      value={taxConfigForm.ny_std_deduction}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, ny_std_deduction: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      badge={
-                        uncertainFields.includes('ny_std_deduction_cents') ? '[uncertain]' : null
-                      }
-                    />
-                    <DollarInputField
-                      id="cfg-oasdi-cap"
-                      label="OASDI Wage Cap ($)"
-                      value={taxConfigForm.oasdi_wage_cap}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) => (prev ? { ...prev, oasdi_wage_cap: val } : prev))
-                      }
-                      disabled={savingTaxConfig}
-                      badge={
-                        uncertainFields.includes('oasdi_wage_base_cents') ? '[uncertain]' : null
-                      }
-                    />
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="cfg-ca-sdi-rate">
-                        CA SDI Rate (decimal fraction)
-                      </label>
-                      <input
-                        id="cfg-ca-sdi-rate"
-                        type="text"
-                        inputMode="decimal"
-                        className="text-input"
-                        value={taxConfigForm.ca_sdi_rate}
-                        onChange={(e) =>
-                          setTaxConfigForm((prev) =>
-                            prev ? { ...prev, ca_sdi_rate: e.target.value } : prev,
-                          )
-                        }
-                        disabled={savingTaxConfig}
-                      />
-                      <span className="field-hint">
-                        Current: {formatRatePercent(taxConfigForm.ca_sdi_rate)} (uncapped)
-                      </span>
-                    </div>
-                    <DollarInputField
-                      id="cfg-ca-exemption-phaseout"
-                      label="CA Exemption Phaseout AGI ($)"
-                      value={taxConfigForm.ca_exemption_phaseout_agi}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, ca_exemption_phaseout_agi: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      badge={
-                        uncertainFields.includes('ca_exemption_phaseout_agi_cents')
-                          ? '[uncertain]'
-                          : null
-                      }
-                    />
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="cfg-sh-pct">
-                        Safe Harbor High-Income Multiplier
-                      </label>
-                      <input
-                        id="cfg-sh-pct"
-                        type="text"
-                        inputMode="decimal"
-                        className="text-input"
-                        value={taxConfigForm.safe_harbor_high_income_pct}
-                        onChange={(e) =>
-                          setTaxConfigForm((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  safe_harbor_high_income_pct: e.target.value,
-                                }
-                              : prev,
-                          )
-                        }
-                        disabled={savingTaxConfig}
-                      />
-                      <span className="field-hint">
-                        Statutory Fed/CA/NY high-income prior-year factor (e.g. 1.10 = 110%)
-                      </span>
-                    </div>
-                    <DollarInputField
-                      id="cfg-prior-high-agi"
-                      label="Prior-Year High-Income AGI ($)"
-                      value={taxConfigForm.prior_year_high_income_agi}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, prior_year_high_income_agi: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      hint="Statutory MFJ threshold ($150,000.00)"
-                    />
-                    <DollarInputField
-                      id="cfg-ca-high-income-sh"
-                      label="CA High-Income Safe Harbor AGI ($)"
-                      value={taxConfigForm.ca_high_income_safe_harbor_threshold}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                ca_high_income_safe_harbor_threshold: val,
-                              }
-                            : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                      hint="CA >= $1,000,000 AGI removes prior-year safe harbor"
-                    />
-                    <DollarInputField
-                      id="cfg-ca-mental-health"
-                      label="CA Mental Health Tax Threshold ($)"
-                      value={taxConfigForm.ca_mental_health_threshold}
-                      onChange={(val) =>
-                        setTaxConfigForm((prev) =>
-                          prev ? { ...prev, ca_mental_health_threshold: val } : prev,
-                        )
-                      }
-                      disabled={savingTaxConfig}
-                    />
-                  </div>
-
-                  <div className="toolbar-group">
-                    <button type="submit" className="btn btn-primary" disabled={savingTaxConfig}>
-                      {savingTaxConfig ? 'Saving...' : `Save ${cfgYear} Tax Config`}
-                    </button>
-                  </div>
-                </div>
-              </form>
-
-              <div className="two-col-grid">
-                <BracketScheduleCard
-                  title={`${cfgYear} Federal Ordinary Brackets (MFJ)`}
-                  brackets={rawTaxConfig?.fed_ordinary_brackets}
-                />
-                <BracketScheduleCard
-                  title={`${cfgYear} Federal LTCG / Qualified Brackets (MFJ)`}
-                  brackets={rawTaxConfig?.fed_ltcg_brackets}
-                />
-                <BracketScheduleCard
-                  title={`${cfgYear} California Resident Brackets (MFJ)`}
-                  brackets={rawTaxConfig?.ca_brackets}
-                />
-                <BracketScheduleCard
-                  title={`${cfgYear} New York Brackets (MFJ)`}
-                  brackets={rawTaxConfig?.ny_brackets}
-                />
               </div>
-            </div>
-          )}
-        </section>
-      ) : null}
 
-      {/* 4. Custom Label Mappings */}
-      {showSection('mappings') ? (
-        <section className="inspector-section" aria-labelledby="settings-mappings-heading">
-          <div className="section-header-row">
-            <h3 id="settings-mappings-heading" className="section-title">
-              4. Custom Label Mappings ({labelMappings.length})
-            </h3>
-            <span className="section-kicker">label_mappings</span>
-          </div>
+              {!priorForm.confirmed ? (
+                <div className="alert alert-warning" role="status">
+                  <span>
+                    Safe Harbor defaults to 90% of current-year projected tax until confirmed.
+                  </span>
+                </div>
+              ) : (
+                <div className="alert alert-success" role="status">
+                  <span>
+                    {priorYear} prior-year return figures are confirmed and active for Safe Harbor
+                    calculations.
+                  </span>
+                </div>
+              )}
 
-          <div className="table-card">
-            <div className="table-card-header">Saved Label Overrides</div>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Institution</th>
-                    <th>Raw Label</th>
-                    <th>Category</th>
-                    <th>Fed</th>
-                    <th>CA</th>
-                    <th>NY</th>
-                    <th>FICA</th>
-                    <th>Explanation</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingMappings ? (
-                    <tr>
-                      <td colSpan={9}>Loading label mappings...</td>
-                    </tr>
-                  ) : labelMappings.length === 0 ? (
-                    <tr>
-                      <td colSpan={9}>No custom label mappings saved yet.</td>
-                    </tr>
-                  ) : (
-                    labelMappings.map((m) => (
-                      <tr key={m.id || `${m.institution}-${m.raw_label}`}>
-                        <td>{m.institution}</td>
-                        <td className="mono-value">{m.raw_label}</td>
-                        <td className="mono-value">{m.mapped_category || m.category}</td>
-                        <td>{m.taxable_fed ? 'Yes' : 'No'}</td>
-                        <td>{m.taxable_ca ? 'Yes' : 'No'}</td>
-                        <td>{m.taxable_ny ? 'Yes' : 'No'}</td>
-                        <td>{m.taxable_fica ? 'Yes' : 'No'}</td>
-                        <td>{m.explanation || '—'}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => handleLoadMappingIntoForm(m)}
-                          >
-                            Edit
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <details
-            className="disclosure-panel"
-            open={mappingEditorOpen}
-            onToggle={(e) => setMappingEditorOpen(e.currentTarget.open)}
-          >
-            <summary className="disclosure-summary">+ Add or Update Label Mapping</summary>
-            <div className="disclosure-body">
-              <form className="table-card" onSubmit={handleSaveLabelMapping} noValidate>
-                <div className="table-card-header">Label Mapping Rule</div>
+              <form className="table-card" onSubmit={handleSavePriorYear} noValidate>
+                <div className="table-card-header">
+                  {priorYear} Return Figures ({loadingPrior ? 'Loading...' : 'MFJ Basis'})
+                </div>
                 <div className="inspector-pane">
                   <div className="meta-grid">
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="map-institution">
-                        Institution
-                      </label>
-                      <input
-                        id="map-institution"
-                        type="text"
-                        className="text-input"
-                        placeholder="e.g. Employer Name"
-                        value={mappingForm.institution}
-                        onChange={(e) =>
-                          setMappingForm((prev) => ({ ...prev, institution: e.target.value }))
-                        }
-                        disabled={savingMapping}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="map-raw-label">
-                        Raw Label
-                      </label>
-                      <input
-                        id="map-raw-label"
-                        type="text"
-                        className="text-input"
-                        placeholder="Exact label from payslip or PDF"
-                        value={mappingForm.raw_label}
-                        onChange={(e) =>
-                          setMappingForm((prev) => ({ ...prev, raw_label: e.target.value }))
-                        }
-                        disabled={savingMapping}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="map-category">
-                        Mapped Category
-                      </label>
-                      <input
-                        id="map-category"
-                        type="text"
-                        list="settings-category-options"
-                        className="text-input"
-                        placeholder="e.g. wages, pretax_401k"
-                        value={mappingForm.mapped_category}
-                        onChange={(e) =>
-                          setMappingForm((prev) => ({ ...prev, mapped_category: e.target.value }))
-                        }
-                        disabled={savingMapping}
-                      />
-                      <datalist id="settings-category-options">
-                        {COMMON_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat} />
-                        ))}
-                      </datalist>
-                    </div>
-                    <div className="field-group">
-                      <label className="field-label" htmlFor="map-explanation">
-                        Explanation (optional)
-                      </label>
-                      <input
-                        id="map-explanation"
-                        type="text"
-                        className="text-input"
-                        placeholder="Reason for override"
-                        value={mappingForm.explanation}
-                        onChange={(e) =>
-                          setMappingForm((prev) => ({ ...prev, explanation: e.target.value }))
-                        }
-                        disabled={savingMapping}
-                      />
-                    </div>
+                    <DollarInputField
+                      id="prior-fed-agi"
+                      label="Federal AGI ($)"
+                      value={priorForm.fed_agi}
+                      onChange={(val) => setPriorForm((prev) => ({ ...prev, fed_agi: val }))}
+                      disabled={loadingPrior || savingPrior}
+                    />
+                    <DollarInputField
+                      id="prior-fed-tax"
+                      label="Federal Total Tax ($)"
+                      value={priorForm.fed_total_tax}
+                      onChange={(val) => setPriorForm((prev) => ({ ...prev, fed_total_tax: val }))}
+                      disabled={loadingPrior || savingPrior}
+                    />
+                    <DollarInputField
+                      id="prior-ca-tax"
+                      label="California Total Tax ($)"
+                      value={priorForm.ca_total_tax}
+                      onChange={(val) => setPriorForm((prev) => ({ ...prev, ca_total_tax: val }))}
+                      disabled={loadingPrior || savingPrior}
+                    />
+                    <DollarInputField
+                      id="prior-ny-tax"
+                      label="New York Total Tax ($)"
+                      value={priorForm.ny_total_tax}
+                      onChange={(val) => setPriorForm((prev) => ({ ...prev, ny_total_tax: val }))}
+                      disabled={loadingPrior || savingPrior}
+                    />
+                    <DollarInputField
+                      id="prior-fed-loss"
+                      label="Federal Cap Loss Carryforward ($)"
+                      value={priorForm.fed_cap_loss_carryforward}
+                      onChange={(val) =>
+                        setPriorForm((prev) => ({ ...prev, fed_cap_loss_carryforward: val }))
+                      }
+                      disabled={loadingPrior || savingPrior}
+                    />
+                    <DollarInputField
+                      id="prior-ca-loss"
+                      label="California Cap Loss Carryforward ($)"
+                      value={priorForm.ca_cap_loss_carryforward}
+                      onChange={(val) =>
+                        setPriorForm((prev) => ({ ...prev, ca_cap_loss_carryforward: val }))
+                      }
+                      disabled={loadingPrior || savingPrior}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="prior-notes">
+                      Notes
+                    </label>
+                    <input
+                      id="prior-notes"
+                      type="text"
+                      className="text-input"
+                      placeholder="e.g. From filed Form 1040 Line 11 & Line 24"
+                      value={priorForm.notes}
+                      onChange={(e) => setPriorForm((prev) => ({ ...prev, notes: e.target.value }))}
+                      disabled={loadingPrior || savingPrior}
+                    />
                   </div>
 
                   <div className="inspector-toolbar">
-                    <div className="toolbar-group">
-                      <label className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={mappingForm.taxable_fed}
-                          onChange={(e) =>
-                            setMappingForm((prev) => ({ ...prev, taxable_fed: e.target.checked }))
-                          }
-                          disabled={savingMapping}
-                        />
-                        <span>Taxable Fed</span>
-                      </label>
-                      <label className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={mappingForm.taxable_ca}
-                          onChange={(e) =>
-                            setMappingForm((prev) => ({ ...prev, taxable_ca: e.target.checked }))
-                          }
-                          disabled={savingMapping}
-                        />
-                        <span>Taxable CA</span>
-                      </label>
-                      <label className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={mappingForm.taxable_ny}
-                          onChange={(e) =>
-                            setMappingForm((prev) => ({ ...prev, taxable_ny: e.target.checked }))
-                          }
-                          disabled={savingMapping}
-                        />
-                        <span>Taxable NY</span>
-                      </label>
-                      <label className="checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={mappingForm.taxable_fica}
-                          onChange={(e) =>
-                            setMappingForm((prev) => ({ ...prev, taxable_fica: e.target.checked }))
-                          }
-                          disabled={savingMapping}
-                        />
-                        <span>Taxable FICA</span>
-                      </label>
-                    </div>
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={priorForm.confirmed}
+                        onChange={(e) =>
+                          setPriorForm((prev) => ({ ...prev, confirmed: e.target.checked }))
+                        }
+                        disabled={loadingPrior || savingPrior}
+                      />
+                      <span>Confirmed against filed {priorYear} tax return</span>
+                    </label>
 
-                    <button type="submit" className="btn btn-primary" disabled={savingMapping}>
-                      {savingMapping ? 'Saving...' : 'Save Label Mapping'}
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={loadingPrior || savingPrior}
+                    >
+                      {savingPrior ? 'Saving...' : `Save ${priorYear} Prior-Year Return`}
                     </button>
                   </div>
                 </div>
               </form>
-            </div>
-          </details>
-        </section>
-      ) : null}
+            </section>
+          ) : null}
+
+          {/* 3. Tax Year Brackets & Rules */}
+          {showSection('config') ? (
+            <section className="inspector-section" aria-labelledby="settings-config-heading">
+              <div className="section-header-row">
+                <h3 id="settings-config-heading" className="section-title">
+                  3. Tax Year Brackets &amp; Rules
+                </h3>
+                <div className="toolbar-group">
+                  <span className={`badge ${isDefaultTaxConfig ? '' : 'badge-extracted'}`}>
+                    {isDefaultTaxConfig ? 'Built-in Default' : 'Custom Saved'}
+                  </span>
+                  <label className="field-label" htmlFor="cfg-year-select">
+                    Tax Year
+                  </label>
+                  <select
+                    id="cfg-year-select"
+                    className="select-input tax-year-select"
+                    value={cfgYear}
+                    onChange={(e) => setCfgYear(Number.parseInt(e.target.value, 10))}
+                    disabled={loadingTaxConfig || savingTaxConfig}
+                  >
+                    {configYearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {hasUncertainMetadata ? (
+                <div className="alert alert-warning" role="status">
+                  <span>
+                    <span className="badge badge-scanned">[uncertain]</span>{' '}
+                    {rawTaxConfig?.derived_note
+                      ? rawTaxConfig.derived_note
+                      : `Tax year ${cfgYear} includes indexed constant(s) marked uncertain:`}{' '}
+                    {uncertainFields.length > 0 ? (
+                      <strong className="mono-value">{uncertainFields.join(', ')}</strong>
+                    ) : null}
+                  </span>
+                </div>
+              ) : null}
+
+              {loadingTaxConfig || !taxConfigForm ? (
+                <div className="table-card">
+                  <div className="inspector-pane">Loading {cfgYear} tax configuration...</div>
+                </div>
+              ) : (
+                <div className="tables-stack">
+                  <form className="table-card" onSubmit={handleSaveTaxConfig} noValidate>
+                    <div className="table-card-header">
+                      {cfgYear} Deductions, Caps, Rates &amp; Safe Harbor Thresholds
+                    </div>
+                    <div className="inspector-pane">
+                      <div className="meta-grid">
+                        <DollarInputField
+                          id="cfg-fed-std-ded"
+                          label="Federal Standard Deduction ($)"
+                          value={taxConfigForm.fed_std_deduction}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, fed_std_deduction: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          badge={
+                            uncertainFields.includes('fed_std_deduction_cents')
+                              ? '[uncertain]'
+                              : null
+                          }
+                        />
+                        <DollarInputField
+                          id="cfg-ca-std-ded"
+                          label="CA Standard Deduction ($)"
+                          value={taxConfigForm.ca_std_deduction}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, ca_std_deduction: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          badge={
+                            uncertainFields.includes('ca_std_deduction_cents')
+                              ? '[uncertain]'
+                              : null
+                          }
+                        />
+                        <DollarInputField
+                          id="cfg-ny-std-ded"
+                          label="NY Standard Deduction ($)"
+                          value={taxConfigForm.ny_std_deduction}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, ny_std_deduction: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          badge={
+                            uncertainFields.includes('ny_std_deduction_cents')
+                              ? '[uncertain]'
+                              : null
+                          }
+                        />
+                        <DollarInputField
+                          id="cfg-oasdi-cap"
+                          label="OASDI Wage Cap ($)"
+                          value={taxConfigForm.oasdi_wage_cap}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, oasdi_wage_cap: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          badge={
+                            uncertainFields.includes('oasdi_wage_base_cents') ? '[uncertain]' : null
+                          }
+                        />
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="cfg-ca-sdi-rate">
+                            CA SDI Rate (decimal fraction)
+                          </label>
+                          <input
+                            id="cfg-ca-sdi-rate"
+                            type="text"
+                            inputMode="decimal"
+                            className="text-input"
+                            value={taxConfigForm.ca_sdi_rate}
+                            onChange={(e) =>
+                              setTaxConfigForm((prev) =>
+                                prev ? { ...prev, ca_sdi_rate: e.target.value } : prev,
+                              )
+                            }
+                            disabled={savingTaxConfig}
+                          />
+                          <span className="field-hint">
+                            Current: {formatRatePercent(taxConfigForm.ca_sdi_rate)} (uncapped)
+                          </span>
+                        </div>
+                        <DollarInputField
+                          id="cfg-ca-exemption-phaseout"
+                          label="CA Exemption Phaseout AGI ($)"
+                          value={taxConfigForm.ca_exemption_phaseout_agi}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, ca_exemption_phaseout_agi: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          badge={
+                            uncertainFields.includes('ca_exemption_phaseout_agi_cents')
+                              ? '[uncertain]'
+                              : null
+                          }
+                        />
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="cfg-sh-pct">
+                            Safe Harbor High-Income Multiplier
+                          </label>
+                          <input
+                            id="cfg-sh-pct"
+                            type="text"
+                            inputMode="decimal"
+                            className="text-input"
+                            value={taxConfigForm.safe_harbor_high_income_pct}
+                            onChange={(e) =>
+                              setTaxConfigForm((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      safe_harbor_high_income_pct: e.target.value,
+                                    }
+                                  : prev,
+                              )
+                            }
+                            disabled={savingTaxConfig}
+                          />
+                          <span className="field-hint">
+                            Statutory Fed/CA/NY high-income prior-year factor (e.g. 1.10 = 110%)
+                          </span>
+                        </div>
+                        <DollarInputField
+                          id="cfg-prior-high-agi"
+                          label="Prior-Year High-Income AGI ($)"
+                          value={taxConfigForm.prior_year_high_income_agi}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, prior_year_high_income_agi: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          hint="Statutory MFJ threshold ($150,000.00)"
+                        />
+                        <DollarInputField
+                          id="cfg-ca-high-income-sh"
+                          label="CA High-Income Safe Harbor AGI ($)"
+                          value={taxConfigForm.ca_high_income_safe_harbor_threshold}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    ca_high_income_safe_harbor_threshold: val,
+                                  }
+                                : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                          hint="CA >= $1,000,000 AGI removes prior-year safe harbor"
+                        />
+                        <DollarInputField
+                          id="cfg-ca-mental-health"
+                          label="CA Mental Health Tax Threshold ($)"
+                          value={taxConfigForm.ca_mental_health_threshold}
+                          onChange={(val) =>
+                            setTaxConfigForm((prev) =>
+                              prev ? { ...prev, ca_mental_health_threshold: val } : prev,
+                            )
+                          }
+                          disabled={savingTaxConfig}
+                        />
+                      </div>
+
+                      <div className="toolbar-group">
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          disabled={savingTaxConfig}
+                        >
+                          {savingTaxConfig ? 'Saving...' : `Save ${cfgYear} Tax Config`}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <div className="two-col-grid">
+                    <BracketScheduleCard
+                      title={`${cfgYear} Federal Ordinary Brackets (MFJ)`}
+                      brackets={rawTaxConfig?.fed_ordinary_brackets}
+                    />
+                    <BracketScheduleCard
+                      title={`${cfgYear} Federal LTCG / Qualified Brackets (MFJ)`}
+                      brackets={rawTaxConfig?.fed_ltcg_brackets}
+                    />
+                    <BracketScheduleCard
+                      title={`${cfgYear} California Resident Brackets (MFJ)`}
+                      brackets={rawTaxConfig?.ca_brackets}
+                    />
+                    <BracketScheduleCard
+                      title={`${cfgYear} New York Brackets (MFJ)`}
+                      brackets={rawTaxConfig?.ny_brackets}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {/* 4. Custom Label Mappings */}
+          {showSection('mappings') ? (
+            <section className="inspector-section" aria-labelledby="settings-mappings-heading">
+              <div className="section-header-row">
+                <h3 id="settings-mappings-heading" className="section-title">
+                  4. Custom Label Mappings ({labelMappings.length})
+                </h3>
+                <span className="section-kicker">label_mappings</span>
+              </div>
+
+              <div className="table-card">
+                <div className="table-card-header">Saved Label Overrides</div>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Institution</th>
+                        <th>Raw Label</th>
+                        <th>Category</th>
+                        <th>Fed</th>
+                        <th>CA</th>
+                        <th>NY</th>
+                        <th>FICA</th>
+                        <th>Explanation</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loadingMappings ? (
+                        <tr>
+                          <td colSpan={9}>Loading label mappings...</td>
+                        </tr>
+                      ) : labelMappings.length === 0 ? (
+                        <tr>
+                          <td colSpan={9}>No custom label mappings saved yet.</td>
+                        </tr>
+                      ) : (
+                        labelMappings.map((m) => (
+                          <tr key={m.id || `${m.institution}-${m.raw_label}`}>
+                            <td>{m.institution}</td>
+                            <td className="mono-value">{m.raw_label}</td>
+                            <td className="mono-value">{m.mapped_category || m.category}</td>
+                            <td>{m.taxable_fed ? 'Yes' : 'No'}</td>
+                            <td>{m.taxable_ca ? 'Yes' : 'No'}</td>
+                            <td>{m.taxable_ny ? 'Yes' : 'No'}</td>
+                            <td>{m.taxable_fica ? 'Yes' : 'No'}</td>
+                            <td>{m.explanation || '—'}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => handleLoadMappingIntoForm(m)}
+                              >
+                                Edit
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <details
+                className="disclosure-panel"
+                open={mappingEditorOpen}
+                onToggle={(e) => setMappingEditorOpen(e.currentTarget.open)}
+              >
+                <summary className="disclosure-summary">+ Add or Update Label Mapping</summary>
+                <div className="disclosure-body">
+                  <form className="table-card" onSubmit={handleSaveLabelMapping} noValidate>
+                    <div className="table-card-header">Label Mapping Rule</div>
+                    <div className="inspector-pane">
+                      <div className="meta-grid">
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="map-institution">
+                            Institution
+                          </label>
+                          <input
+                            id="map-institution"
+                            type="text"
+                            className="text-input"
+                            placeholder="e.g. Employer Name"
+                            value={mappingForm.institution}
+                            onChange={(e) =>
+                              setMappingForm((prev) => ({ ...prev, institution: e.target.value }))
+                            }
+                            disabled={savingMapping}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="map-raw-label">
+                            Raw Label
+                          </label>
+                          <input
+                            id="map-raw-label"
+                            type="text"
+                            className="text-input"
+                            placeholder="Exact label from payslip or PDF"
+                            value={mappingForm.raw_label}
+                            onChange={(e) =>
+                              setMappingForm((prev) => ({ ...prev, raw_label: e.target.value }))
+                            }
+                            disabled={savingMapping}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="map-category">
+                            Mapped Category
+                          </label>
+                          <input
+                            id="map-category"
+                            type="text"
+                            list="settings-category-options"
+                            className="text-input"
+                            placeholder="e.g. wages, pretax_401k"
+                            value={mappingForm.mapped_category}
+                            onChange={(e) =>
+                              setMappingForm((prev) => ({
+                                ...prev,
+                                mapped_category: e.target.value,
+                              }))
+                            }
+                            disabled={savingMapping}
+                          />
+                          <datalist id="settings-category-options">
+                            {COMMON_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat} />
+                            ))}
+                          </datalist>
+                        </div>
+                        <div className="field-group">
+                          <label className="field-label" htmlFor="map-explanation">
+                            Explanation (optional)
+                          </label>
+                          <input
+                            id="map-explanation"
+                            type="text"
+                            className="text-input"
+                            placeholder="Reason for override"
+                            value={mappingForm.explanation}
+                            onChange={(e) =>
+                              setMappingForm((prev) => ({ ...prev, explanation: e.target.value }))
+                            }
+                            disabled={savingMapping}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="inspector-toolbar">
+                        <div className="toolbar-group">
+                          <label className="checkbox-label">
+                            <input
+                              type="checkbox"
+                              checked={mappingForm.taxable_fed}
+                              onChange={(e) =>
+                                setMappingForm((prev) => ({
+                                  ...prev,
+                                  taxable_fed: e.target.checked,
+                                }))
+                              }
+                              disabled={savingMapping}
+                            />
+                            <span>Taxable Fed</span>
+                          </label>
+                          <label className="checkbox-label">
+                            <input
+                              type="checkbox"
+                              checked={mappingForm.taxable_ca}
+                              onChange={(e) =>
+                                setMappingForm((prev) => ({
+                                  ...prev,
+                                  taxable_ca: e.target.checked,
+                                }))
+                              }
+                              disabled={savingMapping}
+                            />
+                            <span>Taxable CA</span>
+                          </label>
+                          <label className="checkbox-label">
+                            <input
+                              type="checkbox"
+                              checked={mappingForm.taxable_ny}
+                              onChange={(e) =>
+                                setMappingForm((prev) => ({
+                                  ...prev,
+                                  taxable_ny: e.target.checked,
+                                }))
+                              }
+                              disabled={savingMapping}
+                            />
+                            <span>Taxable NY</span>
+                          </label>
+                          <label className="checkbox-label">
+                            <input
+                              type="checkbox"
+                              checked={mappingForm.taxable_fica}
+                              onChange={(e) =>
+                                setMappingForm((prev) => ({
+                                  ...prev,
+                                  taxable_fica: e.target.checked,
+                                }))
+                              }
+                              disabled={savingMapping}
+                            />
+                            <span>Taxable FICA</span>
+                          </label>
+                        </div>
+
+                        <button type="submit" className="btn btn-primary" disabled={savingMapping}>
+                          {savingMapping ? 'Saving...' : 'Save Label Mapping'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </details>
+            </section>
+          ) : null}
+        </div>
+      </div>
     </section>
   );
 }

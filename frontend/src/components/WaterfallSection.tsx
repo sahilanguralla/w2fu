@@ -6,6 +6,7 @@ import type {
   WaterfallLineItem,
   WaterfallStage,
 } from '../../../shared/types';
+import { confirmLineItem, getErrorMessage } from '../api';
 import { formatCurrency, getConfidenceBadge, getReconciliationBadge } from '../formatters';
 
 const OWNER_LABELS: Record<string, string> = {
@@ -51,38 +52,90 @@ function getJurisdictionPills(item: WaterfallLineItem): string[] {
   return pills;
 }
 
+export type WaterfallFilterMode = 'all' | 'needs_review';
+
 export interface WaterfallSectionProps {
   waterfall: TaxWaterfallResponse | null;
   loading: boolean;
+  filterMode?: WaterfallFilterMode;
+  onFilterModeChange?: (mode: WaterfallFilterMode) => void;
   onInspectItem?: (itemId: number) => void;
   onOpenDocument?: (docId: string, pageNumber: number | null) => void;
+  onItemConfirmed?: () => void | Promise<void>;
 }
 
 export default function WaterfallSection({
   waterfall,
   loading,
+  filterMode,
+  onFilterModeChange,
   onInspectItem,
   onOpenDocument,
+  onItemConfirmed,
 }: WaterfallSectionProps) {
   const [stageOverrides, setStageOverrides] = useState<Record<string, boolean>>({});
+  const [internalFilter, setInternalFilter] = useState<WaterfallFilterMode>('all');
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [confirmError, setConfirmError] = useState('');
+
+  const activeFilter: WaterfallFilterMode = filterMode ?? internalFilter;
+  function updateFilter(next: WaterfallFilterMode) {
+    setInternalFilter(next);
+    onFilterModeChange?.(next);
+  }
 
   const stages = useMemo(
     () => (Array.isArray(waterfall?.stages) ? waterfall.stages : []),
     [waterfall],
   );
 
+  const totalItemsCount = useMemo(
+    () => stages.reduce((sum, st) => sum + (Array.isArray(st.items) ? st.items.length : 0), 0),
+    [stages],
+  );
+
+  const totalNeedsReviewCount = useMemo(
+    () =>
+      stages.reduce(
+        (sum, st) =>
+          sum +
+          (Array.isArray(st.items)
+            ? st.items.filter((it) => it?.confidence_status === 'needs_confirmation').length
+            : 0),
+        0,
+      ),
+    [stages],
+  );
+
+  const visibleStages = useMemo(() => {
+    if (activeFilter !== 'needs_review') {
+      return stages;
+    }
+    return stages
+      .map((st) => ({
+        ...st,
+        items: (Array.isArray(st.items) ? st.items : []).filter(
+          (it) => it?.confidence_status === 'needs_confirmation',
+        ),
+      }))
+      .filter((st) => st.items.length > 0);
+  }, [stages, activeFilter]);
+
   const maxStageTotalCents = useMemo(() => {
     let maxVal = 1;
-    for (const st of stages) {
+    for (const st of visibleStages) {
       const absVal = Math.abs(Number(st?.active_total_cents || 0));
       if (absVal > maxVal) {
         maxVal = absVal;
       }
     }
     return maxVal;
-  }, [stages]);
+  }, [visibleStages]);
 
   function isStageExpanded(stage: WaterfallStage): boolean {
+    if (activeFilter === 'needs_review') {
+      return true;
+    }
     if (Object.prototype.hasOwnProperty.call(stageOverrides, stage.stage_key)) {
       return Boolean(stageOverrides[stage.stage_key]);
     }
@@ -106,6 +159,19 @@ export default function WaterfallSection({
     setStageOverrides(next);
   }
 
+  async function handleInlineConfirm(itemId: number) {
+    setConfirmingId(itemId);
+    setConfirmError('');
+    try {
+      await confirmLineItem(itemId);
+      await onItemConfirmed?.();
+    } catch (err: unknown) {
+      setConfirmError(getErrorMessage(err, 'Failed to confirm line item.'));
+    } finally {
+      setConfirmingId(null);
+    }
+  }
+
   return (
     <section className="panel waterfall-section" aria-label="Income and tax waterfall">
       <div className="section-header-row waterfall-section-header">
@@ -118,24 +184,62 @@ export default function WaterfallSection({
           {loading ? <span className="badge">Refreshing...</span> : null}
           {stages.length > 0 ? (
             <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={() => setAllExpanded(true)}
-              >
-                Expand All
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={() => setAllExpanded(false)}
-              >
-                Collapse All
-              </button>
+              <div className="segmented" role="group" aria-label="Waterfall item filter">
+                <button
+                  type="button"
+                  data-testid="wf-filter-all"
+                  className={`segmented-btn ${activeFilter === 'all' ? 'segmented-btn-active' : ''}`}
+                  onClick={() => updateFilter('all')}
+                >
+                  All Items ({totalItemsCount})
+                </button>
+                <button
+                  type="button"
+                  data-testid="wf-filter-needs-review"
+                  className={`segmented-btn ${
+                    activeFilter === 'needs_review' ? 'segmented-btn-active' : ''
+                  }`}
+                  onClick={() => updateFilter('needs_review')}
+                >
+                  Needs Review ({totalNeedsReviewCount})
+                </button>
+              </div>
+              {activeFilter === 'all' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => setAllExpanded(true)}
+                  >
+                    Expand All
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => setAllExpanded(false)}
+                  >
+                    Collapse All
+                  </button>
+                </>
+              ) : null}
             </>
           ) : null}
         </div>
       </div>
+
+      {confirmError ? (
+        <div className="alert alert-error" role="alert">
+          <span>{confirmError}</span>
+          <button
+            type="button"
+            className="alert-close"
+            onClick={() => setConfirmError('')}
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
 
       {loading && stages.length === 0 ? (
         <div className="empty-state">
@@ -146,9 +250,21 @@ export default function WaterfallSection({
           <p className="empty-state-title">No parsed line items for this tax year</p>
           <p>Parse synced or uploaded statements to populate the reconciliation waterfall.</p>
         </div>
+      ) : visibleStages.length === 0 ? (
+        <div className="empty-state">
+          <p className="empty-state-title">All line items confirmed</p>
+          <p>No items currently require confirmation for this tax year.</p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => updateFilter('all')}
+          >
+            Show All Items ({totalItemsCount})
+          </button>
+        </div>
       ) : (
         <div className="waterfall-stages">
-          {stages.map((stage) => {
+          {visibleStages.map((stage) => {
             const items = Array.isArray(stage.items) ? stage.items : [];
             const expanded = isStageExpanded(stage);
             const activeCents = Math.abs(Number(stage.active_total_cents || 0));
@@ -215,13 +331,14 @@ export default function WaterfallSection({
                         <tbody>
                           {items.map((item) => {
                             const isActive = item.reconciliation_status === 'active';
+                            const needsConfirm = item.confidence_status === 'needs_confirmation';
                             const confBadge = getConfidenceBadge(item.confidence_status);
                             const reconBadge = getReconciliationBadge(item.reconciliation_status);
                             const jurPills = getJurisdictionPills(item);
                             const scopeLabel = formatScope(item.amount_scope);
                             const inspectLabel = item.page_number
-                              ? `p.${item.page_number} · Inspect ↗`
-                              : 'Inspect ↗';
+                              ? `Source p.${item.page_number} ↗`
+                              : 'Source ↗';
 
                             return (
                               <tr
@@ -278,6 +395,17 @@ export default function WaterfallSection({
                                 </td>
                                 <td>
                                   <div className="waterfall-actions">
+                                    {needsConfirm ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`inline-confirm-${item.id}`}
+                                        className="btn btn-primary btn-xs"
+                                        disabled={confirmingId === item.id}
+                                        onClick={() => handleInlineConfirm(item.id)}
+                                      >
+                                        {confirmingId === item.id ? 'Confirming...' : 'Confirm'}
+                                      </button>
+                                    ) : null}
                                     <button
                                       type="button"
                                       className="source-chip"

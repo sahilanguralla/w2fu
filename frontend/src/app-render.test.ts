@@ -221,7 +221,16 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
 
   const apiStubs: Record<string, unknown> = {
     '/api/auth/me': { username: 'demo' },
-    '/api/config/nextcloud': { nextcloud_tax_path: '/Taxes', connection: { reachable: true } },
+    '/api/config/nextcloud': {
+      nextcloud_tax_path: '/Taxes',
+      connection: { reachable: true },
+      latest_sync_run: {
+        status: 'error',
+        trigger: 'manual',
+        finished_at: '2026-12-20T18:00:00Z',
+        stats_json: { discovered: 5, added: 1, updated: 0, archived: 0, errors: 2 },
+      },
+    },
     '/api/settings/household': {
       settings: {
         owners: {
@@ -258,15 +267,165 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       active_states: [],
       roles: {},
     },
-    '/api/documents': { documents: [] },
+    '/api/documents': {
+      documents: [
+        {
+          id: 'doc-1',
+          original_filename: 'W2_2026.pdf',
+          tax_year: 2026,
+          extraction_status: 'extracted',
+          parse_status: 'confirmed',
+          status: 'active',
+          source: 'nextcloud',
+          page_count: 1,
+          size_bytes: 24576,
+          folder_path: '/2026',
+          doc_owner: 'user',
+          doc_category: 'w2',
+        },
+      ],
+    },
+    '/api/documents/doc-1': {
+      document: {
+        id: 'doc-1',
+        original_filename: 'W2_2026.pdf',
+        tax_year: 2026,
+        extraction_status: 'extracted',
+        parse_status: 'confirmed',
+        status: 'active',
+        source: 'nextcloud',
+        page_count: 1,
+        size_bytes: 24576,
+        folder_path: '/2026',
+        doc_owner: 'user',
+        doc_category: 'w2',
+      },
+      pages: [{ id: 1, page_number: 1, raw_text: 'Form W-2 SSN ***-**-1234', tables_json: [] }],
+      masked: true,
+    },
+    '/api/documents/doc-1/line-items': { line_items: [] },
     '/api/tax/2026/summary': {
-      annual: { combined: {}, federal: {}, california: {}, new_york: {}, payroll: {} },
-      quarterly: { as_of_date: '2026-11-30', jurisdictions: {} },
+      annual: {
+        active_states: ['CA'],
+        combined: {
+          total_income_tax_cents: 15000000,
+          total_withheld_cents: 13500000,
+          total_balance_due_cents: 1500000,
+        },
+        federal: {
+          agi_cents: 45000000,
+          total_tax_cents: 11000000,
+          withheld_cents: 10000000,
+          balance_due_cents: 1000000,
+        },
+        california: {
+          agi_cents: 45000000,
+          total_tax_cents: 4000000,
+          withheld_cents: 3500000,
+          balance_due_cents: 500000,
+        },
+        payroll: {},
+      },
+      quarterly: {
+        as_of_date: '2026-11-30',
+        active_states: ['CA'],
+        jurisdictions: {
+          federal: {
+            quarterly_weights: ['0.25', '0.25', '0.25', '0.25'],
+            current_total_tax_cents: 11000000,
+            withheld_cents: 10000000,
+            direct_payments_total_cents: 0,
+            safe_harbor: {
+              rule_used: '110pct_prior',
+              annual_target_cents: 10425000,
+              cumulative_catchup_cents: 425000,
+              even_remaining_split_cents: 425000,
+              quarters: [
+                {
+                  quarter: 1,
+                  due_date: '2026-04-15',
+                  weight: '0.25',
+                  required_cumulative_cents: 2606250,
+                  credited_cumulative_cents: 2700000,
+                  cumulative_shortfall_cents: 0,
+                  cumulative_catchup_cents: 0,
+                  even_remaining_split_cents: 0,
+                  status: 'covered',
+                },
+                {
+                  quarter: 4,
+                  due_date: '2027-01-15',
+                  weight: '0.25',
+                  required_cumulative_cents: 10425000,
+                  credited_cumulative_cents: 10000000,
+                  cumulative_shortfall_cents: 425000,
+                  cumulative_catchup_cents: 425000,
+                  even_remaining_split_cents: 425000,
+                  status: 'upcoming',
+                },
+              ],
+            },
+            projected_actual: {
+              rule_used: '100pct_current',
+              annual_target_cents: 11000000,
+              cumulative_catchup_cents: 1000000,
+              even_remaining_split_cents: 1000000,
+              quarters: [],
+            },
+          },
+        },
+      },
       reconciliation_warnings: [],
       estimated_payments: [],
     },
-    '/api/tax/2026/waterfall': { tax_year: 2026, stages: [] },
-    '/api/rsu/grants': { grants: [] },
+    '/api/tax/2026/waterfall': {
+      tax_year: 2026,
+      stages: [
+        {
+          stage_key: 'wages',
+          title: 'Wages & Salary',
+          active_total_cents: 24500000,
+          items: [
+            {
+              id: 101,
+              document_id: 'doc-1',
+              document_filename: 'Workday_Payslip.pdf',
+              page_number: 1,
+              label: 'GTL Imputed Income',
+              category: 'wage_imputed',
+              owner: 'user',
+              amount_cents: 64000,
+              amount_scope: 'ytd',
+              taxable_fed: true,
+              taxable_ca: true,
+              taxable_ny: false,
+              taxable_fica: true,
+              confidence_status: 'needs_confirmation',
+              reconciliation_status: 'active',
+            },
+          ],
+        },
+      ],
+    },
+    '/api/line-items/101/confirm': { line_item: { id: 101, confidence_status: 'confirmed' } },
+    '/api/estimated-payments': { id: 99, status: 'created' },
+    '/api/rsu/grants': {
+      grants: [
+        {
+          id: 1,
+          owner: 'user',
+          grant_label: 'RSU-2026-A',
+          employer: 'Acme Corp',
+          ticker: 'ACME',
+          ca_allocation_pct: 100,
+          ny_allocation_pct: 0,
+          effective_ca_pct: 100,
+          effective_ny_pct: 0,
+          assumed_share_price_cents: 18500,
+          vests: [],
+        },
+      ],
+    },
     '/api/withholding/plan': {
       target_year: 2027,
       baselines: { user: {}, spouse: {} },
@@ -411,13 +570,21 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         title: document.querySelector('.topbar-title')?.textContent || '',
         tabs: document.querySelectorAll('.nav-tab').length,
         rootLen: (document.querySelector('#root')?.textContent || '').trim().length,
+        summaryLoaded: Boolean(document.querySelector('.review-callout')) && document.querySelectorAll('progress.coverage-progress').length > 0,
       }))()`,
       returnByValue: true,
     });
     const resultObj = evalRes.result as
-      { value?: { title?: string; tabs?: number; rootLen?: number } } | undefined;
+      | { value?: { title?: string; tabs?: number; rootLen?: number; summaryLoaded?: boolean } }
+      | undefined;
     const val = resultObj?.value;
-    if (val && val.title === 'w2fu' && val.tabs === 5 && (val.rootLen ?? 0) > 50) {
+    if (
+      val &&
+      val.title === 'w2fu' &&
+      val.tabs === 5 &&
+      (val.rootLen ?? 0) > 50 &&
+      val.summaryLoaded
+    ) {
       ready = true;
       break;
     }
@@ -429,6 +596,470 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     true,
     `App shell did not mount cleanly. Errors: ${JSON.stringify(uncaughtErrors)}`,
   );
+
+  // Task 2: Overview sub-tabs, collapsed Scenario Controls with Active badge, Review Now -> Waterfall inline confirm, Quarterly Simple Cards & EstimatedPaymentModal
+  const overviewInitial = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasDupYear: Boolean(document.querySelector('#dashboard-tax-year')),
+      subTabs: Array.from(document.querySelectorAll('.subnav-tab')).map((el) => (el.textContent || '').trim()),
+      scenarioExpanded: document.querySelector('[data-testid="scenario-toggle"]')?.getAttribute('aria-expanded') || null,
+      hasReviewCallout: Boolean(document.querySelector('.review-callout')),
+      hasCoverageProgress: document.querySelectorAll('progress.coverage-progress').length > 0,
+    }))()`,
+    returnByValue: true,
+  });
+  const overviewVal = (
+    overviewInitial.result as {
+      value?: {
+        hasDupYear?: boolean;
+        subTabs?: string[];
+        scenarioExpanded?: string | null;
+        hasReviewCallout?: boolean;
+        hasCoverageProgress?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    overviewVal?.hasDupYear,
+    false,
+    'Duplicate dashboard tax-year select must be removed',
+  );
+  assert.equal(
+    overviewVal?.subTabs?.length,
+    3,
+    `Expected 3 Overview sub-tabs, got: ${JSON.stringify(overviewVal?.subTabs)}`,
+  );
+  assert.equal(overviewVal?.scenarioExpanded, 'false', 'Scenario Controls should start collapsed');
+  assert.equal(
+    overviewVal?.hasReviewCallout,
+    true,
+    'Annual Summary should show Needs Review callout',
+  );
+  assert.equal(
+    overviewVal?.hasCoverageProgress,
+    true,
+    'Jurisdiction cards should render CSP-safe progress bars',
+  );
+
+  // Open Scenario Controls, select 37%, collapse, and confirm Active badge persists
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="scenario-toggle"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const scenarioCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const priceInput = document.querySelector('#rsu-price-override');
+      const rateSelect = document.querySelector('#rsu-fed-supp-rate');
+      if (rateSelect) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(rateSelect, '0.37');
+        rateSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return Boolean(priceInput);
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (scenarioCheck.result as { value?: boolean })?.value,
+    true,
+    'Opening Scenario Controls should reveal #rsu-price-override',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="scenario-toggle"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const activeBadgeCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.scenario-active-badge'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (activeBadgeCheck.result as { value?: boolean })?.value,
+    true,
+    'Collapsed Scenario Controls must display Active badge when overridden',
+  );
+
+  // Review Now jumps to Waterfall filtered to Needs Review with inline Confirm button
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('.review-callout button').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const waterfallCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasConfirmBtn: Boolean(document.querySelector('[data-testid="inline-confirm-101"]')),
+      needsReviewActive: document.querySelector('[data-testid="wf-filter-needs-review"]')?.classList.contains('segmented-btn-active') || false,
+    }))()`,
+    returnByValue: true,
+  });
+  const wfVal = (
+    waterfallCheck.result as { value?: { hasConfirmBtn?: boolean; needsReviewActive?: boolean } }
+  )?.value;
+  assert.equal(
+    wfVal?.needsReviewActive,
+    true,
+    'Review Now should activate Needs Review filter in Waterfall',
+  );
+  assert.equal(
+    wfVal?.hasConfirmBtn,
+    true,
+    'Waterfall needs_confirmation row should render inline Confirm button',
+  );
+
+  // Quarterly & Payments: Simple Cards default -> Record Q4 Payment modal -> Full Accounting Table
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.subnav-tab')[1].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const qtrSimpleCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.quarterly-cards-grid'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (qtrSimpleCheck.result as { value?: boolean })?.value,
+    true,
+    'Quarterly & Payments should default to Simple Cards grid',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="record-q-payment-4"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const modalCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const title = document.querySelector('#estimated-payment-modal-title')?.textContent || '';
+      const noteEl = document.querySelector('#modal-pmt-notes');
+      if (noteEl) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(noteEl, 'Keep this memo across re-render');
+        noteEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return title;
+    })()`,
+    returnByValue: true,
+  });
+  assert.ok(
+    ((modalCheck.result as { value?: string })?.value || '').length > 0,
+    'Clicking Record Q4 Payment should open EstimatedPaymentModal',
+  );
+  // Trigger a parent TaxDashboardView re-render (Refresh button) while modal is open and verify typed note is NOT wiped
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.overview-subnav-bar button')).find((b) => (b.textContent || '').includes('Refresh'))?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const modalSurvivedCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const val = document.querySelector('#modal-pmt-notes')?.value || '';
+      document.querySelector('[aria-label="Close payment dialog"]')?.click();
+      return val;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (modalSurvivedCheck.result as { value?: string })?.value,
+    'Keep this memo across re-render',
+    'EstimatedPaymentModal must preserve typed inputs across parent re-renders',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="qtr-density-full"]').click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const fullTableCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.quarterly-mode-card'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (fullTableCheck.result as { value?: boolean })?.value,
+    true,
+    'Switching to Full Accounting Table should render .quarterly-mode-card',
+  );
+
+  // Task 3: Streamlined topbar, conditional PII warning button, Documents slim sync bar
+  const topbarInit = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      tabLabels: Array.from(document.querySelectorAll('.nav-tab')).map((el) => (el.textContent || '').trim()),
+      hasPiiWarningInitially: Boolean(document.querySelector('.pii-warning-btn')),
+      hasPermanentPiiBadge: (document.querySelector('.topbar-actions')?.textContent || '').includes('PII Masked'),
+    }))()`,
+    returnByValue: true,
+  });
+  const topbarVal = (
+    topbarInit.result as {
+      value?: {
+        tabLabels?: string[];
+        hasPiiWarningInitially?: boolean;
+        hasPermanentPiiBadge?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    topbarVal?.hasPiiWarningInitially,
+    false,
+    'PII warning button should be hidden when masked',
+  );
+  assert.equal(
+    topbarVal?.hasPermanentPiiBadge,
+    false,
+    'Permanent PII Masked badge should be removed from topbar',
+  );
+  assert.equal(topbarVal?.tabLabels?.[0], 'Overview', 'First tab should be labeled Overview');
+  assert.equal(topbarVal?.tabLabels?.[4], 'Settings', 'Fifth tab should be labeled Settings');
+
+  // Open Documents tab: slim sync bar above .workspace, no .sidebar .sync-summary
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[1].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const docsCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasSlimSyncBar: Boolean(document.querySelector('.documents-sync-bar')),
+      hasSidebarSyncSummary: Boolean(document.querySelector('.sidebar .sync-summary')),
+      hasRevealBtn: Array.from(document.querySelectorAll('.segmented-btn')).some((b) => (b.textContent || '').includes('Reveal Unmasked')),
+      syncBarText: document.querySelector('.documents-sync-bar')?.textContent || '',
+    }))()`,
+    returnByValue: true,
+  });
+  const docsVal = (
+    docsCheck.result as {
+      value?: {
+        hasSlimSyncBar?: boolean;
+        hasSidebarSyncSummary?: boolean;
+        hasRevealBtn?: boolean;
+        syncBarText?: string;
+      };
+    }
+  )?.value;
+  assert.equal(
+    docsVal?.hasSlimSyncBar,
+    true,
+    'Documents tab should render .documents-sync-bar above workspace',
+  );
+  assert.equal(
+    docsVal?.hasSidebarSyncSummary,
+    false,
+    'DocumentList sidebar must not render legacy .sync-summary',
+  );
+  assert.equal(docsVal?.hasRevealBtn, true, 'PdfInspector should expose Reveal Unmasked toggle');
+  assert.ok(
+    (docsVal?.syncBarText || '').includes('Errors: 2'),
+    `Documents sync bar must display partial sync Errors count, got: ${docsVal?.syncBarText}`,
+  );
+
+  // Reveal Unmasked -> switch back to Overview -> topbar shows clickable .pii-warning-btn -> clicking it re-masks
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.segmented-btn')).find((b) => (b.textContent || '').includes('Reveal Unmasked')).click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[0].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const piiActiveCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const btn = document.querySelector('.pii-warning-btn');
+      const visible = Boolean(btn);
+      btn?.click();
+      return visible;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (piiActiveCheck.result as { value?: boolean })?.value,
+    true,
+    'Unmasked PII must show clickable .pii-warning-btn on other tabs',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const piiClearedCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('.pii-warning-btn'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (piiClearedCheck.result as { value?: boolean })?.value,
+    false,
+    'Clicking .pii-warning-btn should re-mask and hide the warning button',
+  );
+
+  // Task 4: RSU Grants collapsible Add Vest & Withholding Planner 2-column split + disclosures
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[2].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const rsuCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const hiddenBefore = !document.querySelector('[data-testid="add-vest-form-1"]');
+      const toggle = document.querySelector('[data-testid="toggle-add-vest-1"]');
+      toggle?.click();
+      return { hiddenBefore, hasToggle: Boolean(toggle) };
+    })()`,
+    returnByValue: true,
+  });
+  const rsuVal = (rsuCheck.result as { value?: { hiddenBefore?: boolean; hasToggle?: boolean } })
+    ?.value;
+  assert.equal(
+    rsuVal?.hiddenBefore,
+    true,
+    'RSU grant Add Vest form should be collapsed by default',
+  );
+  assert.equal(rsuVal?.hasToggle, true, 'RSU grant card should expose + Add Vest toggle button');
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const rsuOpenCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('[data-testid="add-vest-form-1"]'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (rsuOpenCheck.result as { value?: boolean })?.value,
+    true,
+    'Clicking + Add Vest should reveal the grant Add Vest form',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[3].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const plannerCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasSplitGrid: Boolean(document.querySelector('.planner-split-grid')),
+      hasLeversCol: Boolean(document.querySelector('.planner-levers-col')),
+      hasTargetsCol: Boolean(document.querySelector('.planner-targets-col')),
+      secondaryClosed: document.querySelector('[data-testid="planner-secondary-fields"]')?.hasAttribute('open') === false,
+      detailClosed: document.querySelector('[data-testid="planner-detail-breakdown"]')?.hasAttribute('open') === false,
+    }))()`,
+    returnByValue: true,
+  });
+  const plannerVal = (
+    plannerCheck.result as {
+      value?: {
+        hasSplitGrid?: boolean;
+        hasLeversCol?: boolean;
+        hasTargetsCol?: boolean;
+        secondaryClosed?: boolean;
+        detailClosed?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    plannerVal?.hasSplitGrid,
+    true,
+    'Withholding Planner should render .planner-split-grid',
+  );
+  assert.equal(
+    plannerVal?.hasLeversCol,
+    true,
+    'Withholding Planner should render .planner-levers-col',
+  );
+  assert.equal(
+    plannerVal?.hasTargetsCol,
+    true,
+    'Withholding Planner should render .planner-targets-col',
+  );
+  assert.equal(
+    plannerVal?.secondaryClosed,
+    true,
+    'Secondary planner inputs should start collapsed',
+  );
+  assert.equal(
+    plannerVal?.detailClosed,
+    true,
+    'Detailed Jurisdiction Breakdown should start collapsed',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.planner-levers-col .segmented-btn')).find((b) => (b.textContent || '').includes('Compare Both')).click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const compareOpenCheck = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="planner-detail-breakdown"]')?.hasAttribute('open') || false`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (compareOpenCheck.result as { value?: boolean })?.value,
+    true,
+    'Selecting Compare Both should auto-open Detailed Jurisdiction Breakdown',
+  );
+
+  // Task 5: Settings 5-section left nav (no All Sections) & Custom State disclosure
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[4].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const settingsCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      navItems: Array.from(document.querySelectorAll('.settings-nav .settings-nav-item')).map((el) => (el.textContent || '').trim()),
+      hasAllSections: (document.querySelector('#root')?.textContent || '').includes('All Sections'),
+      customStateClosed: document.querySelector('[data-testid="custom-state-disclosure"]')?.hasAttribute('open') === false,
+    }))()`,
+    returnByValue: true,
+  });
+  const settingsVal = (
+    settingsCheck.result as {
+      value?: { navItems?: string[]; hasAllSections?: boolean; customStateClosed?: boolean };
+    }
+  )?.value;
+  assert.equal(
+    settingsVal?.navItems?.length,
+    5,
+    `Expected 5 Settings nav items, got: ${JSON.stringify(settingsVal?.navItems)}`,
+  );
+  assert.equal(settingsVal?.hasAllSections, false, 'Settings must not include All Sections option');
+  assert.equal(
+    settingsVal?.customStateClosed,
+    true,
+    'Custom State Rate / Brackets Override should be collapsed when unused',
+  );
+  // Open custom-state disclosure, switch to flat then back to default -> disclosure must stay open
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const det = document.querySelector('[data-testid="custom-state-disclosure"]');
+      det?.querySelector('summary')?.click();
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const sel = document.querySelector('#hh-custom-mode');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(sel, 'flat');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const sel = document.querySelector('#hh-custom-mode');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(sel, 'default');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const customStaysOpen = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="custom-state-disclosure"]')?.hasAttribute('open') || false`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (customStaysOpen.result as { value?: boolean })?.value,
+    true,
+    'Custom State disclosure must stay open when resetting a state back to default',
+  );
+  for (let sIdx = 0; sIdx < 5; sIdx += 1) {
+    await cdp.call('Runtime.evaluate', {
+      expression: `document.querySelectorAll('.settings-nav .settings-nav-item')[${sIdx}].click()`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const paneLen = await cdp.call('Runtime.evaluate', {
+      expression: `(document.querySelector('.settings-content')?.textContent || '').trim().length`,
+      returnByValue: true,
+    });
+    assert.ok(
+      ((paneLen.result as { value?: number })?.value ?? 0) > 20,
+      `Settings section ${sIdx} rendered empty`,
+    );
+  }
 
   for (let idx = 0; idx < 5; idx += 1) {
     await cdp.call('Runtime.evaluate', {

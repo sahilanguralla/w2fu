@@ -258,7 +258,7 @@ export default function PdfInspector({
           </button>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-ghost btn-sm"
             onClick={() => handleParse(true)}
             disabled={parsingMode !== null || loading}
           >
