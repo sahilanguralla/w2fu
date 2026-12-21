@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  computeCoveragePercent,
+  countNeedsConfirmationItems,
+  countQuarterlyActionItems,
+  getDefaultPaymentDate,
+  hasActiveScenarioOverrides,
+} from './overview-helpers';
+
+test('hasActiveScenarioOverrides detects any non-default scenario lever', () => {
+  const defaults = {
+    appliedPriceCents: null,
+    rsuFedRate: '0.22',
+    includeProjectedRsus: true,
+    scheduleAi: false,
+  };
+  assert.equal(hasActiveScenarioOverrides(defaults), false);
+  assert.equal(hasActiveScenarioOverrides({ ...defaults, appliedPriceCents: 18500 }), true);
+  assert.equal(hasActiveScenarioOverrides({ ...defaults, rsuFedRate: '0.37' }), true);
+  assert.equal(hasActiveScenarioOverrides({ ...defaults, includeProjectedRsus: false }), true);
+  assert.equal(hasActiveScenarioOverrides({ ...defaults, scheduleAi: true }), true);
+});
+
+test('computeCoveragePercent handles zero/negative tax without NaN and clamps 0..100', () => {
+  assert.equal(computeCoveragePercent(0, 0), 0);
+  assert.equal(computeCoveragePercent(50000, 0), 100);
+  assert.equal(computeCoveragePercent(50000, -100), 100);
+  assert.equal(computeCoveragePercent(-500, 10000), 0);
+  assert.equal(computeCoveragePercent(75000, 100000), 75);
+  assert.equal(computeCoveragePercent(150000, 100000), 100);
+});
+
+test('countNeedsConfirmationItems counts only needs_confirmation items across stages', () => {
+  assert.equal(countNeedsConfirmationItems(null), 0);
+  const wf = {
+    tax_year: 2026,
+    stages: [
+      {
+        stage_key: 'wages',
+        title: 'Wages',
+        active_total_cents: 100,
+        items: [
+          { id: 1, confidence_status: 'confirmed' },
+          { id: 2, confidence_status: 'needs_confirmation' },
+        ],
+      },
+      {
+        stage_key: 'invest',
+        title: 'Investments',
+        active_total_cents: 50,
+        items: [{ id: 3, confidence_status: 'needs_confirmation' }],
+      },
+    ],
+  } as unknown as Parameters<typeof countNeedsConfirmationItems>[0];
+  assert.equal(countNeedsConfirmationItems(wf), 2);
+});
+
+test('countQuarterlyActionItems uses Safe Harbor by default and Schedule AI when enabled', () => {
+  const quarterly = {
+    as_of_date: '2026-10-01',
+    schedule_ai_enabled: true,
+    jurisdictions: {
+      federal: {
+        safe_harbor: {
+          quarters: [
+            { quarter: 1, status: 'covered', cumulative_shortfall_cents: 0 },
+            { quarter: 4, status: 'upcoming', cumulative_shortfall_cents: 425000 },
+          ],
+        },
+        projected_actual: {
+          quarters: [
+            { quarter: 1, status: 'past_due_shortfall', cumulative_shortfall_cents: 900000 },
+          ],
+        },
+        schedule_ai: {
+          quarters: [
+            { quarter: 1, cumulative_shortfall_cents: 0 },
+            { quarter: 4, cumulative_shortfall_cents: 0 },
+          ],
+        },
+      },
+    },
+  } as unknown as Parameters<typeof countQuarterlyActionItems>[0];
+
+  assert.equal(countQuarterlyActionItems(null, false), 0);
+  assert.equal(countQuarterlyActionItems(quarterly, false), 1);
+  assert.equal(countQuarterlyActionItems(quarterly, true), 0);
+});
+
+test('getDefaultPaymentDate uses today within payment window and falls back to Apr 15 outside it', () => {
+  assert.equal(getDefaultPaymentDate(2026, new Date(2026, 11, 20)), '2026-12-20');
+  assert.equal(getDefaultPaymentDate(2026, new Date(2027, 0, 15)), '2027-01-15');
+  assert.equal(getDefaultPaymentDate(2025, new Date(2026, 11, 20)), '2025-04-15');
+  assert.equal(getDefaultPaymentDate(2027, new Date(2026, 11, 20)), '2027-04-15');
+});
