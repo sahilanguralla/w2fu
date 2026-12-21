@@ -941,6 +941,50 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     'Selecting Compare Both should auto-open Detailed Jurisdiction Breakdown',
   );
 
+  // Task 5: Settings 5-section left nav (no All Sections) & Custom State disclosure
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[4].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const settingsCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      navItems: Array.from(document.querySelectorAll('.settings-nav .settings-nav-item')).map((el) => (el.textContent || '').trim()),
+      hasAllSections: (document.querySelector('#root')?.textContent || '').includes('All Sections'),
+      customStateClosed: document.querySelector('[data-testid="custom-state-disclosure"]')?.hasAttribute('open') === false,
+    }))()`,
+    returnByValue: true,
+  });
+  const settingsVal = (
+    settingsCheck.result as {
+      value?: { navItems?: string[]; hasAllSections?: boolean; customStateClosed?: boolean };
+    }
+  )?.value;
+  assert.equal(
+    settingsVal?.navItems?.length,
+    5,
+    `Expected 5 Settings nav items, got: ${JSON.stringify(settingsVal?.navItems)}`,
+  );
+  assert.equal(settingsVal?.hasAllSections, false, 'Settings must not include All Sections option');
+  assert.equal(
+    settingsVal?.customStateClosed,
+    true,
+    'Custom State Rate / Brackets Override should be collapsed when unused',
+  );
+  for (let sIdx = 0; sIdx < 5; sIdx += 1) {
+    await cdp.call('Runtime.evaluate', {
+      expression: `document.querySelectorAll('.settings-nav .settings-nav-item')[${sIdx}].click()`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const paneLen = await cdp.call('Runtime.evaluate', {
+      expression: `(document.querySelector('.settings-content')?.textContent || '').trim().length`,
+      returnByValue: true,
+    });
+    assert.ok(
+      ((paneLen.result as { value?: number })?.value ?? 0) > 20,
+      `Settings section ${sIdx} rendered empty`,
+    );
+  }
+
   for (let idx = 0; idx < 5; idx += 1) {
     await cdp.call('Runtime.evaluate', {
       expression: `document.querySelectorAll('.nav-tab')[${idx}].click()`,
