@@ -400,7 +400,23 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     },
     '/api/line-items/101/confirm': { line_item: { id: 101, confidence_status: 'confirmed' } },
     '/api/estimated-payments': { id: 99, status: 'created' },
-    '/api/rsu/grants': { grants: [] },
+    '/api/rsu/grants': {
+      grants: [
+        {
+          id: 1,
+          owner: 'user',
+          grant_label: 'RSU-2026-A',
+          employer: 'Acme Corp',
+          ticker: 'ACME',
+          ca_allocation_pct: 100,
+          ny_allocation_pct: 0,
+          effective_ca_pct: 100,
+          effective_ny_pct: 0,
+          assumed_share_price_cents: 18500,
+          vests: [],
+        },
+      ],
+    },
     '/api/withholding/plan': {
       target_year: 2027,
       baselines: { user: {}, spouse: {} },
@@ -825,6 +841,104 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     (piiClearedCheck.result as { value?: boolean })?.value,
     false,
     'Clicking .pii-warning-btn should re-mask and hide the warning button',
+  );
+
+  // Task 4: RSU Grants collapsible Add Vest & Withholding Planner 2-column split + disclosures
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[2].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const rsuCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const hiddenBefore = !document.querySelector('[data-testid="add-vest-form-1"]');
+      const toggle = document.querySelector('[data-testid="toggle-add-vest-1"]');
+      toggle?.click();
+      return { hiddenBefore, hasToggle: Boolean(toggle) };
+    })()`,
+    returnByValue: true,
+  });
+  const rsuVal = (rsuCheck.result as { value?: { hiddenBefore?: boolean; hasToggle?: boolean } })
+    ?.value;
+  assert.equal(
+    rsuVal?.hiddenBefore,
+    true,
+    'RSU grant Add Vest form should be collapsed by default',
+  );
+  assert.equal(rsuVal?.hasToggle, true, 'RSU grant card should expose + Add Vest toggle button');
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const rsuOpenCheck = await cdp.call('Runtime.evaluate', {
+    expression: `Boolean(document.querySelector('[data-testid="add-vest-form-1"]'))`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (rsuOpenCheck.result as { value?: boolean })?.value,
+    true,
+    'Clicking + Add Vest should reveal the grant Add Vest form',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('.nav-tab')[3].click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const plannerCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasSplitGrid: Boolean(document.querySelector('.planner-split-grid')),
+      hasLeversCol: Boolean(document.querySelector('.planner-levers-col')),
+      hasTargetsCol: Boolean(document.querySelector('.planner-targets-col')),
+      secondaryClosed: document.querySelector('[data-testid="planner-secondary-fields"]')?.hasAttribute('open') === false,
+      detailClosed: document.querySelector('[data-testid="planner-detail-breakdown"]')?.hasAttribute('open') === false,
+    }))()`,
+    returnByValue: true,
+  });
+  const plannerVal = (
+    plannerCheck.result as {
+      value?: {
+        hasSplitGrid?: boolean;
+        hasLeversCol?: boolean;
+        hasTargetsCol?: boolean;
+        secondaryClosed?: boolean;
+        detailClosed?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(
+    plannerVal?.hasSplitGrid,
+    true,
+    'Withholding Planner should render .planner-split-grid',
+  );
+  assert.equal(
+    plannerVal?.hasLeversCol,
+    true,
+    'Withholding Planner should render .planner-levers-col',
+  );
+  assert.equal(
+    plannerVal?.hasTargetsCol,
+    true,
+    'Withholding Planner should render .planner-targets-col',
+  );
+  assert.equal(
+    plannerVal?.secondaryClosed,
+    true,
+    'Secondary planner inputs should start collapsed',
+  );
+  assert.equal(
+    plannerVal?.detailClosed,
+    true,
+    'Detailed Jurisdiction Breakdown should start collapsed',
+  );
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('.planner-levers-col .segmented-btn')).find((b) => (b.textContent || '').includes('Compare Both')).click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const compareOpenCheck = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="planner-detail-breakdown"]')?.hasAttribute('open') || false`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (compareOpenCheck.result as { value?: boolean })?.value,
+    true,
+    'Selecting Compare Both should auto-open Detailed Jurisdiction Breakdown',
   );
 
   for (let idx = 0; idx < 5; idx += 1) {

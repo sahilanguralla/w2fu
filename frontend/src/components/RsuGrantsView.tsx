@@ -259,6 +259,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
 
   const [newVestDrafts, setNewVestDrafts] = useState<Record<number, NewVestDraft>>({});
   const [addingVestGrantId, setAddingVestGrantId] = useState<number | null>(null);
+  const [addVestOpenGrantId, setAddVestOpenGrantId] = useState<number | null>(null);
 
   const loadGrants = useCallback(async () => {
     setLoading(true);
@@ -632,6 +633,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
         delete next[grant.id];
         return next;
       });
+      setAddVestOpenGrantId((prev) => (prev === grant.id ? null : prev));
       setNotice(
         `Added vest event on ${vestDate} to ${grant.grant_label || grant.grant_identifier}.`,
       );
@@ -1000,20 +1002,32 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      if (isEditing) {
-                        setEditingGrantId(null);
-                        setGrantEditDraft(null);
-                      } else {
-                        startEditGrant(grant);
+                  <div className="toolbar-group">
+                    <button
+                      type="button"
+                      data-testid={`toggle-add-vest-${grant.id}`}
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        setAddVestOpenGrantId((prev) => (prev === grant.id ? null : grant.id))
                       }
-                    }}
-                  >
-                    {isEditing ? 'Cancel Edit' : 'Edit Allocation / Workdays'}
-                  </button>
+                    >
+                      {addVestOpenGrantId === grant.id ? 'Close Add Vest' : '+ Add Vest'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        if (isEditing) {
+                          setEditingGrantId(null);
+                          setGrantEditDraft(null);
+                        } else {
+                          startEditGrant(grant);
+                        }
+                      }}
+                    >
+                      {isEditing ? 'Cancel Edit' : 'Edit Allocation / Workdays'}
+                    </button>
+                  </div>
                 </div>
 
                 {grant.notes && !isEditing ? (
@@ -1420,56 +1434,62 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
                   </table>
                 </div>
 
-                <form className="inspector-toolbar" onSubmit={(e) => handleAddVest(e, grant)}>
-                  <div className="toolbar-group">
-                    <span className="section-kicker">Add Vest Event</span>
-                    <input
-                      type="date"
-                      className="text-input tax-year-select"
-                      aria-label={`New vest date for ${grantLabel}`}
-                      value={newVestDraft.vestDate}
-                      onChange={(e) => updateNewVestField(grant, 'vestDate', e.target.value)}
-                      required
-                    />
-                    <input
-                      type="number"
-                      step="0.0001"
-                      min="0"
-                      className="text-input tax-year-select"
-                      placeholder="Gross shares"
-                      aria-label={`New vest gross shares for ${grantLabel}`}
-                      value={newVestDraft.grossShares}
-                      onChange={(e) => updateNewVestField(grant, 'grossShares', e.target.value)}
-                      required
-                    />
-                    <input
-                      type="text"
-                      className="text-input tax-year-select"
-                      placeholder="Price ($)"
-                      aria-label={`New vest price for ${grantLabel}`}
-                      value={newVestDraft.vestPrice}
-                      onChange={(e) => updateNewVestField(grant, 'vestPrice', e.target.value)}
-                    />
-                    <select
-                      className="select-input tax-year-select"
-                      aria-label={`New vest status for ${grantLabel}`}
-                      value={newVestDraft.status}
-                      onChange={(e) =>
-                        updateNewVestField(grant, 'status', normalizeVestStatus(e.target.value))
-                      }
-                    >
-                      <option value="projected">Scheduled / Projected</option>
-                      <option value="vested">Vested</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    className="btn btn-secondary btn-sm"
-                    disabled={addingVestGrantId === grant.id}
+                {addVestOpenGrantId === grant.id ? (
+                  <form
+                    className="inspector-toolbar"
+                    data-testid={`add-vest-form-${grant.id}`}
+                    onSubmit={(e) => handleAddVest(e, grant)}
                   >
-                    {addingVestGrantId === grant.id ? 'Adding...' : '+ Add Vest'}
-                  </button>
-                </form>
+                    <div className="toolbar-group">
+                      <span className="section-kicker">Add Vest Event</span>
+                      <input
+                        type="date"
+                        className="text-input tax-year-select"
+                        aria-label={`New vest date for ${grantLabel}`}
+                        value={newVestDraft.vestDate}
+                        onChange={(e) => updateNewVestField(grant, 'vestDate', e.target.value)}
+                        required
+                      />
+                      <input
+                        type="number"
+                        step="0.0001"
+                        min="0"
+                        className="text-input tax-year-select"
+                        placeholder="Gross shares"
+                        aria-label={`New vest gross shares for ${grantLabel}`}
+                        value={newVestDraft.grossShares}
+                        onChange={(e) => updateNewVestField(grant, 'grossShares', e.target.value)}
+                        required
+                      />
+                      <input
+                        type="text"
+                        className="text-input tax-year-select"
+                        placeholder="Price ($)"
+                        aria-label={`New vest price for ${grantLabel}`}
+                        value={newVestDraft.vestPrice}
+                        onChange={(e) => updateNewVestField(grant, 'vestPrice', e.target.value)}
+                      />
+                      <select
+                        className="select-input tax-year-select"
+                        aria-label={`New vest status for ${grantLabel}`}
+                        value={newVestDraft.status}
+                        onChange={(e) =>
+                          updateNewVestField(grant, 'status', normalizeVestStatus(e.target.value))
+                        }
+                      >
+                        <option value="projected">Scheduled / Projected</option>
+                        <option value="vested">Vested</option>
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-sm"
+                      disabled={addingVestGrantId === grant.id}
+                    >
+                      {addingVestGrantId === grant.id ? 'Adding...' : 'Save Vest'}
+                    </button>
+                  </form>
+                ) : null}
               </article>
             );
           })}

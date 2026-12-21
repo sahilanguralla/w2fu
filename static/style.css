@@ -2113,3 +2113,25 @@ select {
     padding: 12px 12px 32px;
   }
 }
+
+
+/* Focused Workspace — Withholding Planner 2-Column Split */
+.planner-split-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.planner-levers-col,
+.planner-targets-col {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 960px) {
+  .planner-split-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
