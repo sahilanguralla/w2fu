@@ -1,9 +1,6 @@
-name: w2fu
-
 services:
   w2fu:
-    image: ghcr.io/sahilanguralla/w2fu:latest
-    container_name: w2fu
+    image: ${W2FU_IMAGE:-ghcr.io/sahilanguralla/w2fu:latest}
     restart: unless-stopped
     init: true
     read_only: true
@@ -14,7 +11,7 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      - '127.0.0.1:${W2FU_PORT:-8080}:8080'
+      - '${W2FU_BIND_ADDRESS:-127.0.0.1}:${W2FU_PORT:-8080}:8080'
     volumes:
       - w2fu-cache:/data/cache
     networks:
@@ -22,15 +19,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      w2fu-migrate:
+        condition: service_completed_successfully
     environment:
       DATABASE_HOST: ${DATABASE_HOST:-postgres}
       DATABASE_PORT: ${DATABASE_PORT:-5432}
       DATABASE_NAME: ${DATABASE_NAME:-w2fu}
       DATABASE_USER: ${DATABASE_USER:-w2fu_app}
-      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
-      NEXTCLOUD_URL: ${NEXTCLOUD_URL:?Set NEXTCLOUD_URL in .env}
-      NEXTCLOUD_USERNAME: ${NEXTCLOUD_USERNAME:?Set NEXTCLOUD_USERNAME in .env}
-      NEXTCLOUD_APP_PASSWORD: ${NEXTCLOUD_APP_PASSWORD:?Set NEXTCLOUD_APP_PASSWORD in .env}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env or Komodo Stack environment}
+      NEXTCLOUD_URL: ${NEXTCLOUD_URL:?Set NEXTCLOUD_URL in .env or Komodo Stack environment}
+      NEXTCLOUD_USERNAME: ${NEXTCLOUD_USERNAME:?Set NEXTCLOUD_USERNAME in .env or Komodo Stack environment}
+      NEXTCLOUD_APP_PASSWORD: ${NEXTCLOUD_APP_PASSWORD:?Set NEXTCLOUD_APP_PASSWORD in .env or Komodo Stack environment}
       NEXTCLOUD_TAX_PATH: ${NEXTCLOUD_TAX_PATH:-/Taxes}
       NEXTCLOUD_SYNC_INTERVAL_SECONDS: ${NEXTCLOUD_SYNC_INTERVAL_SECONDS:-300}
       CACHE_DIR: ${CACHE_DIR:-/data/cache}
@@ -64,22 +63,46 @@ services:
       retries: 3
       start_period: 15s
 
+  w2fu-migrate:
+    image: ${W2FU_IMAGE:-ghcr.io/sahilanguralla/w2fu:latest}
+    command: ['node', 'dist/src/db-migrate.js']
+    restart: 'no'
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - w2fu-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_HOST: ${DATABASE_HOST:-postgres}
+      DATABASE_PORT: ${DATABASE_PORT:-5432}
+      DATABASE_NAME: ${DATABASE_NAME:-w2fu}
+      DATABASE_USER: ${DATABASE_USER:-w2fu_app}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env or Komodo Stack environment}
+      POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env or Komodo Stack environment}
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
   postgres:
-    image: postgres:17-alpine
-    container_name: w2fu-postgres
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DATABASE_NAME:-w2fu}
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env}
-      DATABASE_NAME: ${DATABASE_NAME:-w2fu}
-      DATABASE_USER: ${DATABASE_USER:-w2fu_app}
-      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env or Komodo Stack environment}
     volumes:
       - w2fu-postgres-data:/var/lib/postgresql/data
-      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/01-init-w2fu.sh:ro
-      - ./src/migrations:/opt/migrations:ro
-      - ./deploy/apply-migrations.sh:/usr/local/bin/apply-migrations.sh:ro
     networks:
       - w2fu-net
     logging:
@@ -88,7 +111,7 @@ services:
         max-size: '10m'
         max-file: '3'
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${DATABASE_NAME:-w2fu}']
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
       timeout: 5s
       retries: 5

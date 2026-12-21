@@ -42,15 +42,38 @@ Self-hosted US Federal and multi-state quarterly tax, reconciliation, and W-4 wi
    docker compose up -d
    ```
 
-   On first boot, `deploy/postgres-init.sh` initializes the database `w2fu`, creates the least-privilege `w2fu_app` role, and runs all SQL migrations in `src/migrations/`. When upgrading an existing database volume after pulling a new image tag, apply any new migrations as the Postgres superuser:
-
-   ```bash
-   docker compose exec postgres /usr/local/bin/apply-migrations.sh
-   ```
+   On every start and upgrade, the one-shot `w2fu-migrate` service runs `node dist/src/db-migrate.js` as the Postgres superuser to idempotently create/verify the least-privilege `w2fu_app` role, apply all SQL migrations bundled in the image (`src/migrations/`), and enforce DML-only grants before the `w2fu` application container starts. The `w2fu` runtime container never receives `POSTGRES_SUPERUSER` credentials. (Standalone DBA scripts remain available in `deploy/postgres-init.sh` and `deploy/apply-migrations.sh` for external PostgreSQL setups.)
 
 4. Open `http://127.0.0.1:8080` (or your configured HTTPS reverse-proxy origin) and sign in with `APP_ADMIN_USERNAME` and `APP_ADMIN_PASSWORD`.
 
 Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to `ghcr.io/sahilanguralla/w2fu`: `:latest`, `:X.Y.Z`, and `:X.Y` track official releases, while `:main` tracks the `main` branch.
+
+## Deploying with Komodo (UI Stack) & Forgejo
+
+`docker-compose.yml` is self-contained (zero relative host bind mounts, no top-level `name:` or `container_name:` overrides) so you can deploy it directly in a **Komodo UI Stack** and pull images from **GHCR** or a self-hosted **Forgejo Container Registry**.
+
+### 1. Komodo UI Stack Setup
+
+1. Create a new **Stack** in Komodo and paste the contents of `docker-compose.yml` into the **File Contents** editor.
+2. In the Stack **Environment** panel, paste `.env.example` and replace every `CHANGE_ME_*` placeholder:
+   - **Image override:** Set `W2FU_IMAGE` to pin a release tag or point at your Forgejo registry (for example, `W2FU_IMAGE=git.example.com/owner/w2fu:0.1.0` or a `@sha256:...` digest). Both `w2fu` and `w2fu-migrate` use `W2FU_IMAGE` so migrations always match the deployed app version. Optionally override `POSTGRES_IMAGE` if mirroring Postgres locally.
+   - **Reverse proxy binding:** `W2FU_BIND_ADDRESS` defaults to `127.0.0.1` and `W2FU_PORT` defaults to `8080`. If Komodo runs behind a reverse proxy on another host or interface, set `W2FU_BIND_ADDRESS=0.0.0.0` (or a specific LAN/Tailscale IP), set `APP_ORIGIN=https://w2fu.yourdomain.com`, and keep `SECURE_COOKIES=true`.
+   - **Database credentials:** Set distinct `POSTGRES_SUPERUSER_PASSWORD` and `DATABASE_PASSWORD` values, and keep `DATABASE_USER=w2fu_app` (never equal to `POSTGRES_SUPERUSER`).
+3. Deploy the stack. Komodo runs `postgres` → `w2fu-migrate` (exits `0` after bootstrapping `w2fu_app`, applying migrations, and enforcing DML-only grants) → `w2fu`.
+4. **Upgrading:** Bump `W2FU_IMAGE` to the new tag in Komodo and redeploy. `w2fu-migrate` automatically runs any new migrations on the existing `w2fu-postgres-data` volume before starting the new `w2fu` container.
+
+### 2. Building & Publishing with Forgejo Container Registry
+
+When mirroring or hosting `w2fu` on Forgejo with Forgejo Actions enabled, `.forgejo/workflows/docker-publish.yml` runs `lint`, `test`, and publishes container images directly to your Forgejo instance's Container Registry (`<forgejo-host>/<owner>/<repo>`):
+
+- **Default zero-config behavior:** Derives the registry host from `github.server_url`, tags `:main` on `main` pushes, tags `:X.Y.Z`, `:X.Y`, and `:latest` on stable `v*` release tags (omitting `:latest` for pre-releases), tags `:sha-<short>`, and stamps `org.opencontainers.image.source` so the package links back to your Forgejo repository.
+- **Optional Forgejo repository variables (`Settings → Actions → Variables`):**
+  - `FORGEJO_REGISTRY` — Override registry hostname if it differs from your Forgejo web URL.
+  - `FORGEJO_REGISTRY_USERNAME` — Override the registry login username (defaults to `github.actor`).
+  - `DOCKER_PLATFORMS` — Override target architectures (defaults to `linux/amd64,linux/arm64`; set to `linux/amd64` on single-arch runners without QEMU).
+- **Optional Forgejo repository secret (`Settings → Actions → Secrets`):**
+  - `FORGEJO_REGISTRY_TOKEN` — Forgejo Personal Access Token with `write:package` scope if your instance requires a PAT instead of the built-in workflow token.
+- **Private Forgejo registry in Komodo:** Add your Forgejo host and a read-only (`read:package`) token under Komodo **Settings → Providers → Docker Registry Accounts**, select that account on your Stack (or configure registry credentials on the Periphery host), and set `W2FU_IMAGE=<forgejo-host>/<owner>/w2fu:<tag>`.
 
 ## State Auto-Detection & Configuration
 

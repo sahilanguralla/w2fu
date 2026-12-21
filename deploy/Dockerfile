@@ -10,7 +10,8 @@ COPY static/ ./static/
 RUN npm run build
 
 FROM node:24-slim
-LABEL org.opencontainers.image.source="https://github.com/sahilanguralla/w2fu" \
+ARG OCI_SOURCE="https://github.com/sahilanguralla/w2fu"
+LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
       org.opencontainers.image.description="w2fu - self-hosted US Federal & multi-state tax workspace" \
       org.opencontainers.image.licenses="MIT"
 ENV NODE_ENV=production
