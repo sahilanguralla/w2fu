@@ -735,3 +735,449 @@ describe('WorkdayRealPdfplumberTableShapeTests', () => {
     assert.equal(fedWages[0]!.amountCents, 3546000);
   });
 });
+
+function onlinePayslipRegularPages(): DocumentPageRecord[] {
+  const page1Tables: PdfTable[] = [
+    [
+      ['Employee Name', 'Employee ID', 'Company Name'],
+      ['Alice Example', 'EMP001', 'Acme Corp, Inc.(1000)'],
+      ['Employee Address', '', 'Company Address'],
+      ['100 Main St\nSan Francisco, CA', '', '200 Market St\nSan Francisco, CA'],
+    ],
+    [
+      ['Period Type', 'Period Start Date', 'Period End Date', 'Payment Date'],
+      ['Semimonthly', '08/16/2026', '08/31/2026', '08/31/2026'],
+    ],
+    [
+      ['Summary', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Hours Worked', '88.00', '352.00'],
+      ['Gross Pay', '8,000.00', '250,000.00'],
+      ['Imputed Earnings', '15.00', '1,200.00'],
+      ['Nonpayroll Payment', '0.00', '2,000.00'],
+      ['Pretax Deductions', '1,000.00', '15,000.00'],
+      ['Employee Tax Deductions', '2,000.00', '95,000.00'],
+      ['Post-tax deductions', '0.00', '50,000.00'],
+      ['Net Payment', '5,000.00', '92,000.00'],
+    ],
+    [
+      ['Earnings', null, null, null, null, null, null, null],
+      [
+        'Description',
+        'Start Date',
+        'End Date',
+        'Hours',
+        'Rate',
+        'Multiple',
+        'Current',
+        'Year to Date',
+      ],
+      ['GTL', '08/16/2026', '08/31/2026', '', '', '', '15.00', '200.00'],
+      ['Restricted Stock Units', '', '', '', '', '', '0.00', '100,000.00'],
+      ['Annual Bonus', '', '', '', '', '', '0.00', '20,000.00'],
+      ['ESPP Refund B', '', '', '', '', '', '0.00', '2,000.00'],
+      ['Commuter Credits Imputed\nIncome', '', '', '', '', '', '0.00', '950.00'],
+      ['Wellbeing', '', '', '', '', '', '0.00', '500.00'],
+      ['Cell Phone', '', '', '', '', '', '0.00', '400.00'],
+      ['Anniversary Credit Grant', '', '', '', '', '', '0.00', '50.00'],
+      ['Salary Pay', '08/16/2026', '08/31/2026', '88.00', '', '', '8,000.00', '129,100.00'],
+      ['Earnings Total', '', '', '', null, null, '8,015.00', '253,200.00'],
+    ],
+    [
+      ['Tax Deductions', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Federal Withholding', '1,300.00', '60,000.00'],
+      ['Medicare', '180.00', '4,500.00'],
+      ['OASDI', '0.00', '11,439.00'],
+      ['CAVPDI', '0.00', '3,500.00'],
+      ['Resident - CA', '520.00', '15,061.00'],
+      ['SIT Withheld (NY)', '0.00', '500.00'],
+      ['Tax Deduction Total', '2,000.00', '95,000.00'],
+    ],
+    [
+      ['Pretax Deductions', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Dental Pre-Tax', '20.00', '300.00'],
+      ['Health Care Reimb Acct', '50.00', '750.00'],
+      ['Medical Pre-Tax', '170.00', '2,550.00'],
+      ['Retirement Plan 401K', '750.00', '11,250.00'],
+    ],
+  ];
+
+  const page2Tables: PdfTable[] = [
+    [
+      ['Vision Pre-Tax', '10.00', '150.00'],
+      ['Pretax Deductions Total', '1,000.00', '15,000.00'],
+    ],
+    [
+      ['Post-Tax Deductions', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Restricted Stock Unit Offset', '', '35,000.00'],
+      ['ESPP Deduction B - Offering November 2025-2026', '', '15,000.00'],
+      ['Post-tax Deduction Total', '0.00', '50,000.00'],
+    ],
+    [
+      ['Post Tax Deduction ESPP', null],
+      ['Description', 'Plan to Date'],
+      ['ESPP Deduction B - Offering November 2025-2026', '19,500.00'],
+    ],
+    [
+      ['Employer Paid Benefits', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Medical ER', '800.00', '12,000.00'],
+      ['Retirement Plan 401K Employer Match', '250.00', '3,750.00'],
+      ['Retirement Plan 401k Trueup ER Match', '', '1,000.00'],
+      ['Employer Paid Benefits Total', '1,050.00', '16,750.00'],
+    ],
+    [
+      ['Taxable Wages', null, null],
+      ['Description', 'Current', 'Year to Date'],
+      ['Medicare - Taxable Wages', '7,765.00', '247,450.00'],
+      ['OASDI - Taxable Wages', '0.00', '184,500.00'],
+      ['Federal Withholding - Taxable Wages', '7,015.00', '236,200.00'],
+      ['State Withholding - Taxable Wages - CA', '7,015.00', '236,200.00'],
+      ['State Withholding - Taxable Wages - NY', '0.00', '15,000.00'],
+    ],
+    [
+      ['Tax Withholding Information', null, null, null],
+      ['Type', 'Marital Status', 'Total Dependent Amount', 'Extra Withholding'],
+      ['FEDERAL', 'Married filing jointly or Qualifying\nwidow(er)', '0.00', '0.00'],
+      ['Tax Withholding Totals', '', '', ''],
+    ],
+    [
+      ['Tax Withholding Information', null, null, null],
+      ['Type', 'Marital Status', 'Allowances', 'Additional Amount'],
+      ['CA', 'Single or married with two or more\nincomes', '1', '0.00'],
+      ['NY', 'Single or Head of household', '0', '0.00'],
+      ['Tax Withholding Totals', '', '1', ''],
+    ],
+    [
+      ['Time Off', null, null, null],
+      ['Description', 'Accrued', 'Reduced', 'Available'],
+    ],
+  ];
+
+  const page3Tables: PdfTable[] = [
+    [['USA - Unlimited PTO', '0.00', '0.00', '']],
+    [
+      ['PaymentInformation', null, null, null],
+      ['Bank', 'Account Name', 'Account Number', 'Amount'],
+      ['BANK', 'Alice Example', 'XXXX1234', '5000.00'],
+    ],
+  ];
+
+  return [
+    {
+      page_number: 1,
+      raw_text: 'Payslip Page: 1 of 3\nAcme Corp, Inc.(1000)',
+      tables_json: page1Tables,
+    },
+    { page_number: 2, raw_text: 'Payslip Page: 2 of 3', tables_json: page2Tables },
+    { page_number: 3, raw_text: 'Payslip Page: 3 of 3', tables_json: page3Tables },
+  ];
+}
+
+describe('WorkdayUSOnlinePayslipFormatTests', () => {
+  const parser = new WorkdayPayslipParser();
+
+  it('canParse detects new Workday USOnlinePayslip layout via tables and text', () => {
+    assert.ok(
+      Math.abs(
+        parser.canParse(onlinePayslipRegularPages(), '12_2026-08-31_USOnlinePayslip.pdf') - 0.98,
+      ) < 1e-6,
+    );
+
+    const textOnlyPages: DocumentPageRecord[] = [
+      {
+        page_number: 1,
+        raw_text: [
+          'Payslip Page: 1 of 3',
+          'Period Type Period Start Date Period End Date Payment Date',
+          'Semimonthly 08/16/2026 08/31/2026 08/31/2026',
+          'Summary',
+          'Gross Pay 8,000.00 250,000.00',
+          'Net Payment 5,000.00 92,000.00',
+        ].join('\n'),
+        tables_json: [],
+      },
+    ];
+    assert.ok(Math.abs(parser.canParse(textOnlyPages, 'online.pdf') - 0.98) < 1e-6);
+  });
+
+  it('parses 3-page USOnlinePayslip with split pretax table, SS cap, ESPP refund, and CAVPDI', () => {
+    const res = parser.parse(onlinePayslipRegularPages(), '12_2026-08-31_USOnlinePayslip.pdf');
+
+    assert.equal(res.parseStatus, 'parsed');
+    assert.equal(res.docCategory, 'payslip');
+    assert.equal(res.docOwner, 'user');
+    assert.equal(res.institution, 'Acme Corp');
+    assert.equal(res.taxYear, 2026);
+    assert.equal(res.suggestedFilename, 'Payslip - August 31.pdf');
+    assert.deepEqual(res.warnings, []);
+    assert.ok(res.arithmeticChecks.length >= 6);
+    for (const chk of res.arithmeticChecks) {
+      assert.equal(chk.passed, true, `Failed arithmetic check: ${JSON.stringify(chk)}`);
+    }
+
+    assert.equal(res.metadata['regular_salary_cents'], 800000);
+    assert.equal(res.metadata['regular_fed_withholding_cents'], 130000);
+    assert.equal(res.metadata['regular_ca_withholding_cents'], 52000);
+
+    // Every emitted item across pages 1 and 2 must carry the pay period dates from page 1
+    for (const li of res.lineItems) {
+      assert.equal(li.payPeriodStart, '2026-08-16', `Missing start date on ${li.label}`);
+      assert.equal(li.payPeriodEnd, '2026-08-31', `Missing end date on ${li.label}`);
+      assert.equal(li.statementDate, '2026-08-31', `Missing statement date on ${li.label}`);
+    }
+
+    // Split Pretax Deductions continuation row on page 2 must be parsed as pretax_sec125
+    const vision = res.lineItems.filter((li) => li.label === 'Vision Pre-Tax');
+    assert.equal(vision.length, 2);
+    assert.equal(vision.find((li) => li.amountScope === 'period')!.amountCents, 1000);
+    assert.equal(vision.find((li) => li.amountScope === 'ytd')!.amountCents, 15000);
+    assert.equal(vision[0]!.category, 'pretax_sec125');
+
+    // CAVPDI must map to withholding_casdi, NOT withholding_ca
+    const cavpdi = res.lineItems.filter((li) => li.label === 'CAVPDI');
+    assert.equal(cavpdi.length, 1);
+    assert.equal(cavpdi[0]!.category, 'withholding_casdi');
+    assert.equal(cavpdi[0]!.amountScope, 'ytd');
+    assert.equal(cavpdi[0]!.amountCents, 350000);
+
+    // Resident - CA -> withholding_ca, SIT Withheld (NY) -> withholding_ny
+    const caWh = res.lineItems.find(
+      (li) => li.label === 'Resident - CA' && li.amountScope === 'period',
+    );
+    assert.equal(caWh?.category, 'withholding_ca');
+    assert.equal(caWh?.amountCents, 52000);
+    const nyWh = res.lineItems.find(
+      (li) => li.label === 'SIT Withheld (NY)' && li.amountScope === 'ytd',
+    );
+    assert.equal(nyWh?.category, 'withholding_ny');
+    assert.equal(nyWh?.amountCents, 50000);
+
+    // ESPP Refund B must be non-taxable informational (not counted as taxable wages)
+    const esppRefund = res.lineItems.find((li) => li.label === 'ESPP Refund B');
+    assert.equal(esppRefund?.category, 'other_informational');
+    assert.equal(esppRefund?.taxableFed, false);
+    assert.equal(esppRefund?.taxableCa, false);
+    assert.equal(esppRefund?.taxableFica, false);
+
+    // Post Tax Deduction ESPP (Plan to Date) must NOT be double-counted into posttax_deduction
+    const esppPostTax = res.lineItems.filter((li) => li.label.includes('ESPP Deduction B'));
+    assert.equal(esppPostTax.length, 1);
+    assert.equal(esppPostTax[0]!.amountCents, 1500000);
+
+    // State Withholding - Taxable Wages - CA and NY
+    const caWages = res.lineItems.find(
+      (li) => li.category === 'taxable_wages_ca' && li.amountScope === 'ytd',
+    );
+    assert.equal(caWages?.amountCents, 23620000);
+    const nyWages = res.lineItems.find(
+      (li) => li.category === 'taxable_wages_ny' && li.amountScope === 'ytd',
+    );
+    assert.equal(nyWages?.amountCents, 1500000);
+
+    // Withholding elections skip Tax Withholding Totals footer
+    const elections = res.metadata['withholding_elections'] as Array<Record<string, unknown>>;
+    assert.equal(elections.length, 3);
+    assert.ok(
+      elections.every(
+        (e) =>
+          !String(e['Type'] ?? '')
+            .toLowerCase()
+            .includes('totals'),
+      ),
+    );
+
+    // Time Off continuation on page 3 must NOT emit any line items
+    assert.equal(
+      res.lineItems.some((li) => li.label.includes('Unlimited PTO')),
+      false,
+    );
+  });
+
+  it('parses off-cycle RSU vest USOnlinePayslip with SIT Withheld (CA) and SIT Withheld (NY)', () => {
+    const pages: DocumentPageRecord[] = [
+      {
+        page_number: 1,
+        raw_text: 'Payslip Page: 1 of 2\nAcme Corp, Inc.(1000)',
+        tables_json: [
+          [
+            ['Employee Name', 'Employee ID', 'Company Name'],
+            ['Alice Example', 'EMP001', 'Acme Corp, Inc.(1000)'],
+          ],
+          [
+            ['Period Type', 'Period Start Date', 'Period End Date', 'Payment Date'],
+            ['Semimonthly', '12/16/2026', '12/31/2026', '12/18/2026'],
+          ],
+          [
+            ['Summary', null, null],
+            ['Description', 'Current', 'Year to Date'],
+            ['Gross Pay', '10,000.00', '300,000.00'],
+            ['Imputed Earnings', '0.00', '2,000.00'],
+            ['Nonpayroll Payment', '0.00', '2,000.00'],
+            ['Pretax Deductions', '0.00', '20,000.00'],
+            ['Employee Tax Deductions', '4,400.00', '119,900.00'],
+            ['Post-tax deductions', '5,500.00', '80,000.00'],
+            ['Net Payment', '0.00', '82,000.00'],
+          ],
+          [
+            ['Earnings', null, null, null, null, null, null, null],
+            [
+              'Description',
+              'Start Date',
+              'End Date',
+              'Hours',
+              'Rate',
+              'Multiple',
+              'Current',
+              'Year to Date',
+            ],
+            [
+              'Restricted Stock Units',
+              '12/16/2026',
+              '12/31/2026',
+              '',
+              '',
+              '',
+              '10,000.00',
+              '150,000.00',
+            ],
+            ['Salary Pay', '', '', '', '', '', '0.00', '150,000.00'],
+            ['ESPP Refund A', '', '', '', '', '', '0.00', '2,000.00'],
+            ['GTL', '', '', '', '', '', '0.00', '2,000.00'],
+            ['Earnings Total', '', '', '', null, null, '10,000.00', '304,000.00'],
+          ],
+          [
+            ['Tax Deductions', null, null],
+            ['Description', 'Current', 'Year to Date'],
+            ['Federal Withholding', '3,000.00', '80,000.00'],
+            ['Medicare', '250.00', '6,000.00'],
+            ['OASDI', '0.00', '11,439.00'],
+            ['CAVPDI', '100.00', '3,500.00'],
+            ['SIT Withheld (CA)', '1,050.00', '18,061.00'],
+            ['SIT Withheld (NY)', '100.00', '1,000.00'],
+            ['Tax Deduction Total', '4,500.00', '120,000.00'],
+          ],
+          [
+            ['Pretax Deductions', null, null],
+            ['Description', 'Current', 'Year to Date'],
+            ['Medical Pre-Tax', '', '5,000.00'],
+            ['Retirement Plan 401K', '', '15,000.00'],
+            ['Pretax Deductions Total', '0.00', '20,000.00'],
+          ],
+        ],
+      },
+      {
+        page_number: 2,
+        raw_text: 'Payslip Page: 2 of 2',
+        tables_json: [
+          [
+            ['Post-Tax Deductions', null, null],
+            ['Description', 'Current', 'Year to Date'],
+            ['Restricted Stock Unit Offset', '5,500.00', '80,000.00'],
+            ['Post-tax Deduction Total', '5,500.00', '80,000.00'],
+          ],
+          [
+            ['Taxable Wages', null, null],
+            ['Description', 'Current', 'Year to Date'],
+            ['Medicare - Taxable Wages', '10,000.00', '297,000.00'],
+            ['OASDI - Taxable Wages', '0.00', '184,500.00'],
+            ['Federal Withholding - Taxable Wages', '10,000.00', '282,000.00'],
+            ['State Withholding - Taxable Wages - CA', '10,000.00', '282,000.00'],
+            ['State Withholding - Taxable Wages - NY', '1,000.00', '16,000.00'],
+          ],
+        ],
+      },
+    ];
+
+    const res = parser.parse(pages, '1_2026-12-18_USOnlinePayslip.pdf');
+    assert.equal(res.parseStatus, 'parsed');
+    assert.deepEqual(res.warnings, []);
+    assert.ok(
+      res.arithmeticChecks.every((c) => c.passed),
+      JSON.stringify(res.arithmeticChecks),
+    );
+
+    const rsuCur = res.lineItems.find(
+      (li) => li.category === 'rsu_income' && li.amountScope === 'period',
+    );
+    assert.equal(rsuCur?.amountCents, 1000000);
+    const caSit = res.lineItems.find(
+      (li) => li.label === 'SIT Withheld (CA)' && li.amountScope === 'period',
+    );
+    assert.equal(caSit?.category, 'withholding_ca');
+    assert.equal(caSit?.amountCents, 105000);
+    const nySit = res.lineItems.find(
+      (li) => li.label === 'SIT Withheld (NY)' && li.amountScope === 'period',
+    );
+    assert.equal(nySit?.category, 'withholding_ny');
+    assert.equal(nySit?.amountCents, 10000);
+    assert.deepEqual(res.detectedStates, ['CA', 'NY']);
+  });
+
+  it('parses USOnlinePayslip via text fallback when tables_json is empty', () => {
+    const pages: DocumentPageRecord[] = [
+      {
+        page_number: 1,
+        raw_text: [
+          'Payslip Page: 1 of 2',
+          'Alice Example EMP001 Acme Corp, Inc.(1000)',
+          'Period Type Period Start Date Period End Date Payment Date',
+          'Semimonthly 09/01/2026 09/15/2026 09/15/2026',
+          'Summary',
+          'Description Current Year to Date',
+          'Gross Pay 8,000.00 258,000.00',
+          'Pretax Deductions 1,000.00 16,000.00',
+          'Employee Tax Deductions 2,000.00 97,000.00',
+          'Post-tax deductions 0.00 50,000.00',
+          'Net Payment 5,000.00 97,000.00',
+          'Earnings',
+          'Description Start Date End Date Hours Rate Multiple Current Year to Date',
+          'Salary Pay 09/01/2026 09/15/2026 88.00 8,000.00 137,100.00',
+          'Earnings Total 8,000.00 137,100.00',
+          'Tax Deductions',
+          'Description Current Year to Date',
+          'Federal Withholding 1,400.00 61,400.00',
+          'Resident - CA 600.00 15,661.00',
+          'Tax Deduction Total 2,000.00 77,061.00',
+          'Pretax Deductions',
+          'Description Current Year to Date',
+          'Retirement Plan 401K 750.00 12,000.00',
+        ].join('\n'),
+        tables_json: [],
+      },
+      {
+        page_number: 2,
+        raw_text: [
+          'Payslip Page: 2 of 2',
+          'Medical Pre-Tax 250.00 4,000.00',
+          'Pretax Deductions Total 1,000.00 16,000.00',
+          'Taxable Wages',
+          'Description Current Year to Date',
+          'Medicare - Taxable Wages 7,750.00 133,100.00',
+          'Federal Withholding - Taxable Wages 7,000.00 121,100.00',
+          'State Withholding - Taxable Wages - CA 7,000.00 121,100.00',
+        ].join('\n'),
+        tables_json: [],
+      },
+    ];
+
+    const res = parser.parse(pages, 'text_online.pdf');
+    assert.equal(res.parseStatus, 'parsed');
+    assert.equal(res.taxYear, 2026);
+    assert.equal(res.suggestedFilename, 'Payslip - September 15.pdf');
+    assert.deepEqual(res.warnings, []);
+    assert.ok(
+      res.arithmeticChecks.every((c) => c.passed),
+      JSON.stringify(res.arithmeticChecks),
+    );
+    const med = res.lineItems.find(
+      (li) => li.label === 'Medical Pre-Tax' && li.amountScope === 'period',
+    );
+    assert.equal(med?.category, 'pretax_sec125');
+    assert.equal(med?.amountCents, 25000);
+    assert.equal(med?.payPeriodStart, '2026-09-01');
+  });
+});

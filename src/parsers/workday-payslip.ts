@@ -39,33 +39,71 @@ const MONTH_NAMES = [
 
 const DATE_RANGE_RE = /\b\d{1,2}\/\d{1,2}\/\d{2,4}\s*-\s*\d{1,2}\/\d{1,2}\/\d{2,4}\b/;
 const DATE_RANGE_FULL_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}\s*-\s*\d{1,2}\/\d{1,2}\/\d{2,4}$/;
+const SINGLE_DATE_RE = /\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/;
+const SINGLE_DATE_FULL_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
 const MONEY_TOKEN_FULL_RE = /^\(?[+-]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}-?\)?$/;
 const NUMERIC_TOKEN_RE = /\(?[+-]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?-?\)?/g;
-const WORK_STATE_RE = /\bwork(?:\s+taxable\s+wages)?\s*-\s*([A-Z]{2})\b/i;
+const WORK_STATE_RE =
+  /\b(?:work|resident|state\s+withholding)(?:\s+taxable\s+wages)?\s*-\s*([A-Z]{2})\b/i;
+const SIT_STATE_RE = /\bsit\s+withheld\s*\(\s*([A-Z]{2})\s*\)/i;
+const ONLINE_PERIOD_ROW_RE =
+  /\b(?:semimonthly|biweekly|monthly|weekly)\s+(\d{1,2}\/\d{1,2}\/\d{2,4})\s+(\d{1,2}\/\d{1,2}\/\d{2,4})\s+(\d{1,2}\/\d{1,2}\/\d{2,4})\b/i;
 
 const HEADER_FIELD_PATTERNS = {
-  company: /\bCompany\b\s*:?\s*([^\n]+?)(?=\s+(?:Employee ID|Pay Period|Check Date|Name|$))/i,
-  name: /\bName\b\s*:?\s*([A-Za-z][A-Za-z .'-]+?)(?=\s+(?:Pay Period|Check Date|Employee ID|$))/i,
-  payPeriodBegin: /\bPay Period Begin\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
-  payPeriodEnd: /\bPay Period End\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
-  checkDate: /\bCheck Date\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
+  company:
+    /\bCompany(?:\s+Name)?\b\s*:?\s*([^\n]+?)(?=\s+(?:Employee ID|Pay Period|Check Date|Name|$))/i,
+  name: /\b(?:Employee\s+)?Name\b\s*:?\s*([A-Za-z][A-Za-z .'-]+?)(?=\s+(?:Pay Period|Check Date|Employee ID|$))/i,
+  payPeriodBegin:
+    /\b(?:Pay\s+Period\s+Begin|Period\s+Start\s+Date)\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
+  payPeriodEnd:
+    /\b(?:Pay\s+Period\s+End|Period\s+End\s+Date)\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
+  checkDate: /\b(?:Check\s+Date|Payment\s+Date)\b\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i,
 };
 
 const SECTION_KEYWORDS: Array<[string, string[]]> = [
   [
     'earnings',
-    ['salary pay', 'restricted stock units', 'wellbeing reimbursement', 'commuter credits', 'gtl'],
+    [
+      'salary pay',
+      'restricted stock units',
+      'wellbeing reimbursement',
+      'commuter credits',
+      'gtl',
+      'annual bonus',
+      'espp refund',
+    ],
   ],
   [
     'employee_taxes',
-    ['federal withholding', 'work - ca', 'work - ny', 'ca vdi', 'cavdi', 'oasdi', 'medicare'],
+    [
+      'federal withholding',
+      'work - ca',
+      'work - ny',
+      'resident - ca',
+      'sit withheld',
+      'ca vdi',
+      'cavdi',
+      'cavpdi',
+      'oasdi',
+      'medicare',
+    ],
   ],
   [
     'pretax_deductions',
-    ['401(k)', 'medical pre-tax', 'dental pre-tax', 'vision pre-tax', 'health care reimb'],
+    [
+      '401(k)',
+      'retirement plan 401k',
+      'medical pre-tax',
+      'dental pre-tax',
+      'vision pre-tax',
+      'health care reimb',
+    ],
   ],
   ['posttax_deductions', ['espp', 'restricted stock unit offset']],
-  ['employer_benefits', ['401(k) match', 'medical er', 'dental er', 'vision er', 'ltd er']],
+  [
+    'employer_benefits',
+    ['401(k) match', '401k employer match', 'medical er', 'dental er', 'vision er', 'ltd er'],
+  ],
   ['taxable_wages', ['taxable wages']],
 ];
 
@@ -106,7 +144,7 @@ function isMoneyLike(token: string): boolean {
   return MONEY_TOKEN_FULL_RE.test(token.trim());
 }
 
-function classifyTable(table: PdfTable): string | null {
+function classifyTable(table: PdfTable, prevSection: string | null = null): string | null {
   if (!table || table.length === 0) return null;
   const headerCells = (table[0] ?? []).map((c) => cleanCell(c).toLowerCase()).filter(Boolean);
   const headerJoined = headerCells.join(' ');
@@ -118,24 +156,25 @@ function classifyTable(table: PdfTable): string | null {
     .flatMap((row) => (row ?? []).map((c) => cleanCell(c).toLowerCase()).filter(Boolean))
     .join(' ');
 
+  if (headerJoined.includes('post tax deduction espp') || allText.includes('plan to date')) {
+    return 'espp_plan_summary';
+  }
   if (
-    allText.includes('pay period begin') ||
-    (headerJoined.includes('company') &&
-      (allText.includes('employee id') || allText.includes('pay period')))
+    headerJoined.includes('absence plans') ||
+    headerJoined.includes('time off') ||
+    allText.includes('unlimited pto')
   ) {
-    return 'header';
-  }
-  if (allText.includes('gross pay') && allText.includes('net pay')) {
-    return 'summary';
+    return 'absence';
   }
   if (
-    headerJoined.includes('taxable wages') ||
-    allText.includes('oasdi - taxable wages') ||
-    allText.includes('work taxable wages')
+    headerJoined.includes('payment information') ||
+    headerJoined.includes('paymentinformation') ||
+    allText.includes('direct deposit')
   ) {
-    return 'taxable_wages';
+    return 'payment_info';
   }
   if (
+    headerJoined.includes('tax withholding information') ||
     headerJoined.includes('marital status') ||
     headerJoined.includes('allowances') ||
     allText.includes('federal w-4') ||
@@ -143,22 +182,49 @@ function classifyTable(table: PdfTable): string | null {
   ) {
     return 'withholding_elections';
   }
-  if (headerJoined.includes('payment information') || allText.includes('direct deposit')) {
-    return 'payment_info';
+  if (
+    allText.includes('pay period begin') ||
+    allText.includes('period start date') ||
+    (headerJoined.includes('company') &&
+      (allText.includes('employee id') || allText.includes('pay period')))
+  ) {
+    return 'header';
   }
-  if (headerJoined.includes('absence plans')) {
-    return 'absence';
+  if (
+    allText.includes('gross pay') &&
+    (allText.includes('net pay') || allText.includes('net payment'))
+  ) {
+    return 'summary';
+  }
+  if (
+    headerJoined.includes('taxable wages') ||
+    allText.includes('oasdi - taxable wages') ||
+    allText.includes('work taxable wages') ||
+    allText.includes('state withholding - taxable wages')
+  ) {
+    return 'taxable_wages';
   }
 
-  const titledSections: Array<[string, string]> = [
-    ['earnings', 'earnings'],
-    ['employee_taxes', 'employee taxes'],
-    ['pretax_deductions', 'pre tax deductions'],
-    ['posttax_deductions', 'post tax deductions'],
-    ['employer_benefits', 'employer paid benefits'],
+  const titledSections: Array<[string, string[]]> = [
+    ['earnings', ['earnings', 'earnings total']],
+    ['pretax_deductions', ['pre tax deductions', 'pretax deductions', 'pretax deductions total']],
+    [
+      'posttax_deductions',
+      ['post tax deductions', 'post-tax deductions', 'post-tax deduction total'],
+    ],
+    ['employee_taxes', ['employee taxes', 'tax deductions', 'tax deduction total']],
+    ['employer_benefits', ['employer paid benefits', 'employer paid benefits total']],
   ];
-  for (const [sec, title] of titledSections) {
-    if (headerJoined.includes(title) || footerJoined.startsWith(title)) {
+  for (const [sec, titles] of titledSections) {
+    if (
+      titles.some(
+        (t) =>
+          headerJoined === t ||
+          headerJoined.startsWith(`${t} `) ||
+          footerJoined === t ||
+          footerJoined.startsWith(`${t} `),
+      )
+    ) {
       return sec;
     }
   }
@@ -168,7 +234,7 @@ function classifyTable(table: PdfTable): string | null {
       return sec;
     }
   }
-  return null;
+  return prevSection;
 }
 
 interface HeaderInfo {
@@ -189,11 +255,15 @@ function extractHeaderInfo(headerTables: PdfTable[], rawText: string): HeaderInf
   };
   const keyMap: Record<string, keyof HeaderInfo> = {
     company: 'company',
+    'company name': 'company',
     name: 'name',
     'employee name': 'name',
     'pay period begin': 'pay_period_start',
+    'period start date': 'pay_period_start',
     'pay period end': 'pay_period_end',
+    'period end date': 'pay_period_end',
     'check date': 'statement_date',
+    'payment date': 'statement_date',
   };
 
   for (const table of headerTables) {
@@ -266,6 +336,25 @@ function extractHeaderInfo(headerTables: PdfTable[], rawText: string): HeaderInf
     if (m?.[1]) info.statement_date = parseUsDate(m[1]);
   }
 
+  if (
+    info.pay_period_start === null ||
+    info.pay_period_end === null ||
+    info.statement_date === null
+  ) {
+    const mOnline = ONLINE_PERIOD_ROW_RE.exec(cleanText);
+    if (mOnline) {
+      if (info.pay_period_start === null && mOnline[1]) {
+        info.pay_period_start = parseUsDate(mOnline[1]);
+      }
+      if (info.pay_period_end === null && mOnline[2]) {
+        info.pay_period_end = parseUsDate(mOnline[2]);
+      }
+      if (info.statement_date === null && mOnline[3]) {
+        info.statement_date = parseUsDate(mOnline[3]);
+      }
+    }
+  }
+
   return info;
 }
 
@@ -276,9 +365,16 @@ function findColumnIndices(headerRow: PdfTableCell[]): Record<string, number> {
     const txt = cleanCell(row[idx]).toLowerCase();
     if (txt === 'current' || txt === 'amount') {
       colMap['current'] = idx;
-    } else if (txt === 'ytd') {
+    } else if (txt === 'ytd' || txt === 'year to date') {
       colMap['ytd'] = idx;
-    } else if (txt === 'hours' || txt === 'rate' || txt === 'dates') {
+    } else if (
+      txt === 'hours' ||
+      txt === 'rate' ||
+      txt === 'dates' ||
+      txt === 'start date' ||
+      txt === 'end date' ||
+      txt === 'multiple'
+    ) {
       colMap[txt] = idx;
     }
   }
@@ -292,9 +388,10 @@ function extractCurrentYtdFromRow(
   const cells = (row ?? []).map((c) => cleanCell(c));
   if (cells.length === 0 || !cells[0]) return null;
   const label = cells[0];
+  if (label.toLowerCase() === 'description') return null;
 
   const skipIndices = new Set<number>();
-  for (const k of ['dates', 'hours', 'rate']) {
+  for (const k of ['dates', 'start date', 'end date', 'hours', 'rate', 'multiple']) {
     if (colMap[k] !== undefined) skipIndices.add(colMap[k]!);
   }
   const curIdx = colMap['current'];
@@ -304,7 +401,7 @@ function extractCurrentYtdFromRow(
   for (let idx = 1; idx < cells.length; idx += 1) {
     if (skipIndices.has(idx)) continue;
     const cell = cells[idx] ?? '';
-    if (!cell || DATE_RANGE_FULL_RE.test(cell)) continue;
+    if (!cell || DATE_RANGE_FULL_RE.test(cell) || SINGLE_DATE_FULL_RE.test(cell)) continue;
     if (isMoneyLike(cell)) {
       const parsed = tryParseCents(cell);
       if (parsed !== null) {
@@ -346,7 +443,9 @@ function extractCurrentYtdFromRow(
 function extractCurrentYtdFromTextLine(line: string): [string, number, number] | null {
   const cleaned = normalizeWs(normalizeCidText(line));
   if (!cleaned) return null;
-  const withoutDates = cleaned.replace(new RegExp(DATE_RANGE_RE.source, 'g'), ' ');
+  const withoutDates = cleaned
+    .replace(new RegExp(DATE_RANGE_RE.source, 'g'), ' ')
+    .replace(new RegExp(SINGLE_DATE_RE.source, 'g'), ' ');
   const matches = Array.from(withoutDates.matchAll(new RegExp(NUMERIC_TOKEN_RE.source, 'g')));
   if (matches.length === 0) return null;
 
@@ -390,6 +489,17 @@ function classifyItem(
 ): [string, string, boolean, boolean, boolean, boolean, string] {
   const low = label.toLowerCase();
   if (section === 'earnings') {
+    if (low.includes('espp refund')) {
+      return [
+        'other_informational',
+        'all',
+        false,
+        false,
+        false,
+        false,
+        'Non-payroll refund of prior post-tax ESPP contributions (not taxable income).',
+      ];
+    }
     if (low.includes('restricted stock') || low === 'rsu') {
       return [
         'rsu_income',
@@ -415,7 +525,8 @@ function classifyItem(
     if (
       low.includes('imputed') ||
       low.includes('commuter credits') ||
-      low.includes('benefit credit')
+      low.includes('benefit credit') ||
+      low.includes('credit grant')
     ) {
       return [
         'wage_imputed',
@@ -436,6 +547,17 @@ function classifyItem(
         false,
         true,
         'Regular semi-monthly salary pay (taxable for Federal, CA, and FICA).',
+      ];
+    }
+    if (low.includes('bonus')) {
+      return [
+        'wage_regular',
+        'all',
+        true,
+        true,
+        false,
+        true,
+        'Taxable bonus pay in Earnings (taxable for Federal, CA, and FICA).',
       ];
     }
     if (low.includes('wellbeing')) {
@@ -505,7 +627,24 @@ function classifyItem(
         'Federal income tax withheld from paycheck.',
       ];
     }
-    const mSt = WORK_STATE_RE.exec(label);
+    if (
+      low.includes('vdi') ||
+      low.includes('vpdi') ||
+      low.includes('cavdi') ||
+      low.includes('cavpdi') ||
+      low.includes('sdi')
+    ) {
+      return [
+        'withholding_casdi',
+        'california',
+        false,
+        false,
+        false,
+        false,
+        'California VDI/SDI disability payroll tax withheld.',
+      ];
+    }
+    const mSt = SIT_STATE_RE.exec(label) ?? WORK_STATE_RE.exec(label);
     const st = mSt?.[1] ? normalizeStateCode(mSt[1]) : null;
     if (st === 'NY' || (st === null && (low.includes('work - ny') || low.endsWith(' ny')))) {
       return [
@@ -516,17 +655,6 @@ function classifyItem(
         false,
         false,
         'New York non-resident income tax withheld.',
-      ];
-    }
-    if (low.includes('vdi') || low.includes('cavdi') || low.includes('sdi')) {
-      return [
-        'withholding_casdi',
-        'california',
-        false,
-        false,
-        false,
-        false,
-        'California VDI/SDI disability payroll tax withheld.',
       ];
     }
     if (st && st !== 'CA') {
@@ -678,45 +806,64 @@ function classifyItem(
   ];
 }
 
-function extractSectionsFromText(rawText: string): Record<string, PdfTable> {
-  const sectionHeaders: Array<[string, string]> = [
+function extractSectionsFromText(
+  rawText: string,
+  initialSection: string | null = null,
+): { sections: Record<string, PdfTable>; lastSection: string | null } {
+  const sectionHeaders: Array<[string, string | null]> = [
     ['summary', 'summary'],
     ['earnings', 'earnings'],
     ['employee taxes', 'employee_taxes'],
+    ['tax deductions', 'employee_taxes'],
     ['pre tax deductions', 'pretax_deductions'],
+    ['pretax deductions', 'pretax_deductions'],
+    ['post tax deduction espp', null],
     ['post tax deductions', 'posttax_deductions'],
+    ['post-tax deductions', 'posttax_deductions'],
     ['employer paid benefits', 'employer_benefits'],
     ['taxable wages', 'taxable_wages'],
+    ['tax withholding information', null],
+    ['time off', null],
+    ['payment information', null],
+    ['paymentinformation', null],
   ];
   const sections: Record<string, PdfTable> = {};
-  let currentSec: string | null = null;
+  let currentSec: string | null = initialSection;
 
   for (const rawLine of normalizeCidText(rawText).split(/\r?\n/)) {
     const line = normalizeWs(rawLine);
     if (!line) continue;
     const low = line.toLowerCase();
-    let matchedSec: string | null = null;
+    if (
+      low.startsWith('payslip page:') ||
+      low.startsWith('description ') ||
+      low === 'description'
+    ) {
+      continue;
+    }
+    let matchedHeader = false;
     for (const [prefix, secName] of sectionHeaders) {
       if (low === prefix || (secName === 'summary' && low.startsWith('summary '))) {
-        matchedSec = secName;
+        currentSec = secName;
+        if (currentSec && !sections[currentSec]) {
+          sections[currentSec] = [[line]];
+        }
+        matchedHeader = true;
         break;
       }
     }
-    if (matchedSec) {
-      currentSec = matchedSec;
-      if (!sections[currentSec]) {
-        sections[currentSec] = [[line]];
-      }
-      continue;
-    }
+    if (matchedHeader) continue;
     if (currentSec === null) continue;
     const parsed = extractCurrentYtdFromTextLine(line);
     if (parsed) {
       const [lbl, cur, ytd] = parsed;
+      if (!sections[currentSec]) {
+        sections[currentSec] = [[currentSec]];
+      }
       sections[currentSec]!.push([lbl, (cur / 100).toFixed(2), (ytd / 100).toFixed(2)]);
     }
   }
-  return sections;
+  return { sections, lastSection: currentSec };
 }
 
 function makeCheck(
@@ -774,15 +921,20 @@ export class WorkdayPayslipParser implements BaseParser {
       const lowered = flattenPageText(page).toLowerCase();
       const hasSections =
         lowered.includes('employee taxes') ||
+        lowered.includes('tax deductions') ||
+        lowered.includes('pretax deductions') ||
         lowered.includes('oasdi - taxable wages') ||
         lowered.includes('work taxable wages') ||
+        lowered.includes('state withholding - taxable wages') ||
         (lowered.includes('earnings') &&
           lowered.includes('gross pay') &&
-          lowered.includes('net pay'));
-      if (
-        lowered.includes('pay period begin') &&
-        (lowered.includes('pay period end') || hasSections)
-      ) {
+          (lowered.includes('net pay') || lowered.includes('net payment')));
+      const hasLegacyHeader =
+        lowered.includes('pay period begin') && (lowered.includes('pay period end') || hasSections);
+      const hasOnlineHeader =
+        lowered.includes('period start date') &&
+        (lowered.includes('period end date') || lowered.includes('payment date') || hasSections);
+      if (hasLegacyHeader || hasOnlineHeader) {
         return 0.98;
       }
     }
@@ -810,43 +962,100 @@ export class WorkdayPayslipParser implements BaseParser {
     let detectedTaxYear: number | null = null;
     const detectedStates = new Set<string>();
 
+    // Group pages into payslip chunks: a page with its own pay-period header starts a new chunk,
+    // while continuation pages (e.g. "Payslip Page: 2 of 3" in USOnlinePayslip) stay in the same chunk.
     const safePages = pages ?? [];
+    const chunks: Array<
+      Array<{ page: DocumentPageRecord; pageNum: number; headerInfo: HeaderInfo }>
+    > = [];
     for (let idx = 0; idx < safePages.length; idx += 1) {
       const page = safePages[idx]!;
       const pageNum = Number(page.page_number || idx + 1);
       const rawText = String(page.raw_text ?? '');
       const tables = page.tables_json ?? [];
+      const headerTables = tables.filter((tbl) => classifyTable(tbl) === 'header');
+      const headerInfo = extractHeaderInfo(headerTables, rawText);
+      const hasOwnPeriod =
+        headerInfo.pay_period_start !== null ||
+        headerInfo.pay_period_end !== null ||
+        headerInfo.statement_date !== null;
+      if (chunks.length === 0 || hasOwnPeriod) {
+        chunks.push([{ page, pageNum, headerInfo }]);
+      } else {
+        chunks[chunks.length - 1]!.push({ page, pageNum, headerInfo });
+      }
+    }
 
-      const groupedTables: Record<string, PdfTable[]> = {};
-      for (const tbl of tables) {
-        const sec = classifyTable(tbl);
-        if (sec) {
-          if (!groupedTables[sec]) groupedTables[sec] = [];
-          groupedTables[sec]!.push(tbl);
+    const orderedSections = [
+      'earnings',
+      'employee_taxes',
+      'pretax_deductions',
+      'posttax_deductions',
+      'employer_benefits',
+      'taxable_wages',
+    ] as const;
+    const footerLabelsBySection: Record<string, ReadonlySet<string>> = {
+      earnings: new Set(['earnings', 'total earnings', 'earnings total']),
+      employee_taxes: new Set(['employee taxes', 'total employee taxes', 'tax deduction total']),
+      pretax_deductions: new Set([
+        'pre tax deductions',
+        'total pre tax deductions',
+        'pretax deductions',
+        'pretax deductions total',
+      ]),
+      posttax_deductions: new Set([
+        'post tax deductions',
+        'total post tax deductions',
+        'post-tax deductions',
+        'post-tax deduction total',
+      ]),
+      employer_benefits: new Set([
+        'employer paid benefits',
+        'total employer paid benefits',
+        'employer paid benefits total',
+      ]),
+    };
+    const sectionHeaderNames = new Set([
+      'earnings',
+      'employee taxes',
+      'tax deductions',
+      'pre tax deductions',
+      'pretax deductions',
+      'post tax deductions',
+      'post-tax deductions',
+      'employer paid benefits',
+      'taxable wages',
+    ]);
+
+    for (const chunk of chunks) {
+      const firstEntry = chunk[0]!;
+      const chunkPageNum = firstEntry.pageNum;
+      const headerInfo: HeaderInfo = { ...firstEntry.headerInfo };
+      for (const entry of chunk.slice(1)) {
+        if (!headerInfo.company && entry.headerInfo.company) {
+          headerInfo.company = entry.headerInfo.company;
+        }
+        if (!headerInfo.name && entry.headerInfo.name) {
+          headerInfo.name = entry.headerInfo.name;
         }
       }
 
-      if (tables.length === 0 && rawText) {
-        const textSections = extractSectionsFromText(rawText);
-        for (const [sec, tbl] of Object.entries(textSections)) {
-          if (!groupedTables[sec]) groupedTables[sec] = [];
-          groupedTables[sec]!.push(tbl);
-        }
-      }
-
-      const headerInfo = extractHeaderInfo(groupedTables['header'] ?? [], rawText);
       if (headerInfo.company && detectedInstitution === null) {
-        detectedInstitution = headerInfo.company.replace(/,?\s+Inc\.?$/i, '').trim();
+        detectedInstitution = headerInfo.company
+          .replace(/\s*\([^)]*\)\s*$/, '')
+          .replace(/,?\s+Inc\.?$/i, '')
+          .trim();
       }
       const pStart = headerInfo.pay_period_start;
       const pEnd = headerInfo.pay_period_end;
       const stmtDate = headerInfo.statement_date;
       periods.push([pStart, pEnd, stmtDate]);
 
-      const pageOwner: OwnerRole =
-        inferOwnerFromText(headerInfo.name || flattenPageText(page)) ?? 'user';
+      const chunkCombinedText = chunk.map((e) => flattenPageText(e.page)).join('\n');
+      const chunkOwner: OwnerRole =
+        inferOwnerFromText(headerInfo.name || chunkCombinedText) ?? 'user';
       if (detectedOwner === null) {
-        detectedOwner = pageOwner;
+        detectedOwner = chunkOwner;
       }
       const refDate = pEnd ?? stmtDate;
       if (refDate) {
@@ -856,13 +1065,46 @@ export class WorkdayPayslipParser implements BaseParser {
         }
       }
 
+      const groupedTables: Record<string, Array<{ pageNum: number; table: PdfTable }>> = {};
+      let lastSection: string | null = null;
+      let lastTextSection: string | null = null;
+
+      for (const entry of chunk) {
+        const rawText = String(entry.page.raw_text ?? '');
+        const tables = entry.page.tables_json ?? [];
+        if (tables.length > 0) {
+          for (const tbl of tables) {
+            const sec = classifyTable(tbl, lastSection);
+            if (sec) {
+              lastSection = sec;
+              if (!groupedTables[sec]) groupedTables[sec] = [];
+              groupedTables[sec]!.push({ pageNum: entry.pageNum, table: tbl });
+            }
+          }
+        } else if (rawText) {
+          const { sections: textSections, lastSection: nextTextSec } = extractSectionsFromText(
+            rawText,
+            lastTextSection,
+          );
+          lastTextSection = nextTextSec;
+          for (const [sec, tbl] of Object.entries(textSections)) {
+            if (!groupedTables[sec]) groupedTables[sec] = [];
+            groupedTables[sec]!.push({ pageNum: entry.pageNum, table: tbl });
+          }
+        }
+      }
+
       // Withholding elections
-      for (const tbl of groupedTables['withholding_elections'] ?? []) {
+      for (const { pageNum, table: tbl } of groupedTables['withholding_elections'] ?? []) {
         if (!tbl || tbl.length === 0) continue;
-        const headers = (tbl[0] ?? []).map((c) => cleanCell(c));
-        for (const row of tbl.slice(1)) {
+        const firstLow = cleanCell(tbl[0]?.[0]).toLowerCase();
+        const headerRowIdx =
+          firstLow.includes('tax withholding information') && tbl.length >= 2 ? 1 : 0;
+        const headers = (tbl[headerRowIdx] ?? []).map((c) => cleanCell(c));
+        for (const row of tbl.slice(headerRowIdx + 1)) {
           const vals = (row ?? []).map((c) => cleanCell(c));
           if (!vals.some(Boolean)) continue;
+          if ((vals[0] ?? '').toLowerCase().startsWith('tax withholding totals')) continue;
           const entry: Record<string, unknown> = {};
           for (let i = 0; i < vals.length; i += 1) {
             const key = i < headers.length && headers[i] ? headers[i]! : `col_${i}`;
@@ -870,6 +1112,8 @@ export class WorkdayPayslipParser implements BaseParser {
           }
           entry['page_number'] = pageNum;
           allElections.push(entry);
+          const typeState = normalizeStateCode(vals[0] ?? '');
+          if (typeState) detectedStates.add(typeState);
           for (const val of vals) {
             const upperVal = val.toUpperCase();
             if (upperVal.includes('DE-4')) detectedStates.add('CA');
@@ -880,10 +1124,13 @@ export class WorkdayPayslipParser implements BaseParser {
 
       // Summary table
       const summary: Record<string, [number, number]> = {};
-      for (const tbl of groupedTables['summary'] ?? []) {
+      for (const { table: tbl } of groupedTables['summary'] ?? []) {
         if (!tbl || tbl.length === 0) continue;
         const hdrCells = (tbl[0] ?? []).map((c) => cleanCell(c).toLowerCase());
-        if (hdrCells.some((h) => h === 'gross pay') && hdrCells.some((h) => h === 'net pay')) {
+        if (
+          hdrCells.some((h) => h === 'gross pay') &&
+          hdrCells.some((h) => h === 'net pay' || h === 'net payment')
+        ) {
           const colToRow: Record<string, [number, number]> = {};
           for (const row of tbl.slice(1)) {
             const rcells = (row ?? []).map((c) => cleanCell(c));
@@ -905,8 +1152,16 @@ export class WorkdayPayslipParser implements BaseParser {
             summary[hName] = pair;
           }
         } else {
-          const colMap = findColumnIndices(tbl[0] ?? []);
-          for (const row of tbl.slice(1)) {
+          let colMap = findColumnIndices(tbl[0] ?? []);
+          let startRow = 1;
+          if (Object.keys(colMap).length === 0 && tbl.length >= 2) {
+            const secondColMap = findColumnIndices(tbl[1] ?? []);
+            if (Object.keys(secondColMap).length > 0) {
+              colMap = secondColMap;
+              startRow = 2;
+            }
+          }
+          for (const row of tbl.slice(startRow)) {
             const parsed = extractCurrentYtdFromRow(row ?? [], colMap);
             if (parsed) {
               summary[parsed[0].toLowerCase()] = [parsed[1], parsed[2]];
@@ -920,12 +1175,16 @@ export class WorkdayPayslipParser implements BaseParser {
       const sectionSumsYtd: Record<string, number> = {};
       const sectionFooters: Record<string, [number, number]> = {};
       const pageTotals = {
+        nonpayroll_cur: 0,
+        nonpayroll_ytd: 0,
         sec125_cur: 0,
         sec125_ytd: 0,
         hsa_cur: 0,
         hsa_ytd: 0,
         k401_cur: 0,
         k401_ytd: 0,
+        medicare_wages_cur: 0,
+        medicare_wages_ytd: 0,
         oasdi_wages_cur: 0,
         oasdi_wages_ytd: 0,
         fed_wages_cur: 0,
@@ -937,41 +1196,28 @@ export class WorkdayPayslipParser implements BaseParser {
         ca_wh_cur: 0,
       };
 
-      const orderedSections = [
-        'earnings',
-        'employee_taxes',
-        'pretax_deductions',
-        'posttax_deductions',
-        'employer_benefits',
-        'taxable_wages',
-      ] as const;
-      const footerPrefixes: Record<string, string> = {
-        earnings: 'earnings',
-        employee_taxes: 'employee taxes',
-        pretax_deductions: 'pre tax deductions',
-        posttax_deductions: 'post tax deductions',
-        employer_benefits: 'employer paid benefits',
-      };
-      const sectionHeaderNames = new Set([
-        'earnings',
-        'employee taxes',
-        'pre tax deductions',
-        'post tax deductions',
-        'employer paid benefits',
-        'taxable wages',
-      ]);
-
       for (const sec of orderedSections) {
         let sumCur = 0;
         let sumYtd = 0;
-        for (const tbl of groupedTables[sec] ?? []) {
+        for (const { pageNum, table: tbl } of groupedTables[sec] ?? []) {
           if (!tbl || tbl.length === 0) continue;
           const firstRow = tbl[0] ?? [];
-          const colMap = findColumnIndices(firstRow);
-          const hasHeaderRow =
-            Object.keys(colMap).length > 0 ||
-            sectionHeaderNames.has(cleanCell(firstRow[0]).toLowerCase());
-          const startRow = hasHeaderRow ? 1 : 0;
+          let colMap = findColumnIndices(firstRow);
+          const firstCellLow = cleanCell(firstRow[0]).toLowerCase();
+          const hasFirstHeaderRow =
+            Object.keys(colMap).length > 0 || sectionHeaderNames.has(firstCellLow);
+          let startRow = hasFirstHeaderRow ? 1 : 0;
+
+          if (hasFirstHeaderRow && Object.keys(colMap).length === 0 && tbl.length >= 2) {
+            const secondColMap = findColumnIndices(tbl[1] ?? []);
+            if (
+              Object.keys(secondColMap).length > 0 ||
+              cleanCell(tbl[1]?.[0]).toLowerCase() === 'description'
+            ) {
+              colMap = secondColMap;
+              startRow = 2;
+            }
+          }
 
           for (const row of tbl.slice(startRow)) {
             const cellsRaw = row ?? [];
@@ -979,7 +1225,7 @@ export class WorkdayPayslipParser implements BaseParser {
             const restEmpty = cellsRaw.slice(1).every((c) => !cleanCell(c));
             const parsedRows: Array<[string, number, number, string]> = [];
 
-            if (firstRaw.includes('\n') || (restEmpty && cleanCell(firstRaw))) {
+            if (restEmpty && cleanCell(firstRaw)) {
               for (const sub of firstRaw.split(/\r?\n/)) {
                 const subClean = normalizeWs(normalizeCidText(sub));
                 if (!subClean) continue;
@@ -1003,8 +1249,8 @@ export class WorkdayPayslipParser implements BaseParser {
 
             for (const [rawLabel, curCents, ytdCents, rawLineStr] of parsedRows) {
               const lowLbl = rawLabel.toLowerCase();
-              const fp = footerPrefixes[sec];
-              if (fp && (lowLbl === fp || lowLbl === `total ${fp}`)) {
+              const footerSet = footerLabelsBySection[sec];
+              if (footerSet && footerSet.has(lowLbl)) {
                 sectionFooters[sec] = [curCents, ytdCents];
                 continue;
               }
@@ -1014,7 +1260,10 @@ export class WorkdayPayslipParser implements BaseParser {
 
               const [cat, juris, tFed, tCa, tNy, tFica, expl] = classifyItem(sec, rawLabel);
 
-              if (cat === 'pretax_sec125') {
+              if (sec === 'earnings' && cat === 'other_informational') {
+                pageTotals.nonpayroll_cur += curCents;
+                pageTotals.nonpayroll_ytd += ytdCents;
+              } else if (cat === 'pretax_sec125') {
                 pageTotals.sec125_cur += curCents;
                 pageTotals.sec125_ytd += ytdCents;
               } else if (cat === 'pretax_hsa') {
@@ -1023,6 +1272,9 @@ export class WorkdayPayslipParser implements BaseParser {
               } else if (cat === 'pretax_401k') {
                 pageTotals.k401_cur += curCents;
                 pageTotals.k401_ytd += ytdCents;
+              } else if (cat === 'taxable_wages_medicare') {
+                pageTotals.medicare_wages_cur = curCents;
+                pageTotals.medicare_wages_ytd = ytdCents;
               } else if (cat === 'taxable_wages_oasdi') {
                 pageTotals.oasdi_wages_cur = curCents;
                 pageTotals.oasdi_wages_ytd = ytdCents;
@@ -1056,7 +1308,7 @@ export class WorkdayPayslipParser implements BaseParser {
                   label: rawLabel,
                   rawLine: rawLineStr,
                   amountCents: amt,
-                  owner: pageOwner,
+                  owner: chunkOwner,
                   jurisdiction: juris,
                   stateCode: itemStateCode,
                   taxableFed: tFed,
@@ -1091,100 +1343,120 @@ export class WorkdayPayslipParser implements BaseParser {
       for (const [sec, [ftCur, ftYtd]] of Object.entries(sectionFooters)) {
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
+            chunkPageNum,
             `${sec}_current_sum`,
             ftCur,
             sectionSumsCur[sec] ?? 0,
-            `Page ${pageNum} ${sec} current sum equals footer`,
+            `Page ${chunkPageNum} ${sec} current sum equals footer`,
           ),
         );
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
+            chunkPageNum,
             `${sec}_ytd_sum`,
             ftYtd,
             sectionSumsYtd[sec] ?? 0,
-            `Page ${pageNum} ${sec} YTD sum equals footer`,
+            `Page ${chunkPageNum} ${sec} YTD sum equals footer`,
           ),
         );
       }
 
-      // Summary Net Pay arithmetic check
+      // Summary Net Pay arithmetic check (supports both legacy and USOnlinePayslip summary labels)
+      const sumGross = summary['gross pay'];
+      const sumPretax = summary['pre tax deductions'] ?? summary['pretax deductions'];
+      const sumTaxes = summary['employee taxes'] ?? summary['employee tax deductions'];
+      const sumPosttax = summary['post tax deductions'] ?? summary['post-tax deductions'];
+      const sumNet = summary['net pay'] ?? summary['net payment'];
+      const sumNonpayroll = summary['nonpayroll payment'];
       if (
-        summary['gross pay'] !== undefined &&
-        summary['pre tax deductions'] !== undefined &&
-        summary['employee taxes'] !== undefined &&
-        summary['post tax deductions'] !== undefined &&
-        summary['net pay'] !== undefined
+        sumGross !== undefined &&
+        sumPretax !== undefined &&
+        sumTaxes !== undefined &&
+        sumPosttax !== undefined &&
+        sumNet !== undefined
       ) {
+        // Workday's Summary "Employee Tax Deductions" can omit voluntary disability plans
+        // (e.g. CAVPDI) that ARE included in the Tax Deductions table footer and deducted
+        // from Net Payment. Prefer the Tax Deductions footer when present.
+        const effectiveTaxesCur = sectionFooters['employee_taxes']?.[0] ?? sumTaxes[0];
         const expectedNetCur =
-          summary['gross pay'][0] -
-          summary['pre tax deductions'][0] -
-          summary['employee taxes'][0] -
-          summary['post tax deductions'][0];
+          sumGross[0] +
+          (sumNonpayroll?.[0] ?? 0) -
+          sumPretax[0] -
+          effectiveTaxesCur -
+          sumPosttax[0];
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
+            chunkPageNum,
             'summary_net_pay_current',
-            summary['net pay'][0],
+            sumNet[0],
             expectedNetCur,
-            `Page ${pageNum} Gross - PreTax - Taxes - PostTax == Net Pay (Current)`,
+            `Page ${chunkPageNum} Gross - PreTax - Taxes - PostTax == Net Pay (Current)`,
           ),
         );
       }
 
-      const earningsCur = sectionSumsCur['earnings'] ?? 0;
-      const earningsYtd = sectionSumsYtd['earnings'] ?? 0;
-      if (pageTotals.oasdi_wages_cur > 0 && earningsCur > 0) {
-        const expectedOasdiCur = earningsCur - pageTotals.sec125_cur - pageTotals.hsa_cur;
+      const taxableEarningsCur = (sectionSumsCur['earnings'] ?? 0) - pageTotals.nonpayroll_cur;
+      const taxableEarningsYtd = (sectionSumsYtd['earnings'] ?? 0) - pageTotals.nonpayroll_ytd;
+      const ficaBaseCur =
+        pageTotals.medicare_wages_cur > 0
+          ? pageTotals.medicare_wages_cur
+          : pageTotals.oasdi_wages_cur;
+      const ficaBaseYtd =
+        pageTotals.medicare_wages_ytd > 0
+          ? pageTotals.medicare_wages_ytd
+          : pageTotals.oasdi_wages_ytd;
+
+      if (ficaBaseCur > 0 && taxableEarningsCur > 0) {
+        const expectedFicaCur = taxableEarningsCur - pageTotals.sec125_cur - pageTotals.hsa_cur;
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
-            'earnings_minus_sec125_equals_oasdi_wages_current',
-            pageTotals.oasdi_wages_cur,
-            expectedOasdiCur,
-            `Page ${pageNum} Earnings - Section 125/HSA == OASDI Taxable Wages (Current)`,
+            chunkPageNum,
+            'earnings_minus_sec125_equals_fica_wages_current',
+            ficaBaseCur,
+            expectedFicaCur,
+            `Page ${chunkPageNum} Earnings - Section 125/HSA == FICA Taxable Wages (Current)`,
           ),
         );
       }
-      if (pageTotals.oasdi_wages_ytd > 0 && earningsYtd > 0) {
-        const expectedOasdiYtd = earningsYtd - pageTotals.sec125_ytd - pageTotals.hsa_ytd;
+      if (ficaBaseYtd > 0 && taxableEarningsYtd > 0) {
+        const expectedFicaYtd = taxableEarningsYtd - pageTotals.sec125_ytd - pageTotals.hsa_ytd;
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
-            'earnings_minus_sec125_equals_oasdi_wages_ytd',
-            pageTotals.oasdi_wages_ytd,
-            expectedOasdiYtd,
-            `Page ${pageNum} Earnings - Section 125/HSA == OASDI Taxable Wages (YTD)`,
+            chunkPageNum,
+            'earnings_minus_sec125_equals_fica_wages_ytd',
+            ficaBaseYtd,
+            expectedFicaYtd,
+            `Page ${chunkPageNum} Earnings - Section 125/HSA == FICA Taxable Wages (YTD)`,
           ),
         );
       }
-      if (pageTotals.fed_wages_cur > 0 && pageTotals.oasdi_wages_cur > 0) {
-        const expectedFedCur = pageTotals.oasdi_wages_cur - pageTotals.k401_cur;
+      if (pageTotals.fed_wages_cur > 0 && ficaBaseCur > 0) {
+        const expectedFedCur = ficaBaseCur - pageTotals.k401_cur;
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
-            'oasdi_wages_minus_401k_equals_fed_wages_current',
+            chunkPageNum,
+            'fica_wages_minus_401k_equals_fed_wages_current',
             pageTotals.fed_wages_cur,
             expectedFedCur,
-            `Page ${pageNum} OASDI Taxable Wages - 401(k) == Fed Taxable Wages (Current)`,
+            `Page ${chunkPageNum} FICA Taxable Wages - 401(k) == Fed Taxable Wages (Current)`,
           ),
         );
       }
-      if (pageTotals.fed_wages_ytd > 0 && pageTotals.oasdi_wages_ytd > 0) {
-        const expectedFedYtd = pageTotals.oasdi_wages_ytd - pageTotals.k401_ytd;
+      if (pageTotals.fed_wages_ytd > 0 && ficaBaseYtd > 0) {
+        const expectedFedYtd = ficaBaseYtd - pageTotals.k401_ytd;
         arithmeticChecks.push(
           makeCheck(
-            pageNum,
-            'oasdi_wages_minus_401k_equals_fed_wages_ytd',
+            chunkPageNum,
+            'fica_wages_minus_401k_equals_fed_wages_ytd',
             pageTotals.fed_wages_ytd,
             expectedFedYtd,
-            `Page ${pageNum} OASDI Taxable Wages - 401(k) == Fed Taxable Wages (YTD)`,
+            `Page ${chunkPageNum} FICA Taxable Wages - 401(k) == Fed Taxable Wages (YTD)`,
           ),
         );
       }
 
-      const pageKey: [string, number] = [pEnd ?? stmtDate ?? '0001-01-01', pageNum];
+      const pageKey: [string, number] = [pEnd ?? stmtDate ?? '0001-01-01', chunkPageNum];
       if (
         latestKey === null ||
         pageKey[0] > latestKey[0] ||
