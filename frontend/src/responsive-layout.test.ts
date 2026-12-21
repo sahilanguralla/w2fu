@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const cssUrl = new URL('../../static/style.css', import.meta.url);
+const frontendSrcDir = fileURLToPath(new URL('.', import.meta.url));
 const chromeBin =
   process.env.GOOGLE_CHROME_BIN || process.env.CHROME_BIN || '/usr/bin/google-chrome';
 
@@ -387,5 +389,194 @@ test('wide Phase 2 tables scroll locally without widening a 375px page', async (
   assert.ok(
     metrics.pageScrollWidth <= metrics.viewportWidth,
     `page widened instead of containing the table: ${JSON.stringify(metrics)}`,
+  );
+});
+
+test('Focused Workspace containers fit within a 375px viewport without horizontal page overflow', async (t) => {
+  const css = await readFile(cssUrl, 'utf8');
+  const html = `<!doctype html>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>${css}</style>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-brand"><div class="brand-mark">w2</div><div><h1 class="topbar-title">w2fu</h1><div class="topbar-subtitle">MFJ · Federal, CA, NY</div></div></div>
+          <select class="select-input topbar-year-select"><option>2026</option></select>
+          <button type="button" class="conn-badge conn-badge-ok"><span class="conn-dot"></span><span>Nextcloud: Connected</span></button>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-sm pii-warning-btn">PII Unmasked · Mask</button>
+          <button type="button" class="btn btn-primary btn-sm">Upload PDF</button>
+          <button type="button" class="btn btn-secondary btn-sm">Actions ▾</button>
+        </div>
+      </header>
+      <nav class="nav-tabs">
+        <button class="nav-tab nav-tab-active">Overview</button>
+        <button class="nav-tab">Documents</button>
+        <button class="nav-tab">RSU Grants</button>
+        <button class="nav-tab">Withholding Planner</button>
+        <button class="nav-tab">Settings</button>
+      </nav>
+      <main class="view-container">
+        <div class="dashboard-view">
+          <section class="overview-subnav-bar">
+            <div class="subnav-tabs">
+              <button class="subnav-tab subnav-tab-active">Annual Summary</button>
+              <button class="subnav-tab">Quarterly &amp; Payments <span class="subnav-pill subnav-pill-warning">2 due</span></button>
+              <button class="subnav-tab">Waterfall <span class="subnav-pill subnav-pill-warning">3</span></button>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-secondary btn-sm">Scenario Controls <span class="badge badge-info scenario-active-badge">Active</span></button>
+              <button class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+          </section>
+          <div class="quarterly-cards-grid">
+            <article class="quarter-card quarter-card-due"><div class="quarter-card-top"><strong>Q4</strong><span class="badge badge-scanned">Upcoming</span></div></article>
+          </div>
+          <div class="planner-split-grid">
+            <div class="table-card planner-levers-col"><div class="table-card-header">What-If Levers</div></div>
+            <div class="inspector-section planner-targets-col"><div class="target-card">Recommended Paycheck Targets</div></div>
+          </div>
+          <div class="settings-layout">
+            <nav class="settings-nav">
+              <button class="settings-nav-item settings-nav-item-active"><span class="settings-nav-title">Household &amp; States</span><span class="settings-nav-sub">MFJ · CA, NY</span></button>
+              <button class="settings-nav-item"><span class="settings-nav-title">Accounts</span><span class="settings-nav-sub">4 linked</span></button>
+              <button class="settings-nav-item"><span class="settings-nav-title">Prior-Year Return</span><span class="settings-nav-sub">2025 Confirmed</span></button>
+              <button class="settings-nav-item"><span class="settings-nav-title">Tax Brackets &amp; Rules</span><span class="settings-nav-sub">2026 rules</span></button>
+              <button class="settings-nav-item"><span class="settings-nav-title">Label Mappings</span><span class="settings-nav-sub">12 rules</span></button>
+            </nav>
+            <div class="settings-content"><div class="table-card"><div class="table-card-header">Settings Content</div></div></div>
+          </div>
+        </div>
+      </main>
+      <div class="documents-shell">
+        <section class="panel documents-sync-bar">
+          <div class="documents-sync-meta"><span class="conn-badge conn-badge-ok">Nextcloud: Connected</span><span class="sync-meta-line">Path: /Taxes/VeryLongFolderName/2026</span></div>
+          <div class="toolbar-group"><button class="btn btn-secondary btn-sm">Sync Now</button><button class="btn btn-secondary btn-sm">Auto-File</button><button class="btn btn-primary btn-sm">Upload PDF</button></div>
+        </section>
+      </div>
+    </div>`;
+
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
+    response.end(html);
+  });
+  const port = await listen(server);
+  t.after(() => closeServer(server));
+
+  const profileDir = await mkdtemp(join(tmpdir(), 'w2fu-fw-375-'));
+  let browserCdp: CdpClient | undefined;
+  const chrome = spawn(
+    chromeBin,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--password-store=basic',
+      '--use-mock-keychain',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--no-proxy-server',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      'about:blank',
+    ],
+    { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  const devToolsUrlPromise = waitForDevToolsUrl(chrome);
+  t.after(async () => {
+    await stopChrome(chrome, browserCdp);
+    browserCdp?.close();
+    await rm(profileDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+
+  const wsUrl = await devToolsUrlPromise;
+  const debugOrigin = new URL(wsUrl).origin.replace(/^ws/, 'http');
+  browserCdp = await openCdp(wsUrl);
+  const targetResponse = await fetch(
+    `${debugOrigin}/json/new?${encodeURIComponent(`http://127.0.0.1:${port}/`)}`,
+    { method: 'PUT' },
+  );
+  assert.equal(targetResponse.ok, true);
+  const target = (await targetResponse.json()) as { webSocketDebuggerUrl: string };
+  const cdp = await openCdp(target.webSocketDebuggerUrl);
+  t.after(() => cdp.close());
+
+  await cdp.call('Page.enable');
+  await cdp.call('Runtime.enable');
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 375,
+    height: 812,
+    screenWidth: 375,
+    screenHeight: 812,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.call('Page.reload', { ignoreCache: true });
+
+  let widths: { viewportWidth: number; pageScrollWidth: number } | undefined;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    try {
+      const res = await cdp.call('Runtime.evaluate', {
+        expression: `(() => ({
+          ready: document.readyState,
+          viewportWidth: window.innerWidth,
+          pageScrollWidth: document.documentElement.scrollWidth,
+        }))()`,
+        returnByValue: true,
+      });
+      const val = (
+        res.result as {
+          value?: { ready?: string; viewportWidth: number; pageScrollWidth: number };
+        }
+      )?.value;
+      if (val?.ready === 'complete' && val.viewportWidth === 375) {
+        widths = { viewportWidth: val.viewportWidth, pageScrollWidth: val.pageScrollWidth };
+        break;
+      }
+    } catch {
+      // retry while page reloads
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  assert.ok(widths, 'Chrome did not return Focused Workspace viewport metrics');
+  assert.ok(
+    widths.pageScrollWidth <= widths.viewportWidth,
+    `Focused Workspace widened 375px page: ${JSON.stringify(widths)}`,
+  );
+});
+
+async function collectTsxFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const results: string[] = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await collectTsxFiles(full)));
+    } else if (entry.name.endsWith('.tsx')) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+test('frontend TSX components contain zero inline style attributes (strict style-src self CSP)', async () => {
+  const files = await collectTsxFiles(frontendSrcDir);
+  assert.ok(files.length > 0, 'Expected frontend TSX files');
+  const violations: string[] = [];
+  for (const file of files) {
+    const src = await readFile(file, 'utf8');
+    if (/\bstyle\s*=\s*\{\{/.test(src) || /\bstyle\s*=\s*["']/.test(src)) {
+      violations.push(file);
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Found forbidden inline style attributes in: ${violations.join(', ')}`,
   );
 });
