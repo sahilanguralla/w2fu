@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/sahilanguralla/w2fu/compare/v0.3.0...v0.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **docker:** include build-fomantic script in Docker build context ([26a31ea](https://github.com/sahilanguralla/w2fu/commit/26a31ea8182c1e3edfc8ff0e7bc857a1fe7975365886e7ea5f35e9210a610a08))
+
 ## [0.3.0](https://github.com/sahilanguralla/w2fu/compare/v0.2.0...v0.3.0) (2026-12-22)
 
 
