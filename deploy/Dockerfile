@@ -4,7 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.base.json tsconfig.server.json tsconfig.frontend.json ./
 COPY shared/ ./shared/
-COPY scripts/ ./scripts/
+COPY scripts/build-fomantic.mjs ./scripts/build-fomantic.mjs
 COPY src/ ./src/
 COPY frontend/ ./frontend/
 COPY static/ ./static/

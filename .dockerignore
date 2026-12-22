@@ -7,6 +7,8 @@
 dist
 *.log
 static/ui.js
+static/fomantic.css
+static/fonts
 tests
 docs
 README.md
@@ -20,4 +22,5 @@ node_modules
 commitlint.config.mjs
 .prettierrc.json
 .prettierignore
-scripts
+scripts/*
+!scripts/build-fomantic.mjs
