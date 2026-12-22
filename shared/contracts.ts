@@ -10,6 +10,7 @@ import type {
   AutoFilingPreviewItem,
   AutoFilingUndoResponse,
   ConfidenceStatus,
+  DocumentDuplicatesResponse,
   DocumentPageRecord,
   DocumentRecord,
   DocumentUploadResponse,
@@ -187,6 +188,7 @@ export interface ParseServicePort {
     useLlm?: boolean;
   }): Promise<ParseAllResponse>;
   reconcileYear(taxYear: number): Promise<ReconciliationReport>;
+  detectDuplicateDocuments(opts?: { taxYear?: number | null }): Promise<DocumentDuplicatesResponse>;
 }
 
 export interface AutoFilerPort {

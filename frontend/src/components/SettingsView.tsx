@@ -10,6 +10,7 @@ import type {
   TaxBracketPair,
   TaxConfig,
   TaxWrapper,
+  UiTheme,
 } from '../../../shared/types';
 import {
   createAccount,
@@ -27,6 +28,7 @@ import {
   updateHouseholdSettings,
 } from '../api';
 import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../formatters';
+import { loadSavedTheme, saveAndApplyTheme, UI_THEMES } from '../theme';
 
 const OWNER_OPTIONS: Array<{ value: OwnerRole; label: string }> = [
   { value: 'user', label: 'Primary (user)' },
@@ -418,6 +420,7 @@ export default function SettingsView({
   const defaultPriorYear = effectiveTaxYear - 1;
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('household');
+  const [activeTheme, setActiveTheme] = useState<UiTheme>(() => loadSavedTheme());
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [mappingEditorOpen, setMappingEditorOpen] = useState(false);
 
@@ -982,6 +985,52 @@ export default function SettingsView({
           {/* 0. Household & Multi-State Configuration */}
           {showSection('household') ? (
             <section className="inspector-section" aria-labelledby="settings-household-heading">
+              <div
+                className="table-card ui segment theme-settings-card"
+                aria-labelledby="settings-theme-heading"
+              >
+                <div className="table-card-header theme-card-header-row">
+                  <span id="settings-theme-heading">Appearance &amp; Semantic UI Theme</span>
+                  <span className="badge badge-info ui mini label">Saved locally in browser</span>
+                </div>
+                <div className="inspector-pane">
+                  <div className="theme-picker-grid" role="group" aria-label="Select UI theme">
+                    {UI_THEMES.map((theme) => {
+                      const isSelected = activeTheme === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          className={`theme-card ui card ${isSelected ? 'theme-card-active' : ''}`}
+                          aria-pressed={isSelected}
+                          data-testid={`theme-option-${theme.id}`}
+                          onClick={() => {
+                            const applied = saveAndApplyTheme(theme.id);
+                            setActiveTheme(applied);
+                          }}
+                        >
+                          <span className={`theme-swatch ${theme.swatchClass}`} aria-hidden="true">
+                            <span className="theme-swatch-bar" />
+                            <span className="theme-swatch-pill" />
+                          </span>
+                          <span className="theme-card-body">
+                            <span className="theme-card-title-row">
+                              <span className="theme-card-title">{theme.label}</span>
+                              {isSelected ? (
+                                <span className="badge badge-extracted ui mini teal label">
+                                  Active
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="theme-card-desc">{theme.description}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               <div className="section-header-row">
                 <h3 id="settings-household-heading" className="section-title">
                   Household Profiles &amp; Multi-State Rules

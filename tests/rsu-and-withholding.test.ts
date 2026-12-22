@@ -931,4 +931,602 @@ describe('TaxSummaryServiceIntegrationTests', () => {
     assert.equal(plan.baselines.user.found, true);
     assert.equal(plan.baselines.user.regular_salary_cents, 850000);
   });
+
+  it('isolates recurring base salary from same-period off-cycle bonus/RSU and hybrid checks', () => {
+    const docs: DocumentRecord[] = [
+      makeDoc({
+        id: 'wd-regular-mar',
+        doc_owner: 'user',
+        institution: 'Acme Corp',
+        parse_metadata_json: { ytd_taxes_available: true },
+      }),
+      makeDoc({
+        id: 'wd-bonus-mar',
+        doc_owner: 'user',
+        institution: 'Acme Corp',
+        parse_metadata_json: { ytd_taxes_available: true },
+      }),
+      makeDoc({
+        id: 'wd-bonus-mar-dup',
+        doc_owner: 'user',
+        institution: 'Acme Corp',
+        parse_metadata_json: { ytd_taxes_available: true },
+      }),
+      makeDoc({
+        id: 'wd-rsu-mar',
+        doc_owner: 'user',
+        institution: 'Acme Corp',
+        parse_metadata_json: { ytd_taxes_available: true },
+      }),
+      makeDoc({
+        id: 'cec-regular-mar',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: { ytd_taxes_available: false, pay_period_label: '03/26' },
+      }),
+      makeDoc({
+        id: 'cec-bonus-mar',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: { ytd_taxes_available: false, pay_period_label: '03/26' },
+      }),
+    ];
+
+    const items: LineItemRecord[] = [
+      // User regular check
+      makeItem({
+        id: 1,
+        document_id: 'wd-regular-mar',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 850000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'wd-regular-mar',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 140000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 3,
+        document_id: 'wd-regular-mar',
+        owner: 'user',
+        category: 'withholding_ca',
+        label: 'Work - CA',
+        amount_cents: 60000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      // User off-cycle bonus paid AFTER regular check (same pay_period_end, later statement_date)
+      makeItem({
+        id: 4,
+        document_id: 'wd-bonus-mar',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Annual Bonus',
+        amount_cents: 2000000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      makeItem({
+        id: 5,
+        document_id: 'wd-bonus-mar',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 440000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      makeItem({
+        id: 6,
+        document_id: 'wd-bonus-mar',
+        owner: 'user',
+        category: 'withholding_ca',
+        label: 'Work - CA',
+        amount_cents: 204600,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      // Duplicate upload of the same bonus check (must not double-count observed_bonus_cents)
+      makeItem({
+        id: 7,
+        document_id: 'wd-bonus-mar-dup',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Annual Bonus',
+        amount_cents: 2000000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      makeItem({
+        id: 8,
+        document_id: 'wd-bonus-mar-dup',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 440000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      makeItem({
+        id: 9,
+        document_id: 'wd-bonus-mar-dup',
+        owner: 'user',
+        category: 'withholding_ca',
+        label: 'Work - CA',
+        amount_cents: 204600,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      // User off-cycle RSU vest paid even later (2026-04-05)
+      makeItem({
+        id: 10,
+        document_id: 'wd-rsu-mar',
+        owner: 'user',
+        category: 'rsu_income',
+        label: 'Restricted Stock Units',
+        amount_cents: 3000000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-05',
+      }),
+      makeItem({
+        id: 11,
+        document_id: 'wd-rsu-mar',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 660000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-05',
+      }),
+      // Spouse regular CEC check
+      makeItem({
+        id: 20,
+        document_id: 'cec-regular-mar',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'REGULAR',
+        amount_cents: 970000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 21,
+        document_id: 'cec-regular-mar',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 150000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 22,
+        document_id: 'cec-regular-mar',
+        owner: 'spouse',
+        category: 'withholding_ca',
+        label: 'STATE TAX',
+        amount_cents: 65000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      // Spouse off-cycle bonus paid later in same pay period
+      makeItem({
+        id: 23,
+        document_id: 'cec-bonus-mar',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'BONUS',
+        amount_cents: 400000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-02',
+      }),
+      makeItem({
+        id: 24,
+        document_id: 'cec-bonus-mar',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 88000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-02',
+      }),
+      makeItem({
+        id: 25,
+        document_id: 'cec-bonus-mar',
+        owner: 'spouse',
+        category: 'withholding_ca',
+        label: 'STATE TAX',
+        amount_cents: 40920,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-02',
+      }),
+    ];
+
+    const baselines = extractEmpiricalBaselines(docs, items);
+    assert.equal(baselines.user.regular_salary_cents, 850000);
+    assert.equal(baselines.user.annual_salary_cents, 850000 * 24);
+    assert.equal(baselines.user.withholding_fed_cents, 140000);
+    assert.equal(baselines.user.withholding_ca_cents, 60000);
+    assert.equal(baselines.user.observed_bonus_cents, 2000000);
+    assert.equal(baselines.user.observed_bonus_fed_withholding_cents, 440000);
+    assert.equal(baselines.user.observed_bonus_ca_withholding_cents, 204600);
+
+    assert.equal(baselines.spouse.regular_salary_cents, 970000);
+    assert.equal(baselines.spouse.annual_salary_cents, 970000 * 12);
+    assert.equal(baselines.spouse.withholding_fed_cents, 150000);
+    assert.equal(baselines.spouse.withholding_ca_cents, 65000);
+    assert.equal(baselines.spouse.observed_bonus_cents, 400000);
+    assert.equal(baselines.spouse.observed_bonus_fed_withholding_cents, 88000);
+    assert.equal(baselines.spouse.observed_bonus_ca_withholding_cents, 40920);
+
+    // Hybrid regular+bonus check:
+    // (a) With an earlier clean regular paycheck at the same salary -> prefers earlier clean WH
+    const hybridDocsWithClean = [
+      makeDoc({ id: 'wd-clean-feb', doc_owner: 'user', institution: 'Acme Corp' }),
+      makeDoc({ id: 'wd-hybrid-mar', doc_owner: 'user', institution: 'Acme Corp' }),
+    ];
+    const hybridItemsWithClean: LineItemRecord[] = [
+      makeItem({
+        id: 101,
+        document_id: 'wd-clean-feb',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 850000,
+        pay_period_end: '2026-02-28',
+        statement_date: '2026-02-28',
+      }),
+      makeItem({
+        id: 102,
+        document_id: 'wd-clean-feb',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 138000,
+        pay_period_end: '2026-02-28',
+        statement_date: '2026-02-28',
+      }),
+      makeItem({
+        id: 103,
+        document_id: 'wd-clean-feb',
+        owner: 'user',
+        category: 'withholding_ca',
+        label: 'Work - CA',
+        amount_cents: 59000,
+        pay_period_end: '2026-02-28',
+        statement_date: '2026-02-28',
+      }),
+      makeItem({
+        id: 104,
+        document_id: 'wd-hybrid-mar',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 850000,
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 105,
+        document_id: 'wd-hybrid-mar',
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Spot Bonus',
+        amount_cents: 500000,
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 106,
+        document_id: 'wd-hybrid-mar',
+        owner: 'user',
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 248000,
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 107,
+        document_id: 'wd-hybrid-mar',
+        owner: 'user',
+        category: 'withholding_ca',
+        label: 'Work - CA',
+        amount_cents: 110150,
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const hybridWithClean = extractEmpiricalBaselines(hybridDocsWithClean, hybridItemsWithClean);
+    assert.equal(hybridWithClean.user.regular_salary_cents, 850000);
+    assert.equal(hybridWithClean.user.withholding_fed_cents, 138000);
+    assert.equal(hybridWithClean.user.withholding_ca_cents, 59000);
+    assert.equal(hybridWithClean.user.observed_bonus_cents, 500000);
+    assert.equal(hybridWithClean.user.observed_bonus_fed_withholding_cents, 110000);
+    assert.equal(hybridWithClean.user.observed_bonus_ca_withholding_cents, 51150);
+
+    // (b) Without an earlier clean paycheck -> subtracts estimated supplemental WH (22% / 10.23%)
+    const hybridOnly = extractEmpiricalBaselines(
+      [hybridDocsWithClean[1]!],
+      hybridItemsWithClean.filter((it) => it.document_id === 'wd-hybrid-mar'),
+    );
+    assert.equal(hybridOnly.user.regular_salary_cents, 850000);
+    assert.equal(hybridOnly.user.withholding_fed_cents, 248000 - Math.round(500000 * 0.22));
+    assert.equal(hybridOnly.user.withholding_ca_cents, 110150 - Math.round(500000 * 0.1023));
+
+    // Next-year planner: historical observed_bonus_cents defaults to 0 next year, while explicit
+    // user_annual_bonus_cents / spouse_annual_bonus_cents adds wages + supplemental WH without scaling base WH
+    const cfg2027 = getDefaultTaxConfig(2027);
+    const rsuProj = projectRsuYear([], [], 2027);
+    const planNoBonus = planNextYearWithholding(baselines, rsuProj, { target_year: 2027 }, cfg2027);
+    assert.equal(planNoBonus.projected_income.user_annual_bonus_cents, 0);
+    assert.equal(planNoBonus.projected_income.spouse_annual_bonus_cents, 0);
+    assert.equal(planNoBonus.annual_taxes.federal.wages_cents, 850000 * 24 + 970000 * 12);
+
+    const planWithBonus = planNextYearWithholding(
+      baselines,
+      rsuProj,
+      {
+        target_year: 2027,
+        user_annual_bonus_cents: 1000000,
+        spouse_annual_bonus_cents: 200000,
+      },
+      cfg2027,
+    );
+    assert.equal(
+      planWithBonus.annual_taxes.federal.wages_cents,
+      planNoBonus.annual_taxes.federal.wages_cents + 1200000,
+    );
+    // Recurring paycheck withholding is NOT scaled by bonus
+    assert.equal(
+      planWithBonus.projected_withholding.federal.user_scaled_paycheck_cents,
+      planNoBonus.projected_withholding.federal.user_scaled_paycheck_cents,
+    );
+    assert.equal(
+      planWithBonus.projected_withholding.federal.spouse_scaled_paycheck_cents,
+      planNoBonus.projected_withholding.federal.spouse_scaled_paycheck_cents,
+    );
+    assert.equal(
+      planWithBonus.projected_withholding.federal.bonus_supplemental_cents,
+      Math.round(1000000 * 0.22) + Math.round(200000 * 0.22),
+    );
+    assert.equal(
+      planWithBonus.projected_withholding.california!.bonus_supplemental_cents,
+      Math.round(1000000 * 0.1023) + Math.round(200000 * 0.1023),
+    );
+  });
+
+  it('includes both regular and ad-hoc bonus payouts in Schedule AI without dropping either or double-counting duplicates', async () => {
+    const db = new FakeDatabase();
+    const docReg = await db.upsertDocument({
+      sha256: 'sched-ai-reg',
+      original_filename: 'workday-2026-03-reg.pdf',
+      cache_filename: 'workday-2026-03-reg.pdf',
+      size_bytes: 512,
+      tax_year: 2026,
+      source: 'nextcloud',
+      extraction_status: 'extracted',
+    });
+    const docRegDup = await db.upsertDocument({
+      sha256: 'sched-ai-reg-dup',
+      original_filename: 'workday-2026-03-reg-copy.pdf',
+      cache_filename: 'workday-2026-03-reg-copy.pdf',
+      size_bytes: 512,
+      tax_year: 2026,
+      source: 'nextcloud',
+      extraction_status: 'extracted',
+    });
+    const docBonus = await db.upsertDocument({
+      sha256: 'sched-ai-bonus',
+      original_filename: 'workday-2026-03-bonus.pdf',
+      cache_filename: 'workday-2026-03-bonus.pdf',
+      size_bytes: 512,
+      tax_year: 2026,
+      source: 'nextcloud',
+      extraction_status: 'extracted',
+    });
+    const docQ2Bonus = await db.upsertDocument({
+      sha256: 'sched-ai-q2-bonus',
+      original_filename: 'workday-2026-03-paid-apr.pdf',
+      cache_filename: 'workday-2026-03-paid-apr.pdf',
+      size_bytes: 512,
+      tax_year: 2026,
+      source: 'nextcloud',
+      extraction_status: 'extracted',
+    });
+
+    for (const d of [docReg, docRegDup, docBonus, docQ2Bonus]) {
+      await db.saveDocumentParse(d.id, {
+        docOwner: 'user',
+        docCategory: 'payslip',
+        institution: 'Acme Corp',
+        parserName: 'workday',
+        parserVersion: '1.0',
+        parseStatus: 'parsed',
+        parseMetadataJson: { ytd_taxes_available: true, detected_states: ['CA'] },
+        taxYear: 2026,
+      });
+    }
+
+    // Regular check paid 2026-03-31 (period wages $10,000)
+    await db.replaceDocumentLineItems(docReg.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 1000000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 1000000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 1500000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+    ]);
+
+    // Identical re-upload of Regular check (must deduplicate cleanly)
+    await db.replaceDocumentLineItems(docRegDup.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 1000000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 1000000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 1500000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      },
+    ]);
+
+    // Same pay_period_end (2026-03-31) ad-hoc bonus paid 2026-03-16 ($5,000 -> lands in Q1)
+    await db.replaceDocumentLineItems(docBonus.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Spot Bonus',
+        amount_cents: 500000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 500000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 500000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      },
+    ]);
+
+    // Same pay_period_end (2026-03-31) ad-hoc bonus paid 2026-04-03 ($7,000 -> lands in Q2, NOT Q1!)
+    await db.replaceDocumentLineItems(docQ2Bonus.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Annual Bonus',
+        amount_cents: 700000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 700000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Federal Taxable Wages',
+        amount_cents: 2200000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      },
+    ]);
+
+    const svc = new TaxSummaryService(db);
+    const summary = await svc.getYearSummary(2026, {
+      scheduleAi: true,
+      asOfDate: '2026-04-10',
+    });
+
+    // Annual YTD comes from winning snapshot (2026-04-03 -> $22,000)
+    assert.equal(summary.annual.federal.wages_cents, 2200000);
+
+    const fedAi = summary.quarterly.jurisdictions.federal!.schedule_ai!;
+    assert.equal(fedAi.has_dated_events, true);
+
+    // Q1 (Jan 1 - Mar 31, factor 4.0): Regular ($10k) + Q1 Spot Bonus ($5k) = $15k * 4 = $60,000
+    // (Duplicate Regular is deduplicated; Apr 3 bonus is in Q2)
+    assert.equal(fedAi.quarters[0]!.annualized_agi_cents, 1500000 * 4);
+
+    // Q2 (Jan 1 - May 31, factor 2.4): $10k + $5k + $7k = $22k * 2.4 = $52,800
+    assert.equal(fedAi.quarters[1]!.annualized_agi_cents, Math.round(2200000 * 2.4));
+  });
 });

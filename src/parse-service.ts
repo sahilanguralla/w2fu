@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   AccountRegistryPort,
   ParseServicePort,
@@ -6,7 +7,12 @@ import type {
   ReconciliationReport,
 } from '../shared/contracts.js';
 import type {
+  DocumentDuplicatesResponse,
+  DocumentPageRecord,
   DocumentRecord,
+  DuplicateDocumentSummary,
+  DuplicateGroup,
+  LineItemRecord,
   OwnerRole,
   ParseAllResponse,
   ParseDocumentResponse,
@@ -82,6 +88,132 @@ function resolveTaxYear(result: ParsedDocumentResult, doc: DocumentRecord): numb
     }
   }
   return null;
+}
+
+function normalizeWsLower(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeIsoDateStr(value: string | Date | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).trim().slice(0, 10);
+}
+
+export function computeTextFingerprint(pages: DocumentPageRecord[]): string | null {
+  const sortedPages = [...pages].sort((a, b) => a.page_number - b.page_number);
+  const normalized = sortedPages
+    .map((p) => String(p.raw_text ?? ''))
+    .join('\n')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (normalized.length < 40) {
+    return null;
+  }
+  return createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+export type SemanticFingerprintItemInput = Pick<
+  LineItemRecord,
+  'category' | 'label' | 'amount_cents'
+> & {
+  amount_scope?: LineItemRecord['amount_scope'];
+  original_category?: string | null;
+  original_amount_cents?: number | null;
+  pay_period_start?: string | Date | null;
+  pay_period_end?: string | Date | null;
+  statement_date?: string | Date | null;
+};
+
+export function computeSemanticFingerprint(
+  doc: Pick<
+    DocumentRecord,
+    | 'account_id'
+    | 'doc_category'
+    | 'doc_owner'
+    | 'tax_year'
+    | 'institution'
+    | 'parse_status'
+    | 'parse_metadata_json'
+  >,
+  items: ReadonlyArray<SemanticFingerprintItemInput>,
+): string | null {
+  if (
+    (doc.parse_status !== 'parsed' && doc.parse_status !== 'needs_confirmation') ||
+    items.length === 0
+  ) {
+    return null;
+  }
+
+  const meta = (doc.parse_metadata_json ?? {}) as Record<string, unknown>;
+  const accountIdentity =
+    doc.account_id !== null && doc.account_id !== undefined
+      ? `acct:${doc.account_id}`
+      : `inst:${normalizeWsLower(doc.institution)}|last4:${normalizeWsLower(meta['account_last4'])}|owner:${normalizeWsLower(doc.doc_owner)}`;
+
+  const statementDates = Array.from(
+    new Set(items.map((i) => normalizeIsoDateStr(i.statement_date)).filter((d) => d.length > 0)),
+  ).sort();
+  const payPeriodStarts = Array.from(
+    new Set(items.map((i) => normalizeIsoDateStr(i.pay_period_start)).filter((d) => d.length > 0)),
+  ).sort();
+  const payPeriodEnds = Array.from(
+    new Set(items.map((i) => normalizeIsoDateStr(i.pay_period_end)).filter((d) => d.length > 0)),
+  ).sort();
+
+  const normalizedItems = items
+    .map((item) => [
+      item.amount_scope ?? 'period',
+      item.original_category ?? item.category,
+      normalizeWsLower(item.label),
+      Number(item.original_amount_cents ?? item.amount_cents),
+      normalizeIsoDateStr(item.pay_period_start),
+      normalizeIsoDateStr(item.pay_period_end),
+      normalizeIsoDateStr(item.statement_date),
+    ])
+    .sort((a, b) => {
+      const sa = JSON.stringify(a);
+      const sb = JSON.stringify(b);
+      return sa < sb ? -1 : sa > sb ? 1 : 0;
+    });
+
+  const canonical = {
+    account_identity: accountIdentity,
+    doc_category: normalizeWsLower(doc.doc_category),
+    doc_owner: normalizeWsLower(doc.doc_owner),
+    tax_year: doc.tax_year ?? null,
+    statement_dates: statementDates,
+    pay_period_starts: payPeriodStarts,
+    pay_period_ends: payPeriodEnds,
+    items: normalizedItems,
+  };
+
+  return createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+function compareCanonicalPriority(
+  a: DuplicateDocumentSummary,
+  b: DuplicateDocumentSummary,
+): number {
+  if (a.overridden_items_count !== b.overridden_items_count) {
+    return b.overridden_items_count - a.overridden_items_count;
+  }
+  const aHasNc = Boolean(a.nextcloud_path);
+  const bHasNc = Boolean(b.nextcloud_path);
+  if (aHasNc !== bHasNc) {
+    return aHasNc ? -1 : 1;
+  }
+  const aParsed = a.parse_status === 'parsed';
+  const bParsed = b.parse_status === 'parsed';
+  if (aParsed !== bParsed) {
+    return aParsed ? -1 : 1;
+  }
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 function lineItemToRecord(
@@ -225,33 +357,6 @@ export class ParseService implements ParseServicePort {
     }
 
     const warnings = [...result.warnings];
-    const parseMetadata: Record<string, unknown> = {
-      ...(jsonSafe(result.metadata ?? {}) as Record<string, unknown>),
-      ...(jsonSafe({
-        confidence: result.confidence,
-        warnings,
-        arithmetic_checks: result.arithmeticChecks,
-        suggested_folder_category: result.suggestedFolderCategory,
-        suggested_filename: result.suggestedFilename,
-        account_last4: result.accountLast4,
-        plan_number: result.planNumber,
-        tax_wrapper: result.taxWrapper,
-        detected_states: detectedStates,
-      }) as Record<string, unknown>),
-    };
-
-    const savedDoc = await this.db.saveDocumentParse(docId, {
-      docOwner: result.docOwner,
-      docCategory: result.docCategory,
-      institution: result.institution,
-      parserName: result.parserName,
-      parserVersion: result.parserVersion,
-      parseStatus: result.parseStatus,
-      parseMetadataJson: parseMetadata,
-      accountId,
-      taxYear: resolvedTaxYear,
-    });
-
     let itemRecords: LineItemInsertInput[];
     if (resolvedTaxYear !== null) {
       itemRecords = result.lineItems.map((item) =>
@@ -267,6 +372,49 @@ export class ParseService implements ParseServicePort {
         });
       }
     }
+
+    const textFingerprint = computeTextFingerprint(pages);
+    const parseMetadata: Record<string, unknown> = {
+      ...(jsonSafe(result.metadata ?? {}) as Record<string, unknown>),
+      ...(jsonSafe({
+        confidence: result.confidence,
+        warnings,
+        arithmetic_checks: result.arithmeticChecks,
+        suggested_folder_category: result.suggestedFolderCategory,
+        suggested_filename: result.suggestedFilename,
+        account_last4: result.accountLast4,
+        plan_number: result.planNumber,
+        tax_wrapper: result.taxWrapper,
+        detected_states: detectedStates,
+        text_fingerprint: textFingerprint,
+      }) as Record<string, unknown>),
+    };
+
+    const semanticFingerprint = computeSemanticFingerprint(
+      {
+        account_id: accountId ?? doc.account_id,
+        doc_category: result.docCategory,
+        doc_owner: result.docOwner,
+        tax_year: resolvedTaxYear ?? doc.tax_year,
+        institution: result.institution,
+        parse_status: result.parseStatus,
+        parse_metadata_json: parseMetadata,
+      },
+      itemRecords,
+    );
+    parseMetadata['semantic_fingerprint'] = semanticFingerprint;
+
+    const savedDoc = await this.db.saveDocumentParse(docId, {
+      docOwner: result.docOwner,
+      docCategory: result.docCategory,
+      institution: result.institution,
+      parserName: result.parserName,
+      parserVersion: result.parserVersion,
+      parseStatus: result.parseStatus,
+      parseMetadataJson: parseMetadata,
+      accountId,
+      taxYear: resolvedTaxYear,
+    });
 
     const persistedItems = await this.db.replaceDocumentLineItems(docId, itemRecords, {
       preserveOverridden: true,
@@ -488,5 +636,209 @@ export class ParseService implements ParseServicePort {
       await this.db.updateLineItemReconciliation(report.statusUpdates);
     }
     return report;
+  }
+
+  async detectDuplicateDocuments(opts?: {
+    taxYear?: number | null;
+  }): Promise<DocumentDuplicatesResponse> {
+    const taxYear = opts?.taxYear ?? null;
+    const docs = await this.db.listDocuments({
+      taxYear,
+      includeArchived: false,
+    });
+    const allItems = await this.db.listLineItems({
+      taxYear,
+      activeDocsOnly: true,
+    });
+
+    const itemsByDoc = new Map<string, LineItemRecord[]>();
+    for (const item of allItems) {
+      const bucket = itemsByDoc.get(item.document_id);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        itemsByDoc.set(item.document_id, [item]);
+      }
+    }
+
+    interface DocCandidate {
+      doc: DocumentRecord;
+      summary: DuplicateDocumentSummary;
+      semanticFp: string | null;
+      textFp: string | null;
+    }
+
+    const candidates: DocCandidate[] = [];
+    for (const doc of docs) {
+      const items = itemsByDoc.get(doc.id) ?? [];
+      const semanticFp = computeSemanticFingerprint(doc, items);
+
+      const meta = (doc.parse_metadata_json ?? {}) as Record<string, unknown>;
+      let textFp: string | null = null;
+      const metaTextFp = meta['text_fingerprint'];
+      if (typeof metaTextFp === 'string' && metaTextFp.trim().length > 0) {
+        textFp = metaTextFp.trim();
+      } else if (
+        Object.prototype.hasOwnProperty.call(meta, 'text_fingerprint') &&
+        metaTextFp === null
+      ) {
+        textFp = null;
+      } else if (
+        doc.extraction_status !== 'scanned_no_text' &&
+        doc.extraction_status !== 'encrypted_pdf'
+      ) {
+        const pages = await this.db.getDocumentPages(doc.id);
+        textFp = computeTextFingerprint(pages);
+      }
+
+      const statementDates = Array.from(
+        new Set(
+          items.map((i) => normalizeIsoDateStr(i.statement_date)).filter((d) => d.length > 0),
+        ),
+      ).sort();
+      const payPeriodEnds = Array.from(
+        new Set(
+          items.map((i) => normalizeIsoDateStr(i.pay_period_end)).filter((d) => d.length > 0),
+        ),
+      ).sort();
+      const overriddenCount = items.filter(
+        (i) => i.confidence_status === 'overridden' || i.confidence_status === 'excluded',
+      ).length;
+
+      const summary: DuplicateDocumentSummary = {
+        id: doc.id,
+        original_filename: doc.original_filename,
+        sha256: doc.sha256,
+        size_bytes: doc.size_bytes,
+        source: doc.source,
+        status: doc.status,
+        nextcloud_path: doc.nextcloud_path,
+        tax_year: doc.tax_year,
+        doc_category: doc.doc_category,
+        doc_owner: doc.doc_owner,
+        institution: doc.institution,
+        parse_status: doc.parse_status,
+        statement_dates: statementDates,
+        pay_period_ends: payPeriodEnds,
+        line_items_count: items.length,
+        overridden_items_count: overriddenCount,
+        created_at: doc.created_at,
+      };
+
+      candidates.push({ doc, summary, semanticFp, textFp });
+    }
+
+    const assignedDocIds = new Set<string>();
+    const groups: DuplicateGroup[] = [];
+
+    // 1. Semantic parsed record duplicates (highest priority)
+    const bySemantic = new Map<string, DocCandidate[]>();
+    for (const cand of candidates) {
+      if (!cand.semanticFp) continue;
+      const bucket = bySemantic.get(cand.semanticFp);
+      if (bucket) bucket.push(cand);
+      else bySemantic.set(cand.semanticFp, [cand]);
+    }
+    for (const [fp, bucket] of bySemantic.entries()) {
+      if (bucket.length < 2) continue;
+      const sorted = bucket.map((c) => c.summary).sort(compareCanonicalPriority);
+      const canonical = sorted[0]!;
+      const duplicates = sorted.slice(1);
+      for (const s of sorted) assignedDocIds.add(s.id);
+
+      const detailParts: string[] = [`${canonical.line_items_count} line items`];
+      if (canonical.institution) detailParts.push(canonical.institution);
+      if (canonical.pay_period_ends.length > 0) {
+        detailParts.push(
+          `period ending ${canonical.pay_period_ends[canonical.pay_period_ends.length - 1]}`,
+        );
+      } else if (canonical.statement_dates.length > 0) {
+        detailParts.push(
+          `dated ${canonical.statement_dates[canonical.statement_dates.length - 1]}`,
+        );
+      }
+
+      groups.push({
+        group_id: `semantic:${fp.slice(0, 16)}`,
+        match_type: 'semantic_record',
+        match_reason: `Identical parsed ${canonical.doc_category ?? 'document'} data (${detailParts.join(', ')})`,
+        tax_year: canonical.tax_year,
+        doc_category: canonical.doc_category,
+        canonical,
+        duplicates,
+      });
+    }
+
+    // 2. Normalized extracted text duplicates (for remaining ungrouped docs)
+    const byText = new Map<string, DocCandidate[]>();
+    for (const cand of candidates) {
+      if (assignedDocIds.has(cand.doc.id) || !cand.textFp) continue;
+      const bucket = byText.get(cand.textFp);
+      if (bucket) bucket.push(cand);
+      else byText.set(cand.textFp, [cand]);
+    }
+    for (const [fp, bucket] of byText.entries()) {
+      if (bucket.length < 2) continue;
+      const sorted = bucket.map((c) => c.summary).sort(compareCanonicalPriority);
+      const canonical = sorted[0]!;
+      const duplicates = sorted.slice(1);
+      for (const s of sorted) assignedDocIds.add(s.id);
+
+      groups.push({
+        group_id: `text:${fp.slice(0, 16)}`,
+        match_type: 'normalized_text',
+        match_reason: `Identical normalized PDF text across ${sorted.length} files`,
+        tax_year: canonical.tax_year,
+        doc_category: canonical.doc_category,
+        canonical,
+        duplicates,
+      });
+    }
+
+    // 3. Exact SHA-256 duplicates (defensive handling for non-unique test fixtures)
+    const bySha = new Map<string, DocCandidate[]>();
+    for (const cand of candidates) {
+      if (assignedDocIds.has(cand.doc.id) || !cand.doc.sha256) continue;
+      const bucket = bySha.get(cand.doc.sha256);
+      if (bucket) bucket.push(cand);
+      else bySha.set(cand.doc.sha256, [cand]);
+    }
+    for (const [sha, bucket] of bySha.entries()) {
+      if (bucket.length < 2) continue;
+      const sorted = bucket.map((c) => c.summary).sort(compareCanonicalPriority);
+      const canonical = sorted[0]!;
+      const duplicates = sorted.slice(1);
+      for (const s of sorted) assignedDocIds.add(s.id);
+
+      groups.push({
+        group_id: `sha256:${sha.slice(0, 16)}`,
+        match_type: 'exact_sha256',
+        match_reason: `Identical SHA-256 file hash (${sha.slice(0, 12)})`,
+        tax_year: canonical.tax_year,
+        doc_category: canonical.doc_category,
+        canonical,
+        duplicates,
+      });
+    }
+
+    groups.sort((a, b) => {
+      const ay = a.tax_year ?? -1;
+      const by = b.tax_year ?? -1;
+      if (ay !== by) return by - ay;
+      const ac = a.doc_category ?? '';
+      const bc = b.doc_category ?? '';
+      if (ac !== bc) return ac < bc ? -1 : 1;
+      if (a.canonical.original_filename !== b.canonical.original_filename) {
+        return a.canonical.original_filename < b.canonical.original_filename ? -1 : 1;
+      }
+      return a.group_id < b.group_id ? -1 : a.group_id > b.group_id ? 1 : 0;
+    });
+
+    const totalDuplicateDocuments = groups.reduce((acc, g) => acc + g.duplicates.length, 0);
+    return {
+      groups,
+      total_groups: groups.length,
+      total_duplicate_documents: totalDuplicateDocuments,
+    };
   }
 }

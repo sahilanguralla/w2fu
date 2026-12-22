@@ -94,6 +94,358 @@ function sumCategories(
   return total;
 }
 
+const AD_HOC_OR_BONUS_RE =
+  /\b(bonus|award|spot|sign-?on|commission|retro(?:active)?|overtime|lump[\s-]+sum|rsu|restricted\s+stock|reimbursement|stipend|severance|relocation|supplemental)\b/i;
+
+const SUPPLEMENTAL_BONUS_RE =
+  /\b(bonus|award|spot|sign-?on|commission|retro(?:active)?|lump[\s-]+sum|severance|relocation|supplemental)\b/i;
+
+const RSU_LABEL_RE = /\b(rsu|restricted\s+stock)\b/i;
+
+const RECURRING_BASE_LABEL_RE = /\b(salary|regular|flex\s+cash|coben\s+cash)\b/i;
+
+export function isAdHocOrBonusEarning(item: Pick<LineItemRecord, 'category' | 'label'>): boolean {
+  if (item.category === 'rsu_income') return true;
+  if (item.category !== 'wage_regular') return false;
+  return AD_HOC_OR_BONUS_RE.test(String(item.label || ''));
+}
+
+function isExplicitRecurringBaseEarning(item: Pick<LineItemRecord, 'category' | 'label'>): boolean {
+  if (item.category !== 'wage_regular') return false;
+  if (isAdHocOrBonusEarning(item)) return false;
+  return RECURRING_BASE_LABEL_RE.test(String(item.label || ''));
+}
+
+export function isRecurringBaseEarning(item: Pick<LineItemRecord, 'category' | 'label'>): boolean {
+  if (item.category !== 'wage_regular') return false;
+  if (isAdHocOrBonusEarning(item)) return false;
+  return true;
+}
+
+function isCashBonusEarning(item: Pick<LineItemRecord, 'category' | 'label'>): boolean {
+  if (item.category !== 'wage_regular') return false;
+  return SUPPLEMENTAL_BONUS_RE.test(String(item.label || ''));
+}
+
+function isHybridSupplementalEarning(item: Pick<LineItemRecord, 'category' | 'label'>): boolean {
+  if (item.category === 'rsu_income') return true;
+  if (item.category !== 'wage_regular') return false;
+  const lbl = String(item.label || '');
+  return SUPPLEMENTAL_BONUS_RE.test(lbl) || RSU_LABEL_RE.test(lbl);
+}
+
+function computeRegularSalaryCents(items: readonly LineItemRecord[]): number {
+  const explicit = items.filter((it) => isExplicitRecurringBaseEarning(it));
+  if (explicit.length > 0) {
+    return explicit.reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+  }
+  const fallback = items.filter((it) => isRecurringBaseEarning(it));
+  return fallback.reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+}
+
+function normalizeItemLabel(label: unknown): string {
+  return String(label ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildCheckSignature(items: readonly LineItemRecord[]): string {
+  const parts = items.map(
+    (it) =>
+      `${String(it.category || '')}\0${normalizeItemLabel(it.label)}\0${Number(it.amount_cents || 0)}`,
+  );
+  parts.sort((a, b) => (a > b ? 1 : a < b ? -1 : 0));
+  return parts.join('\n');
+}
+
+interface PayoutGroup {
+  primaryDate: string;
+  stmtDate: string;
+  payPeriodEnd: string | null;
+  statementDate: string | null;
+  docIdx: number;
+  pageGroup: number;
+  doc: DocumentRecord;
+  items: LineItemRecord[];
+  regularSalaryCents: number;
+  hasRecurringBase: boolean;
+  hasAdHocOrBonus: boolean;
+  suppBonusCents: number;
+  cashBonusCents: number;
+  rsuCents: number;
+  isCleanRegular: boolean;
+  fedWh: number;
+  caWh: number;
+  checkSignature: string;
+}
+
+function buildPayoutGroups(
+  earnerDocs: ReadonlyArray<[number, DocumentRecord]>,
+  itemsByDoc: Map<string, LineItemRecord[]>,
+  opts?: { useCecPeriodFallback?: boolean },
+): PayoutGroup[] {
+  const useCecPeriodFallback = Boolean(opts?.useCecPeriodFallback);
+  const groups: PayoutGroup[] = [];
+
+  for (const [docIdx, doc] of earnerDocs) {
+    const docId = String(doc.id);
+    const meta = (doc.parse_metadata_json ?? {}) as Record<string, unknown>;
+    const cecFallbackEnd = useCecPeriodFallback ? parseCecPeriodEnd(meta.pay_period_label) : null;
+    const docItems = (itemsByDoc.get(docId) ?? []).filter(
+      (it) => !isExcludedItem(it) && String(it.amount_scope || 'period') === 'period',
+    );
+    if (docItems.length === 0) continue;
+
+    // Resolve missing statement_date on sibling items sharing the same (docId, payPeriodEnd)
+    // when that period within the doc has a single unambiguous statement_date (or per-page statement_date).
+    const stmtByPeriod = new Map<string, Set<string>>();
+    const stmtByPeriodPage = new Map<string, string>();
+    for (const it of docItems) {
+      const pEnd = parseDateIso(it.pay_period_end) ?? cecFallbackEnd ?? '';
+      const sDate = parseDateIso(it.statement_date);
+      if (sDate !== null) {
+        let set = stmtByPeriod.get(pEnd);
+        if (!set) {
+          set = new Set<string>();
+          stmtByPeriod.set(pEnd, set);
+        }
+        set.add(sDate);
+        const ppKey = `${pEnd}\0${Number(it.page_number || 1)}`;
+        if (!stmtByPeriodPage.has(ppKey) || sDate > stmtByPeriodPage.get(ppKey)!) {
+          stmtByPeriodPage.set(ppKey, sDate);
+        }
+      }
+    }
+
+    const rawBuckets = new Map<
+      string,
+      { pEnd: string | null; sDate: string | null; items: LineItemRecord[] }
+    >();
+    for (const it of docItems) {
+      const pEnd = parseDateIso(it.pay_period_end) ?? cecFallbackEnd;
+      const pEndKey = pEnd ?? '';
+      const ppKey = `${pEndKey}\0${Number(it.page_number || 1)}`;
+      let sDate = parseDateIso(it.statement_date);
+      if (sDate === null) {
+        const pageStmt = stmtByPeriodPage.get(ppKey);
+        if (pageStmt) {
+          sDate = pageStmt;
+        } else {
+          const periodStmts = stmtByPeriod.get(pEndKey);
+          if (periodStmts && periodStmts.size === 1) {
+            sDate = Array.from(periodStmts)[0]!;
+          }
+        }
+      }
+      const key = `${docId}\0${pEndKey}\0${sDate ?? ''}`;
+      const existing = rawBuckets.get(key);
+      if (existing) {
+        existing.items.push(it);
+      } else {
+        rawBuckets.set(key, { pEnd, sDate, items: [it] });
+      }
+    }
+
+    const pushGroup = (
+      pEnd: string | null,
+      sDate: string | null,
+      pageGroup: number,
+      items: LineItemRecord[],
+    ) => {
+      const regularSalaryCents = computeRegularSalaryCents(items);
+      const hasRecurringBase = regularSalaryCents > 0;
+      const hasAdHocOrBonus = items.some((it) => isAdHocOrBonusEarning(it));
+      const suppBonusCents = items
+        .filter((it) => isHybridSupplementalEarning(it))
+        .reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+      const cashBonusCents = items
+        .filter((it) => isCashBonusEarning(it))
+        .reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+      const rsuCents = items
+        .filter(
+          (it) =>
+            it.category === 'rsu_income' ||
+            (it.category === 'wage_regular' && RSU_LABEL_RE.test(String(it.label || ''))),
+        )
+        .reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+      const fedWh = sumCategories(items, 'withholding_fed');
+      const caWh = sumCategories(items, 'withholding_ca');
+      const primaryDate = pEnd ?? sDate ?? `${Number(doc.tax_year || 1900)}-01-01`;
+      const stmtDate = sDate ?? MIN_DATE_ISO;
+
+      groups.push({
+        primaryDate,
+        stmtDate,
+        payPeriodEnd: pEnd,
+        statementDate: sDate,
+        docIdx,
+        pageGroup,
+        doc,
+        items,
+        regularSalaryCents,
+        hasRecurringBase,
+        hasAdHocOrBonus,
+        suppBonusCents,
+        cashBonusCents,
+        rsuCents,
+        isCleanRegular: hasRecurringBase && suppBonusCents === 0,
+        fedWh,
+        caWh,
+        checkSignature: buildCheckSignature(items),
+      });
+    };
+
+    for (const bucket of rawBuckets.values()) {
+      // Preserve multi-page single checks (e.g. page 1 earnings + page 2 taxes),
+      // while splitting separate checks on different pages of one PDF when multiple pages
+      // independently carry their own withholding_fed or taxable_wages_fed.
+      const fedWhPages = new Set<number>();
+      const fedWagePages = new Set<number>();
+      for (const it of bucket.items) {
+        const pNum = Number(it.page_number || 1);
+        if (it.category === 'withholding_fed') fedWhPages.add(pNum);
+        else if (it.category === 'taxable_wages_fed') fedWagePages.add(pNum);
+      }
+
+      if (fedWhPages.size > 1 || fedWagePages.size > 1) {
+        const byPage = new Map<number, LineItemRecord[]>();
+        for (const it of bucket.items) {
+          const pNum = Number(it.page_number || 1);
+          const list = byPage.get(pNum);
+          if (list) list.push(it);
+          else byPage.set(pNum, [it]);
+        }
+        for (const [pNum, pageItems] of byPage.entries()) {
+          pushGroup(bucket.pEnd, bucket.sDate, pNum, pageItems);
+        }
+      } else {
+        pushGroup(bucket.pEnd, bucket.sDate, 0, bucket.items);
+      }
+    }
+  }
+
+  return groups;
+}
+
+function comparePayoutGroups(a: PayoutGroup, b: PayoutGroup): number {
+  return (
+    a.primaryDate.localeCompare(b.primaryDate) ||
+    a.stmtDate.localeCompare(b.stmtDate) ||
+    a.docIdx - b.docIdx ||
+    a.pageGroup - b.pageGroup
+  );
+}
+
+function findCleanRegularReference(
+  allGroups: readonly PayoutGroup[],
+  target: PayoutGroup,
+): PayoutGroup | null {
+  let bestClean: PayoutGroup | null = null;
+  for (const g of allGroups) {
+    if (!g.isCleanRegular) continue;
+    if (g.regularSalaryCents !== target.regularSalaryCents) continue;
+    if (g.fedWh <= 0 && g.caWh <= 0) continue;
+    if (bestClean === null || comparePayoutGroups(g, bestClean) > 0) {
+      bestClean = g;
+    }
+  }
+  return bestClean;
+}
+
+function resolveRecurringWithholding(
+  selected: PayoutGroup,
+  allGroups: readonly PayoutGroup[],
+): { fedWh: number; caWh: number } {
+  if (!selected.hasRecurringBase || selected.suppBonusCents <= 0) {
+    return { fedWh: selected.fedWh, caWh: selected.caWh };
+  }
+  const cleanRef = findCleanRegularReference(allGroups, selected);
+  if (cleanRef !== null) {
+    return { fedWh: cleanRef.fedWh, caWh: cleanRef.caWh };
+  }
+  const estFedSupp = Math.round(selected.suppBonusCents * 0.22);
+  const estCaSupp = Math.round(selected.suppBonusCents * 0.1023);
+  return {
+    fedWh: Math.max(0, selected.fedWh - estFedSupp),
+    caWh: Math.max(0, selected.caWh - estCaSupp),
+  };
+}
+
+function summarizeObservedBonuses(allGroups: readonly PayoutGroup[]): {
+  observed_bonus_cents: number;
+  observed_bonus_fed_withholding_cents: number;
+  observed_bonus_ca_withholding_cents: number;
+} {
+  // Deduplicate identical re-uploaded checks while preserving distinct checks in the same period
+  const uniqueChecks: PayoutGroup[] = [];
+  const sorted = [...allGroups].sort((a, b) => {
+    const aHasStmt = a.statementDate ? 0 : 1;
+    const bHasStmt = b.statementDate ? 0 : 1;
+    return aHasStmt - bHasStmt || comparePayoutGroups(a, b);
+  });
+
+  for (const g of sorted) {
+    const isDup = uniqueChecks.some(
+      (ex) =>
+        (ex.payPeriodEnd ?? '') === (g.payPeriodEnd ?? '') &&
+        ex.checkSignature !== '' &&
+        ex.checkSignature === g.checkSignature &&
+        (ex.statementDate === null ||
+          g.statementDate === null ||
+          ex.statementDate === g.statementDate),
+    );
+    if (!isDup) {
+      uniqueChecks.push(g);
+    }
+  }
+
+  let observedBonusCents = 0;
+  let observedFedWh = 0;
+  let observedCaWh = 0;
+
+  for (const g of uniqueChecks) {
+    if (g.cashBonusCents <= 0) continue;
+    observedBonusCents += g.cashBonusCents;
+
+    if (!g.hasRecurringBase) {
+      const totalOffCycle = g.cashBonusCents + g.rsuCents;
+      if (g.rsuCents <= 0 || totalOffCycle <= 0) {
+        observedFedWh += g.fedWh;
+        observedCaWh += g.caWh;
+      } else {
+        const share = g.cashBonusCents / totalOffCycle;
+        observedFedWh += Math.round(g.fedWh * share);
+        observedCaWh += Math.round(g.caWh * share);
+      }
+    } else {
+      const cleanRef = findCleanRegularReference(uniqueChecks, g);
+      if (cleanRef !== null) {
+        const excessFed = Math.max(0, g.fedWh - cleanRef.fedWh);
+        const excessCa = Math.max(0, g.caWh - cleanRef.caWh);
+        const totalSupp = g.cashBonusCents + g.rsuCents;
+        if (g.rsuCents <= 0 || totalSupp <= 0) {
+          observedFedWh += excessFed;
+          observedCaWh += excessCa;
+        } else {
+          const share = g.cashBonusCents / totalSupp;
+          observedFedWh += Math.round(excessFed * share);
+          observedCaWh += Math.round(excessCa * share);
+        }
+      } else {
+        observedFedWh += Math.min(g.fedWh, Math.round(g.cashBonusCents * 0.22));
+        observedCaWh += Math.min(g.caWh, Math.round(g.cashBonusCents * 0.1023));
+      }
+    }
+  }
+
+  return {
+    observed_bonus_cents: observedBonusCents,
+    observed_bonus_fed_withholding_cents: observedFedWh,
+    observed_bonus_ca_withholding_cents: observedCaWh,
+  };
+}
+
 function extractUserBaseline(
   userDocs: ReadonlyArray<[number, DocumentRecord]>,
   itemsByDoc: Map<string, LineItemRecord[]>,
@@ -114,120 +466,60 @@ function extractUserBaseline(
     pretax_sec125_cents: 0,
     pretax_hsa_cents: 0,
     pretax_commuter_cents: 0,
+    observed_bonus_cents: 0,
+    observed_bonus_fed_withholding_cents: 0,
+    observed_bonus_ca_withholding_cents: 0,
     withholding_elections: null,
   };
   if (userDocs.length === 0) {
     return empty;
   }
 
-  interface PeriodGroup {
-    sortD: string;
-    docIdx: number;
-    pageNum: number;
-    doc: DocumentRecord;
-    items: LineItemRecord[];
-  }
-
-  const periodGroups: PeriodGroup[] = [];
-  for (const [docIdx, doc] of userDocs) {
-    const docId = String(doc.id);
-    const docItems = (itemsByDoc.get(docId) ?? []).filter(
-      (it) => !isExcludedItem(it) && String(it.amount_scope || 'period') === 'period',
-    );
-    const grouped = new Map<
-      string,
-      { pDate: string | null; pageNum: number; items: LineItemRecord[] }
-    >();
-    for (const it of docItems) {
-      const pDate = parseDateIso(it.pay_period_end) ?? parseDateIso(it.statement_date);
-      const pageNum = Number(it.page_number || 1);
-      const key = `${pDate ?? 'null'}\0${pageNum}`;
-      const existing = grouped.get(key);
-      if (existing) {
-        existing.items.push(it);
-      } else {
-        grouped.set(key, { pDate, pageNum, items: [it] });
-      }
-    }
-    for (const { pDate, pageNum, items } of grouped.values()) {
-      const sortD = pDate ?? `${Number(doc.tax_year || 1900)}-01-01`;
-      periodGroups.push({ sortD, docIdx, pageNum, doc, items });
-    }
-  }
+  const periodGroups = buildPayoutGroups(userDocs, itemsByDoc, { useCecPeriodFallback: false });
 
   if (periodGroups.length > 0) {
-    const salaryGroups = periodGroups.filter((g) =>
-      g.items.some((it) => it.category === 'wage_regular'),
-    );
-    const candidates = salaryGroups.length > 0 ? salaryGroups : periodGroups;
+    const bonusSummary = summarizeObservedBonuses(periodGroups);
+    const regularGroups = periodGroups.filter((g) => g.hasRecurringBase);
+    const candidates = regularGroups.length > 0 ? regularGroups : periodGroups;
     let best = candidates[0]!;
     for (let i = 1; i < candidates.length; i++) {
       const curr = candidates[i]!;
-      const cmp =
-        curr.sortD.localeCompare(best.sortD) ||
-        curr.docIdx - best.docIdx ||
-        curr.pageNum - best.pageNum;
-      if (cmp > 0) {
+      if (comparePayoutGroups(curr, best) > 0) {
         best = curr;
       }
     }
 
-    const { sortD: latestD, doc: latestDoc, items: grpItems } = best;
+    const { doc: latestDoc, items: grpItems } = best;
     const meta = (latestDoc.parse_metadata_json ?? {}) as Record<string, unknown>;
 
-    const salaryItems = grpItems.filter(
-      (it) =>
-        it.category === 'wage_regular' &&
-        String(it.label || '')
-          .toLowerCase()
-          .includes('salary'),
-    );
-    let regSalary =
-      salaryItems.length > 0
-        ? salaryItems.reduce((acc, it) => acc + Number(it.amount_cents || 0), 0)
-        : sumCategories(grpItems, 'wage_regular');
-    if (regSalary === 0 && meta.regular_salary_cents) {
+    let regSalary = best.regularSalaryCents;
+    if (regSalary === 0 && !best.hasAdHocOrBonus && meta.regular_salary_cents) {
       regSalary = Number(meta.regular_salary_cents);
     }
 
-    const fedWh = sumCategories(grpItems, 'withholding_fed');
-    const caWh = sumCategories(grpItems, 'withholding_ca');
-
-    let stmtIso: string | null = null;
-    for (const it of grpItems) {
-      const d = parseDateIso(it.statement_date);
-      if (d !== null && (stmtIso === null || d > stmtIso)) {
-        stmtIso = d;
-      }
-    }
-
-    let pEndIso: string | null = null;
-    for (const it of grpItems) {
-      const d = parseDateIso(it.pay_period_end);
-      if (d !== null && (pEndIso === null || d > pEndIso)) {
-        pEndIso = d;
-      }
-    }
-    if (pEndIso === null) {
-      pEndIso = latestD;
-    }
+    const { fedWh, caWh } = best.hasRecurringBase
+      ? resolveRecurringWithholding(best, periodGroups)
+      : { fedWh: 0, caWh: 0 };
 
     return {
       found: true,
       institution: String(latestDoc.institution || 'Primary Employer'),
       pay_periods_per_year: 24,
-      latest_pay_period_end: pEndIso,
-      latest_statement_date: stmtIso,
+      latest_pay_period_end: best.payPeriodEnd ?? best.primaryDate,
+      latest_statement_date: best.statementDate,
       document_id: String(latestDoc.id),
       regular_salary_cents: regSalary,
       annual_salary_cents: regSalary * 24,
       withholding_fed_cents: fedWh,
-      withholding_fed_extra_cents: sumCategories(grpItems, 'withholding_fed_extra'),
+      withholding_fed_extra_cents: best.hasRecurringBase
+        ? sumCategories(grpItems, 'withholding_fed_extra')
+        : 0,
       withholding_ca_cents: caWh,
-      pretax_401k_cents: sumCategories(grpItems, 'pretax_401k'),
-      pretax_sec125_cents: sumCategories(grpItems, 'pretax_sec125'),
-      pretax_hsa_cents: sumCategories(grpItems, 'pretax_hsa'),
-      pretax_commuter_cents: sumCategories(grpItems, 'pretax_commuter'),
+      pretax_401k_cents: best.hasRecurringBase ? sumCategories(grpItems, 'pretax_401k') : 0,
+      pretax_sec125_cents: best.hasRecurringBase ? sumCategories(grpItems, 'pretax_sec125') : 0,
+      pretax_hsa_cents: best.hasRecurringBase ? sumCategories(grpItems, 'pretax_hsa') : 0,
+      pretax_commuter_cents: best.hasRecurringBase ? sumCategories(grpItems, 'pretax_commuter') : 0,
+      ...bonusSummary,
       withholding_elections:
         (meta.withholding_elections as Record<string, unknown> | null | undefined) ?? null,
     };
@@ -284,92 +576,103 @@ function extractSpouseBaseline(
     pretax_hsa_cents: 0,
     withholding_casdi_cents: 0,
     casdi_covered: false,
+    observed_bonus_cents: 0,
+    observed_bonus_fed_withholding_cents: 0,
+    observed_bonus_ca_withholding_cents: 0,
     withholding_elections: null,
   };
   if (spouseDocs.length === 0) {
     return empty;
   }
 
-  interface RankedDoc {
-    primaryD: string;
-    stmtD: string;
-    docIdx: number;
-    doc: DocumentRecord;
-    items: LineItemRecord[];
-  }
-
-  const ranked: RankedDoc[] = [];
-  for (const [docIdx, doc] of spouseDocs) {
-    const docId = String(doc.id);
-    const meta = (doc.parse_metadata_json ?? {}) as Record<string, unknown>;
-    const docItems = (itemsByDoc.get(docId) ?? []).filter(
-      (it) => !isExcludedItem(it) && String(it.amount_scope || 'period') === 'period',
-    );
-    let maxPEnd: string | null = null;
-    let maxStmt: string | null = null;
-    for (const it of docItems) {
-      const pe = parseDateIso(it.pay_period_end);
-      if (pe !== null && (maxPEnd === null || pe > maxPEnd)) maxPEnd = pe;
-      const sd = parseDateIso(it.statement_date);
-      if (sd !== null && (maxStmt === null || sd > maxStmt)) maxStmt = sd;
+  const periodGroups = buildPayoutGroups(spouseDocs, itemsByDoc, { useCecPeriodFallback: true });
+  if (periodGroups.length > 0) {
+    const bonusSummary = summarizeObservedBonuses(periodGroups);
+    const regularGroups = periodGroups.filter((g) => g.hasRecurringBase);
+    const candidates = regularGroups.length > 0 ? regularGroups : periodGroups;
+    let best = candidates[0]!;
+    for (let i = 1; i < candidates.length; i++) {
+      const curr = candidates[i]!;
+      if (comparePayoutGroups(curr, best) > 0) {
+        best = curr;
+      }
     }
-    const pEnd = maxPEnd ?? parseCecPeriodEnd(meta.pay_period_label);
-    const stmtD = maxStmt ?? MIN_DATE_ISO;
-    const primaryD = pEnd ?? stmtD ?? `${Number(doc.tax_year || 1900)}-01-01`;
-    ranked.push({ primaryD, stmtD, docIdx, doc, items: docItems });
+
+    const { doc: latestDoc, items: docItems } = best;
+    const meta = (latestDoc.parse_metadata_json ?? {}) as Record<string, unknown>;
+
+    let regSalary = best.regularSalaryCents;
+    if (regSalary === 0 && !best.hasAdHocOrBonus && meta.gross_cents) {
+      regSalary = Number(meta.gross_cents);
+    }
+
+    const { fedWh, caWh } = best.hasRecurringBase
+      ? resolveRecurringWithholding(best, periodGroups)
+      : { fedWh: 0, caWh: 0 };
+
+    const casdiWh = best.hasRecurringBase ? sumCategories(docItems, 'withholding_casdi') : 0;
+    const casdiCovered = casdiWh > 0 || Boolean(meta.casdi_present ?? false);
+
+    return {
+      found: true,
+      institution: String(latestDoc.institution || 'Cal Employee Connect'),
+      pay_periods_per_year: 12,
+      latest_pay_period_end:
+        best.payPeriodEnd ?? (best.primaryDate !== MIN_DATE_ISO ? best.primaryDate : null),
+      latest_statement_date: best.statementDate,
+      pay_period_label: (meta.pay_period_label as string | null | undefined) ?? null,
+      agency_unit: (meta.agency_unit as string | null | undefined) ?? null,
+      document_id: String(latestDoc.id),
+      regular_salary_cents: regSalary,
+      annual_salary_cents: regSalary * 12,
+      withholding_fed_cents: fedWh,
+      withholding_fed_extra_cents: best.hasRecurringBase
+        ? sumCategories(docItems, 'withholding_fed_extra')
+        : 0,
+      withholding_ca_cents: caWh,
+      pretax_401k_cents: best.hasRecurringBase ? sumCategories(docItems, 'pretax_401k') : 0,
+      pretax_commuter_cents: best.hasRecurringBase ? sumCategories(docItems, 'pretax_commuter') : 0,
+      pretax_sec125_cents: best.hasRecurringBase ? sumCategories(docItems, 'pretax_sec125') : 0,
+      pretax_hsa_cents: best.hasRecurringBase ? sumCategories(docItems, 'pretax_hsa') : 0,
+      withholding_casdi_cents: casdiWh,
+      casdi_covered: casdiCovered,
+      ...bonusSummary,
+      withholding_elections:
+        (meta.withholding_elections as Record<string, unknown> | null | undefined) ?? null,
+    };
   }
 
-  let best = ranked[0]!;
-  for (let i = 1; i < ranked.length; i++) {
-    const curr = ranked[i]!;
-    const cmp =
-      curr.primaryD.localeCompare(best.primaryD) ||
-      curr.stmtD.localeCompare(best.stmtD) ||
-      curr.docIdx - best.docIdx;
+  // Metadata-only fallback when period line items aren't stored
+  let bestPair = spouseDocs[0]!;
+  for (let i = 1; i < spouseDocs.length; i++) {
+    const curr = spouseDocs[i]!;
+    const currMeta = (curr[1].parse_metadata_json ?? {}) as Record<string, unknown>;
+    const bestMeta = (bestPair[1].parse_metadata_json ?? {}) as Record<string, unknown>;
+    const currEnd =
+      parseCecPeriodEnd(currMeta.pay_period_label) ?? `${Number(curr[1].tax_year || 1900)}-01-01`;
+    const bestEnd =
+      parseCecPeriodEnd(bestMeta.pay_period_label) ??
+      `${Number(bestPair[1].tax_year || 1900)}-01-01`;
+    const cmp = currEnd.localeCompare(bestEnd) || curr[0] - bestPair[0];
     if (cmp > 0) {
-      best = curr;
+      bestPair = curr;
     }
   }
-
-  const { primaryD, stmtD, doc: latestDoc, items: docItems } = best;
+  const latestDoc = bestPair[1];
   const meta = (latestDoc.parse_metadata_json ?? {}) as Record<string, unknown>;
-
-  const baseEarningItems = docItems.filter((it) => {
-    if (it.category !== 'wage_regular') return false;
-    const upper = String(it.label || '').toUpperCase();
-    return upper.includes('REGULAR') || upper.includes('FLEX CASH') || upper.includes('COBEN CASH');
-  });
-  let regSalary =
-    baseEarningItems.length > 0
-      ? baseEarningItems.reduce((acc, it) => acc + Number(it.amount_cents || 0), 0)
-      : sumCategories(docItems, 'wage_regular');
-  if (regSalary === 0 && meta.gross_cents) {
-    regSalary = Number(meta.gross_cents);
-  }
-
-  const casdiWh = sumCategories(docItems, 'withholding_casdi');
-  const casdiCovered = casdiWh > 0 || Boolean(meta.casdi_present ?? false);
-
+  const regSalary = Number(meta.gross_cents || 0);
+  const pEnd = parseCecPeriodEnd(meta.pay_period_label);
   return {
+    ...empty,
     found: true,
     institution: String(latestDoc.institution || 'Cal Employee Connect'),
-    pay_periods_per_year: 12,
-    latest_pay_period_end: primaryD !== MIN_DATE_ISO ? primaryD : null,
-    latest_statement_date: stmtD !== MIN_DATE_ISO ? stmtD : null,
+    latest_pay_period_end: pEnd,
     pay_period_label: (meta.pay_period_label as string | null | undefined) ?? null,
     agency_unit: (meta.agency_unit as string | null | undefined) ?? null,
     document_id: String(latestDoc.id),
     regular_salary_cents: regSalary,
     annual_salary_cents: regSalary * 12,
-    withholding_fed_cents: sumCategories(docItems, 'withholding_fed'),
-    withholding_fed_extra_cents: sumCategories(docItems, 'withholding_fed_extra'),
-    withholding_ca_cents: sumCategories(docItems, 'withholding_ca'),
-    pretax_401k_cents: sumCategories(docItems, 'pretax_401k'),
-    pretax_commuter_cents: sumCategories(docItems, 'pretax_commuter'),
-    pretax_sec125_cents: sumCategories(docItems, 'pretax_sec125'),
-    pretax_hsa_cents: sumCategories(docItems, 'pretax_hsa'),
-    withholding_casdi_cents: casdiWh,
-    casdi_covered: casdiCovered,
+    casdi_covered: Boolean(meta.casdi_present ?? false),
     withholding_elections:
       (meta.withholding_elections as Record<string, unknown> | null | undefined) ?? null,
   };
@@ -713,12 +1016,22 @@ export function planNextYearWithholding(
       ? Number(assumptions.spouse_annual_commuter_cents)
       : Number(spouseBase.pretax_commuter_cents || 0) * spousePaychecks;
 
+  const userAnnualBonus = Number(assumptions.user_annual_bonus_cents || 0);
+  const spouseAnnualBonus = Number(assumptions.spouse_annual_bonus_cents || 0);
+
   const rsuFedRate = parseRate(assumptions.rsu_fed_supp_rate ?? '0.22', 'rsu_fed_supp_rate');
   const rsuCaRate = parseRate(assumptions.rsu_ca_supp_rate ?? '0.1023', 'rsu_ca_supp_rate');
   const rsuNyRate = parseRate(assumptions.rsu_ny_supp_rate ?? '0.1170', 'rsu_ny_supp_rate');
   const rsuInfo = computeRsuWithholdingAndIncome(rsuProjection, rsuFedRate, rsuCaRate, rsuNyRate);
 
-  // Empirical scaled baseline withholding (excluding Step 4(c) / DE-4 flat extras)
+  const bonusFedWh =
+    (userAnnualBonus > 0 ? roundCents(new Decimal(userAnnualBonus).times(rsuFedRate)) : 0) +
+    (spouseAnnualBonus > 0 ? roundCents(new Decimal(spouseAnnualBonus).times(rsuFedRate)) : 0);
+  const bonusCaWh =
+    (userAnnualBonus > 0 ? roundCents(new Decimal(userAnnualBonus).times(rsuCaRate)) : 0) +
+    (spouseAnnualBonus > 0 ? roundCents(new Decimal(spouseAnnualBonus).times(rsuCaRate)) : 0);
+
+  // Empirical scaled baseline withholding (excluding Step 4(c) / DE-4 flat extras and one-off bonuses)
   const userScaledFed = scaleBaselineWithholding(
     Number(userBase.withholding_fed_cents || 0),
     userPaychecks,
@@ -760,28 +1073,37 @@ export function planNextYearWithholding(
   const spouseExtraCaChk = Number(assumptions.spouse_extra_ca_per_check_cents || 0);
   const configuredExtraCa = userExtraCaChk * userPaychecks + spouseExtraCaChk * spousePaychecks;
 
-  const baselineFedWh = userScaledFed + spouseScaledFed + rsuInfo.fed_wh_cents;
+  const baselineFedWh = userScaledFed + spouseScaledFed + rsuInfo.fed_wh_cents + bonusFedWh;
   const totalFedWh = baselineFedWh + configuredExtraFed;
-  const baselineCaWh = userScaledCa + spouseScaledCa + rsuInfo.ca_wh_cents;
+  const baselineCaWh = userScaledCa + spouseScaledCa + rsuInfo.ca_wh_cents + bonusCaWh;
   const totalCaWh = baselineCaWh + configuredExtraCa;
   const totalNyWh = rsuInfo.ny_wh_cents + Number(assumptions.expected_ny_withholding_cents || 0);
 
   // Taxable wages for Federal, FICA, CA, and NY
   const userFedWages = Math.max(
     0,
-    userAnnualSal + rsuInfo.user_gross_cents - user401k - userSec125 - userHsa,
+    userAnnualSal + userAnnualBonus + rsuInfo.user_gross_cents - user401k - userSec125 - userHsa,
   );
   const spouseFedWages = Math.max(
     0,
-    spouseAnnualSal + rsuInfo.spouse_gross_cents - spouseRetirement - spouseSec125 - spouseCommuter,
+    spouseAnnualSal +
+      spouseAnnualBonus +
+      rsuInfo.spouse_gross_cents -
+      spouseRetirement -
+      spouseSec125 -
+      spouseCommuter,
   );
   const userFicaWages = Math.max(
     0,
-    userAnnualSal + rsuInfo.user_gross_cents - userSec125 - userHsa,
+    userAnnualSal + userAnnualBonus + rsuInfo.user_gross_cents - userSec125 - userHsa,
   );
   const spouseFicaWages = Math.max(
     0,
-    spouseAnnualSal + rsuInfo.spouse_gross_cents - spouseSec125 - spouseCommuter,
+    spouseAnnualSal +
+      spouseAnnualBonus +
+      rsuInfo.spouse_gross_cents -
+      spouseSec125 -
+      spouseCommuter,
   );
 
   const spouseCasdiCovered =
@@ -924,6 +1246,7 @@ export function planNextYearWithholding(
       user_scaled_paycheck_cents: userScaledFed,
       spouse_scaled_paycheck_cents: spouseScaledFed,
       rsu_supplemental_cents: rsuInfo.fed_wh_cents,
+      bonus_supplemental_cents: bonusFedWh,
       baseline_cents: baselineFedWh,
       configured_extra_cents: configuredExtraFed,
       total_cents: totalFedWh,
@@ -944,6 +1267,7 @@ export function planNextYearWithholding(
         user_scaled_paycheck_cents: userScaledCa,
         spouse_scaled_paycheck_cents: spouseScaledCa,
         rsu_supplemental_cents: rsuInfo.ca_wh_cents,
+        bonus_supplemental_cents: bonusCaWh,
         baseline_cents: baselineCaWh,
         configured_extra_cents: configuredExtraCa,
         total_cents: totalCaWh,
@@ -1001,6 +1325,8 @@ export function planNextYearWithholding(
     projected_income: {
       user_annual_salary_cents: userAnnualSal,
       spouse_annual_salary_cents: spouseAnnualSal,
+      user_annual_bonus_cents: userAnnualBonus,
+      spouse_annual_bonus_cents: spouseAnnualBonus,
       rsu_total_gross_cents: rsuInfo.total_gross_cents,
       rsu_ca_sourced_cents: rsuInfo.ca_sourced_cents,
       rsu_ny_sourced_cents: rsuInfo.ny_sourced_cents,

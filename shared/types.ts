@@ -6,7 +6,8 @@ export type TaxWrapper =
   'taxable' | 'hsa' | 'tax_deferred_401k_ira' | 'roth' | '529' | 'credit_card';
 export type FilingStatus = 'mfj' | 'single' | 'mfs' | 'hoh';
 export type DocumentSource = 'nextcloud' | 'ui_upload';
-export type DocumentStatus = 'active' | 'archived_missing_in_nextcloud';
+export type DocumentStatus = 'active' | 'archived_missing_in_nextcloud' | 'archived_duplicate';
+export type UiTheme = 'light' | 'dark' | 'classic';
 export type ExtractionStatus =
   'pending' | 'extracted' | 'scanned_no_text' | 'encrypted_pdf' | 'error';
 export type ParseStatus =
@@ -146,12 +147,68 @@ export interface DocumentRecord {
   parse_status: ParseStatus;
   parse_metadata_json: Record<string, unknown>;
   parsed_at: string | null;
+  duplicate_of_document_id?: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface DocumentUploadResponse extends DocumentRecord {
   duplicate: boolean;
+  semantic_duplicate_of?: string | null;
+}
+
+export type DuplicateMatchType = 'exact_sha256' | 'semantic_record' | 'normalized_text';
+export type DuplicateResolveAction = 'archive' | 'remove';
+
+export interface DuplicateDocumentSummary {
+  id: string;
+  original_filename: string;
+  sha256: string;
+  size_bytes: number;
+  source: DocumentSource;
+  status: DocumentStatus;
+  nextcloud_path: string | null;
+  tax_year: number | null;
+  doc_category: string | null;
+  doc_owner: OwnerRole | null;
+  institution: string | null;
+  parse_status: ParseStatus;
+  statement_dates: string[];
+  pay_period_ends: string[];
+  line_items_count: number;
+  overridden_items_count: number;
+  created_at: string;
+}
+
+export interface DuplicateGroup {
+  group_id: string;
+  match_type: DuplicateMatchType;
+  match_reason: string;
+  tax_year: number | null;
+  doc_category: string | null;
+  canonical: DuplicateDocumentSummary;
+  duplicates: DuplicateDocumentSummary[];
+}
+
+export interface DocumentDuplicatesResponse {
+  groups: DuplicateGroup[];
+  total_groups: number;
+  total_duplicate_documents: number;
+}
+
+export interface ResolveDuplicatesRequest {
+  canonical_document_id: string;
+  duplicate_document_ids: string[];
+  action: DuplicateResolveAction;
+  reason?: string;
+}
+
+export interface ResolveDuplicatesResponse {
+  action: DuplicateResolveAction;
+  canonical_document_id: string;
+  processed_document_ids: string[];
+  preserved_overrides_count: number;
+  reconciled_years: number[];
 }
 
 export interface DocumentDetailResponse {
@@ -861,6 +918,9 @@ export interface EarnerBaseline {
   pretax_commuter_cents: number;
   withholding_casdi_cents?: number;
   casdi_covered?: boolean;
+  observed_bonus_cents?: number;
+  observed_bonus_fed_withholding_cents?: number;
+  observed_bonus_ca_withholding_cents?: number;
   withholding_elections: Record<string, unknown> | null;
 }
 

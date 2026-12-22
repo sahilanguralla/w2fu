@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+const fomanticCssUrl = new URL('../../static/fomantic.css', import.meta.url);
 const cssUrl = new URL('../../static/style.css', import.meta.url);
 const frontendSrcDir = fileURLToPath(new URL('.', import.meta.url));
 const chromeBin =
@@ -241,9 +242,13 @@ async function stopChrome(chrome: ChildProcess, browserCdp: CdpClient | undefine
 }
 
 test('wide Phase 2 tables scroll locally without widening a 375px page', async (t) => {
-  const css = await readFile(cssUrl, 'utf8');
+  const [fomanticCss, css] = await Promise.all([
+    readFile(fomanticCssUrl, 'utf8'),
+    readFile(cssUrl, 'utf8'),
+  ]);
   const html = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>${fomanticCss}</style>
     <style>${css}</style>
     <style>.fixture-wide-table { min-width: 900px; }</style>
     <div class="app-shell">
@@ -392,10 +397,14 @@ test('wide Phase 2 tables scroll locally without widening a 375px page', async (
   );
 });
 
-test('Focused Workspace containers fit within a 375px viewport without horizontal page overflow', async (t) => {
-  const css = await readFile(cssUrl, 'utf8');
+test('Focused Workspace containers fit within 375px and 1440px viewports without horizontal page overflow', async (t) => {
+  const [fomanticCss, css] = await Promise.all([
+    readFile(fomanticCssUrl, 'utf8'),
+    readFile(cssUrl, 'utf8'),
+  ]);
   const html = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>${fomanticCss}</style>
     <style>${css}</style>
     <div class="app-shell">
       <header class="topbar">
@@ -452,14 +461,26 @@ test('Focused Workspace containers fit within a 375px viewport without horizonta
               <button class="settings-nav-item"><span class="settings-nav-title">Tax Brackets &amp; Rules</span><span class="settings-nav-sub">2026 rules</span></button>
               <button class="settings-nav-item"><span class="settings-nav-title">Label Mappings</span><span class="settings-nav-sub">12 rules</span></button>
             </nav>
-            <div class="settings-content"><div class="table-card"><div class="table-card-header">Settings Content</div></div></div>
+            <div class="settings-content">
+              <div class="table-card ui segment theme-settings-card">
+                <div class="table-card-header theme-card-header-row"><span>Appearance &amp; Semantic UI Theme</span><span class="badge badge-info ui mini label">Saved locally</span></div>
+                <div class="inspector-pane">
+                  <div class="theme-picker-grid">
+                    <button type="button" class="theme-card ui card theme-card-active"><span class="theme-swatch theme-swatch-light"></span><span class="theme-card-body"><span class="theme-card-title">Light (Editorial Semantic)</span></span></button>
+                    <button type="button" class="theme-card ui card"><span class="theme-swatch theme-swatch-dark"></span><span class="theme-card-body"><span class="theme-card-title">Dark (Slate Semantic)</span></span></button>
+                    <button type="button" class="theme-card ui card"><span class="theme-swatch theme-swatch-classic"></span><span class="theme-card-body"><span class="theme-card-title">Classic (Semantic UI)</span></span></button>
+                  </div>
+                </div>
+              </div>
+              <div class="table-card"><div class="table-card-header">Settings Content</div></div>
+            </div>
           </div>
         </div>
       </main>
       <div class="documents-shell">
         <section class="panel documents-sync-bar">
           <div class="documents-sync-meta"><span class="conn-badge conn-badge-ok">Nextcloud: Connected</span><span class="sync-meta-line">Path: /Taxes/VeryLongFolderName/2026</span></div>
-          <div class="toolbar-group"><button class="btn btn-secondary btn-sm">Sync Now</button><button class="btn btn-secondary btn-sm">Auto-File</button><button class="btn btn-primary btn-sm">Upload PDF</button></div>
+          <div class="toolbar-group"><button class="btn btn-secondary btn-sm ui small button">Review Duplicates <span class="ui circular mini orange label dup-count-label">2</span></button><button class="btn btn-secondary btn-sm">Sync Now</button><button class="btn btn-secondary btn-sm">Auto-File</button><button class="btn btn-primary btn-sm">Upload PDF</button></div>
         </section>
       </div>
     </div>`;
@@ -573,6 +594,33 @@ test('Focused Workspace containers fit within a 375px viewport without horizonta
     'auto',
     `Quarterly .segmented must allow horizontal scroll at 375px instead of clipping: ${JSON.stringify(widths)}`,
   );
+
+  // Also verify zero horizontal page overflow at desktop 1440px viewport
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    screenWidth: 1440,
+    screenHeight: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const desktopRes = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      viewportWidth: window.innerWidth,
+      pageScrollWidth: document.documentElement.scrollWidth,
+    }))()`,
+    returnByValue: true,
+  });
+  const desktopWidths = (
+    desktopRes.result as { value?: { viewportWidth: number; pageScrollWidth: number } }
+  )?.value;
+  assert.ok(desktopWidths, 'Chrome did not return 1440px desktop viewport metrics');
+  assert.equal(desktopWidths.viewportWidth, 1440);
+  assert.ok(
+    desktopWidths.pageScrollWidth <= desktopWidths.viewportWidth,
+    `Focused Workspace widened 1440px page: ${JSON.stringify(desktopWidths)}`,
+  );
 });
 
 async function collectTsxFiles(dir: string): Promise<string[]> {
@@ -604,4 +652,27 @@ test('frontend TSX components contain zero inline style attributes (strict style
     [],
     `Found forbidden inline style attributes in: ${violations.join(', ')}`,
   );
+});
+
+test('bundled CSS files contain zero external http(s) URLs or @import rules', async () => {
+  const [fomanticCss, styleCss] = await Promise.all([
+    readFile(fomanticCssUrl, 'utf8'),
+    readFile(cssUrl, 'utf8'),
+  ]);
+  assert.equal(
+    /https?:\/\//i.test(fomanticCss),
+    false,
+    'static/fomantic.css must not contain http(s) URLs',
+  );
+  assert.equal(
+    /@import\b/i.test(fomanticCss),
+    false,
+    'static/fomantic.css must not contain @import',
+  );
+  assert.equal(
+    /https?:\/\//i.test(styleCss),
+    false,
+    'static/style.css must not contain http(s) URLs',
+  );
+  assert.equal(/@import\b/i.test(styleCss), false, 'static/style.css must not contain @import');
 });

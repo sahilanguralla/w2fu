@@ -5,6 +5,7 @@ import type {
   AutoFilingPreviewItem,
   AutoFilingUndoResponse,
   DocumentDetailResponse,
+  DocumentDuplicatesResponse,
   DocumentLineItemsResponse,
   DocumentRecord,
   DocumentUploadResponse,
@@ -23,6 +24,8 @@ import type {
   ParseAllResponse,
   ParseDocumentResponse,
   PriorYearReturnRecord,
+  ResolveDuplicatesRequest,
+  ResolveDuplicatesResponse,
   RsuGrantRecord,
   RsuVestRecord,
   SyncRunResult,
@@ -231,6 +234,23 @@ export async function updateDocumentTaxYear(
       body: JSON.stringify({ tax_year: taxYear }),
     },
   );
+}
+
+export async function listDocumentDuplicates(
+  taxYear?: number | null,
+): Promise<DocumentDuplicatesResponse> {
+  const params = new URLSearchParams();
+  if (typeof taxYear === 'number' && Number.isInteger(taxYear)) {
+    params.set('tax_year', String(taxYear));
+  }
+  const qs = params.toString();
+  return request<DocumentDuplicatesResponse>(`/api/documents/duplicates${qs ? `?${qs}` : ''}`);
+}
+
+export async function resolveDocumentDuplicates(
+  payload: ResolveDuplicatesRequest,
+): Promise<ResolveDuplicatesResponse> {
+  return postJson<ResolveDuplicatesResponse>('/api/documents/duplicates/resolve', payload);
 }
 
 export async function uploadDocument(file: File, taxYear: number): Promise<DocumentUploadResponse> {

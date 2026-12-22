@@ -156,6 +156,10 @@ export default function DocumentList({
                     )}
                     {doc.status === 'archived_missing_in_nextcloud' ? (
                       <span className="badge badge-archived">Archived</span>
+                    ) : doc.status === 'archived_duplicate' ? (
+                      <span className="badge badge-warning badge-dup-archived">
+                        Duplicate Archived
+                      </span>
                     ) : null}
                   </div>
                   <div className="sync-meta-line">

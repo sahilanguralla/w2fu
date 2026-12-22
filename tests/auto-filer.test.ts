@@ -904,6 +904,9 @@ describe('SyncServiceAutoParseHookTests', () => {
       async reconcileYear() {
         return { statusUpdates: new Map(), warnings: [], metrics: {} };
       },
+      async detectDuplicateDocuments() {
+        return { groups: [], total_groups: 0, total_duplicate_documents: 0 };
+      },
     };
     const svcErr = new SyncService(db, nc, cache, {
       parseService: failingParse,

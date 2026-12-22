@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.base.json tsconfig.server.json tsconfig.frontend.json ./
 COPY shared/ ./shared/
+COPY scripts/ ./scripts/
 COPY src/ ./src/
 COPY frontend/ ./frontend/
 COPY static/ ./static/
@@ -27,6 +28,8 @@ RUN npm ci --omit=dev --ignore-scripts \
 COPY --from=builder /build/dist ./dist
 COPY static/ ./static/
 COPY --from=builder /build/static/ui.js ./static/ui.js
+COPY --from=builder /build/static/fomantic.css ./static/fomantic.css
+COPY --from=builder /build/static/fonts ./static/fonts
 COPY src/migrations/ ./src/migrations/
 
 EXPOSE 8080

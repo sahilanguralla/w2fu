@@ -3,6 +3,7 @@ import type {
   AccountRecord,
   DocumentPageRecord,
   DocumentRecord,
+  DuplicateResolveAction,
   EstimatedPaymentRecord,
   ExtractionStatus,
   HouseholdSettings,
@@ -287,6 +288,7 @@ export class FakeDatabase implements DatabasePort {
       parse_status: 'pending',
       parse_metadata_json: {},
       parsed_at: null,
+      duplicate_of_document_id: null,
       created_at: now,
       updated_at: now,
     };
@@ -1217,5 +1219,204 @@ export class FakeDatabase implements DatabasePort {
       clone(payload) as unknown as Record<string, unknown>,
     );
     return clone(this.householdSettings);
+  }
+
+  async resolveDuplicateDocuments(opts: {
+    canonicalDocumentId: string;
+    duplicateDocumentIds: string[];
+    action: DuplicateResolveAction;
+    userId: number | null;
+    reason?: string;
+  }): Promise<{
+    processedDocumentIds: string[];
+    preservedOverridesCount: number;
+    affectedTaxYears: number[];
+  }> {
+    if (!UUID_RE.test(opts.canonicalDocumentId)) {
+      throw new Error('Invalid canonical document UUID');
+    }
+    const canonical =
+      this.documents.get(opts.canonicalDocumentId.toLowerCase()) ??
+      this.documents.get(opts.canonicalDocumentId);
+    if (!canonical || canonical.status !== 'active') {
+      throw new Error('Canonical document not found or not active');
+    }
+
+    const now = new Date().toISOString();
+    const affectedYears = new Set<number>();
+    if (canonical.tax_year !== null && canonical.tax_year !== undefined) {
+      affectedYears.add(canonical.tax_year);
+    }
+
+    const canonicalItems = Array.from(this.lineItems.values()).filter(
+      (li) => li.document_id === canonical.id,
+    );
+    const matchKeyFor = (li: LineItemRecord): string =>
+      [
+        li.amount_scope,
+        li.original_category ?? li.category,
+        li.label.trim().toLowerCase(),
+        String(li.original_amount_cents ?? li.amount_cents),
+        li.pay_period_start ?? '',
+        li.pay_period_end ?? '',
+        li.statement_date ?? '',
+      ].join('\0');
+
+    const canonicalByKey = new Map<string, LineItemRecord[]>();
+    for (const cli of canonicalItems) {
+      const k = matchKeyFor(cli);
+      const bucket = canonicalByKey.get(k);
+      if (bucket) bucket.push(cli);
+      else canonicalByKey.set(k, [cli]);
+    }
+
+    const processedDocumentIds: string[] = [];
+    let preservedOverridesCount = 0;
+    const user = opts.userId !== null ? this.usersById.get(opts.userId) : undefined;
+    const reasonText = opts.reason?.trim() || 'Resolved duplicate document';
+
+    for (const rawDupId of opts.duplicateDocumentIds) {
+      if (!UUID_RE.test(rawDupId)) continue;
+      const dup = this.documents.get(rawDupId.toLowerCase()) ?? this.documents.get(rawDupId);
+      if (!dup || dup.id === canonical.id) continue;
+
+      if (dup.tax_year !== null && dup.tax_year !== undefined) {
+        affectedYears.add(dup.tax_year);
+      }
+
+      const dupItems = Array.from(this.lineItems.values()).filter(
+        (li) => li.document_id === dup.id,
+      );
+      const usedCanonicalIds = new Set<number>();
+
+      for (const dItem of dupItems) {
+        const auditRows = this.lineItemAudit.filter((a) => a.line_item_id === dItem.id);
+        const hasOverride =
+          dItem.confidence_status === 'overridden' ||
+          dItem.confidence_status === 'excluded' ||
+          auditRows.length > 0;
+        if (!hasOverride) continue;
+
+        const candidates = canonicalByKey.get(matchKeyFor(dItem)) ?? [];
+        const target = candidates.find((c) => !usedCanonicalIds.has(c.id)) ?? null;
+
+        if (target) {
+          usedCanonicalIds.add(target.id);
+          const beforeSnapshot = {
+            amount_cents: target.amount_cents,
+            category: target.category,
+            taxable_fed: target.taxable_fed,
+            taxable_ca: target.taxable_ca,
+            taxable_ny: target.taxable_ny,
+            taxable_fica: target.taxable_fica,
+            confidence_status: target.confidence_status,
+            reconciliation_status: target.reconciliation_status,
+          };
+
+          if (
+            target.confidence_status !== 'overridden' &&
+            target.confidence_status !== 'excluded'
+          ) {
+            if (target.original_amount_cents === null) {
+              target.original_amount_cents = target.amount_cents;
+            }
+            if (target.original_category === null) {
+              target.original_category = target.category;
+            }
+            target.amount_cents = dItem.amount_cents;
+            target.category = dItem.category;
+            target.taxable_fed = dItem.taxable_fed;
+            target.taxable_ca = dItem.taxable_ca;
+            target.taxable_ny = dItem.taxable_ny;
+            target.taxable_fica = dItem.taxable_fica;
+            target.confidence_status = dItem.confidence_status;
+            target.reconciliation_status = dItem.reconciliation_status;
+            target.reconciliation_note = dItem.reconciliation_note;
+            target.updated_at = now;
+          }
+
+          for (const a of auditRows) {
+            a.line_item_id = target.id;
+          }
+          this.lineItemAudit.push({
+            id: this.nextAuditId++,
+            line_item_id: target.id,
+            user_id: opts.userId,
+            username: user?.username ?? null,
+            action: 'dedup_merge',
+            before_json: beforeSnapshot,
+            after_json: {
+              amount_cents: target.amount_cents,
+              category: target.category,
+              taxable_fed: target.taxable_fed,
+              taxable_ca: target.taxable_ca,
+              taxable_ny: target.taxable_ny,
+              taxable_fica: target.taxable_fica,
+              confidence_status: target.confidence_status,
+              reconciliation_status: target.reconciliation_status,
+              merged_from_document_id: dup.id,
+            },
+            reason: stripNul(reasonText),
+            created_at: now,
+          });
+          preservedOverridesCount += 1;
+        } else {
+          dItem.document_id = canonical.id;
+          dItem.updated_at = now;
+          this.lineItemAudit.push({
+            id: this.nextAuditId++,
+            line_item_id: dItem.id,
+            user_id: opts.userId,
+            username: user?.username ?? null,
+            action: 'dedup_merge',
+            before_json: { document_id: dup.id },
+            after_json: { document_id: canonical.id },
+            reason: stripNul(reasonText),
+            created_at: now,
+          });
+          preservedOverridesCount += 1;
+        }
+      }
+
+      for (const vest of this.rsuVests.values()) {
+        if (vest.reconciled_document_id === dup.id) {
+          vest.reconciled_document_id = canonical.id;
+          vest.updated_at = now;
+        }
+      }
+      for (const pyr of this.priorYearReturns.values()) {
+        if (pyr.source_document_id === dup.id) {
+          pyr.source_document_id = canonical.id;
+          pyr.updated_at = now;
+        }
+      }
+
+      if (opts.action === 'archive') {
+        dup.status = 'archived_duplicate';
+        dup.duplicate_of_document_id = canonical.id;
+        dup.parse_metadata_json = {
+          ...(dup.parse_metadata_json ?? {}),
+          duplicate_of_document_id: canonical.id,
+          duplicate_resolved_reason: stripNul(reasonText),
+          duplicate_resolved_at: now,
+        };
+        dup.updated_at = now;
+      } else {
+        for (const [itemId, li] of this.lineItems.entries()) {
+          if (li.document_id === dup.id) {
+            this.lineItems.delete(itemId);
+          }
+        }
+        this.documentPages.delete(dup.id);
+        this.documents.delete(dup.id);
+      }
+      processedDocumentIds.push(dup.id);
+    }
+
+    return {
+      processedDocumentIds,
+      preservedOverridesCount,
+      affectedTaxYears: Array.from(affectedYears).sort((a, b) => a - b),
+    };
   }
 }

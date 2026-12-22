@@ -11,12 +11,15 @@ import {
   NextcloudError,
   inferTaxYearFromPath,
 } from '../src/nextcloud-client.js';
+import { ParseService, computeTextFingerprint } from '../src/parse-service.js';
+import { ParserRegistry } from '../src/parsers/registry.js';
 import { PdfValidationError, SafePdfCache, inspectPdfBytes } from '../src/pdf-inspector.js';
 import { SyncService } from '../src/sync-service.js';
 import { FakeDatabase } from './helpers/fake-db.js';
 import {
   makeBlankPdfBytes,
   makeEncryptedPdfBytes,
+  makeMultilinePdfBytes,
   makeTextPdfBytes,
 } from './helpers/pdf-fixtures.js';
 
@@ -511,5 +514,189 @@ describe('SyncServiceTests', () => {
     assert.equal(sanitized.includes(b64Pw.slice(0, 6)), false);
     assert.ok(sanitized.includes('[REDACTED]'));
     assert.equal(sanitized, `${prefix}[REDACTED] end`.slice(0, 400));
+  });
+
+  it('detects semantic duplicates for re-saved PDFs and preserves exact SHA-256 dedup', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    const payslipLines = [
+      'Company: Acme Corp',
+      'Name: Primary Earner',
+      'Pay Period Begin: 02/01/2026',
+      'Pay Period End: 02/15/2026',
+      'Check Date: 02/15/2026',
+      'Earnings',
+      'Description Dates Hours Rate Amount YTD',
+      'Salary Pay 02/01/2026 - 02/15/2026 80 62.50 5,000.00 15,000.00',
+      'Employee Taxes',
+      'Description Amount YTD',
+      'Federal Withholding 900.00 2,700.00',
+      'Work - CA 350.00 1,050.00',
+      'OASDI 310.00 930.00',
+      'Medicare 72.50 217.50',
+      'Summary',
+      'Current Gross Pay 5,000.00 Net Pay 3,367.50',
+    ];
+
+    const pdf1 = makeMultilinePdfBytes(payslipLines);
+    const pdf2Resaved = makeMultilinePdfBytes([
+      ...payslipLines,
+      'Printed Copy Timestamp: 2026-02-20',
+    ]);
+    assert.notEqual(
+      crypto.createHash('sha256').update(pdf1).digest('hex'),
+      crypto.createHash('sha256').update(pdf2Resaved).digest('hex'),
+    );
+
+    const first = await svcWithParse.uploadFromUi('payslip_feb.pdf', pdf1, 2026);
+    assert.equal(first.duplicate, false);
+    assert.equal(first.semantic_duplicate_of, null);
+
+    // Exact SHA-256 re-upload still returns duplicate: true
+    const exactDup = await svcWithParse.uploadFromUi('payslip_feb_exact.pdf', pdf1, 2026);
+    assert.equal(exactDup.duplicate, true);
+    assert.equal(exactDup.id, first.id);
+
+    // Re-saved PDF with different SHA-256 is flagged via semantic_duplicate_of
+    const resaved = await svcWithParse.uploadFromUi('payslip_feb_resaved.pdf', pdf2Resaved, 2026);
+    assert.equal(resaved.duplicate, false);
+    assert.notEqual(resaved.id, first.id);
+    assert.equal(resaved.semantic_duplicate_of, first.id);
+
+    const dupReport = await parseService.detectDuplicateDocuments({ taxYear: 2026 });
+    assert.equal(dupReport.total_groups, 1);
+    assert.equal(dupReport.total_duplicate_documents, 1);
+    assert.equal(dupReport.groups[0]!.match_type, 'semantic_record');
+    assert.equal(dupReport.groups[0]!.canonical.id, first.id);
+    assert.equal(dupReport.groups[0]!.duplicates[0]!.id, resaved.id);
+  });
+
+  it('does NOT flag distinct same-period ad-hoc bonus or RSU checks as duplicates', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    const regularCheck = makeMultilinePdfBytes([
+      'Company: Acme Corp',
+      'Name: Primary Earner',
+      'Pay Period Begin: 02/01/2026',
+      'Pay Period End: 02/15/2026',
+      'Check Date: 02/15/2026',
+      'Earnings',
+      'Description Dates Hours Rate Amount YTD',
+      'Salary Pay 02/01/2026 - 02/15/2026 80 62.50 5,000.00 15,000.00',
+      'Employee Taxes',
+      'Description Amount YTD',
+      'Federal Withholding 900.00 2,700.00',
+      'Summary',
+      'Current Gross Pay 5,000.00 Net Pay 4,100.00',
+    ]);
+
+    const bonusCheckSamePeriod = makeMultilinePdfBytes([
+      'Company: Acme Corp',
+      'Name: Primary Earner',
+      'Pay Period Begin: 02/01/2026',
+      'Pay Period End: 02/15/2026',
+      'Check Date: 02/18/2026',
+      'Earnings',
+      'Description Dates Hours Rate Amount YTD',
+      'Bonus Pay 02/01/2026 - 02/15/2026 0 0.00 8,000.00 8,000.00',
+      'Employee Taxes',
+      'Description Amount YTD',
+      'Federal Withholding 1,760.00 4,460.00',
+      'Summary',
+      'Current Gross Pay 8,000.00 Net Pay 6,240.00',
+    ]);
+
+    const doc1 = await svcWithParse.uploadFromUi('regular_feb15.pdf', regularCheck, 2026);
+    const doc2 = await svcWithParse.uploadFromUi('bonus_feb18.pdf', bonusCheckSamePeriod, 2026);
+
+    assert.equal(doc1.semantic_duplicate_of, null);
+    assert.equal(doc2.semantic_duplicate_of, null);
+
+    const dupReport = await parseService.detectDuplicateDocuments({ taxYear: 2026 });
+    assert.equal(dupReport.total_groups, 0);
+    assert.equal(dupReport.total_duplicate_documents, 0);
+  });
+
+  it('does NOT flag scanned or empty PDFs as duplicates', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    assert.equal(
+      computeTextFingerprint([{ page_number: 1, raw_text: '   too short   ', tables_json: [] }]),
+      null,
+    );
+
+    const scan1 = await svcWithParse.uploadFromUi('scan_one.pdf', makeBlankPdfBytes(1), 2026);
+    const scan2 = await svcWithParse.uploadFromUi('scan_two.pdf', makeBlankPdfBytes(2), 2026);
+
+    assert.equal(scan1.text_char_count, 0);
+    assert.equal(scan2.text_char_count, 0);
+    assert.equal(scan1.semantic_duplicate_of, null);
+    assert.equal(scan2.semantic_duplicate_of, null);
+
+    const dupReport = await parseService.detectDuplicateDocuments({ taxYear: 2026 });
+    assert.equal(dupReport.total_groups, 0);
+    assert.equal(dupReport.total_duplicate_documents, 0);
+  });
+
+  it('Nextcloud re-sync does NOT un-archive documents marked archived_duplicate', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    const text =
+      'Annual Brokerage Consolidated Tax Statement 2026 Account Ending 9876 Total Dividends 1,234.56';
+    const pdf1 = makeTextPdfBytes(text);
+    const pdf2 = Buffer.concat([pdf1, Buffer.from('% resaved copy\n', 'latin1')]);
+
+    nc.addEntry('/Taxes/2026/stmt_a.pdf', pdf1, { etag: '"e-a1"' });
+    nc.addEntry('/Taxes/2026/stmt_b.pdf', pdf2, { etag: '"e-b1"' });
+
+    const initialSync = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(initialSync.added, 2);
+
+    const docA = await db.getDocumentByNextcloudPath('/Taxes/2026/stmt_a.pdf');
+    const docB = await db.getDocumentByNextcloudPath('/Taxes/2026/stmt_b.pdf');
+    assert.ok(docA && docB);
+
+    await db.resolveDuplicateDocuments({
+      canonicalDocumentId: docA.id,
+      duplicateDocumentIds: [docB.id],
+      action: 'archive',
+      userId: null,
+      reason: 'Archived duplicate in test',
+    });
+    assert.equal((await db.getDocument(docB.id))!.status, 'archived_duplicate');
+
+    // Re-sync with unchanged etag: must remain archived_duplicate and not download
+    nc.downloadCalls.length = 0;
+    const resyncSameEtag = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(resyncSameEtag.status, 'success');
+    assert.equal(resyncSameEtag.unchanged, 2);
+    assert.equal(nc.downloadCalls.length, 0);
+    assert.equal((await db.getDocument(docB.id))!.status, 'archived_duplicate');
+
+    // Re-sync after etag changes (or file moved) for same SHA-256: must still stay archived_duplicate
+    nc.moveEntry('/Taxes/2026/stmt_b.pdf', '/Taxes/2026/stmt_b_moved.pdf');
+    const resyncChangedEtag = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(resyncChangedEtag.status, 'success');
+    assert.equal(resyncChangedEtag.deduplicated, 1);
+    const refreshedB = await db.getDocument(docB.id);
+    assert.ok(refreshedB !== null);
+    assert.equal(refreshedB.status, 'archived_duplicate');
+    assert.equal(refreshedB.duplicate_of_document_id, docA.id);
   });
 });

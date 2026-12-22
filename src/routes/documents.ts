@@ -1,7 +1,11 @@
 import Busboy from 'busboy';
 import type { Request } from 'express';
 import { Router } from 'express';
-import type { DocumentStatus } from '../../shared/types.js';
+import type {
+  DocumentStatus,
+  DuplicateResolveAction,
+  ResolveDuplicatesResponse,
+} from '../../shared/types.js';
 import { NextcloudConflictError, NextcloudError } from '../nextcloud-client.js';
 import { MAX_PDF_BYTES, PdfValidationError } from '../pdf-inspector.js';
 import { maskPii, maskPiiInTables } from '../security.js';
@@ -17,7 +21,11 @@ import {
   wrapAsync,
 } from './context.js';
 
-const ALLOWED_DOC_STATUSES = new Set<string>(['active', 'archived_missing_in_nextcloud']);
+const ALLOWED_DOC_STATUSES = new Set<string>([
+  'active',
+  'archived_missing_in_nextcloud',
+  'archived_duplicate',
+]);
 
 interface MultipartUploadResult {
   filename: string;
@@ -331,6 +339,150 @@ export function createDocumentsRouter(ctx: AppContext): Router {
         useLlm: Boolean(payload.use_llm ?? false),
       });
       sendJson(res, result);
+    }),
+  );
+
+  router.get(
+    '/api/documents/duplicates',
+    wrapAsync(async (req, res) => {
+      const rawYear = typeof req.query.tax_year === 'string' ? req.query.tax_year.trim() : '';
+      let taxYear: number | null = null;
+      if (rawYear) {
+        if (!/^-?\d+$/.test(rawYear)) {
+          sendJson(res, { error: 'Invalid tax_year parameter' }, 400);
+          return;
+        }
+        taxYear = Number(rawYear);
+        if (taxYear < 2000 || taxYear > 2099) {
+          sendJson(res, { error: 'tax_year must be between 2000 and 2099' }, 400);
+          return;
+        }
+      }
+
+      const report = await ctx.parseService.detectDuplicateDocuments({ taxYear });
+      sendJson(res, report);
+    }),
+  );
+
+  router.post(
+    '/api/documents/duplicates/resolve',
+    wrapAsync(async (req, res) => {
+      const payload = await readJsonBody(req, res);
+      if (payload === null) return;
+
+      const canonicalDocumentId =
+        typeof payload.canonical_document_id === 'string'
+          ? parseUuid(payload.canonical_document_id)
+          : null;
+      if (!canonicalDocumentId) {
+        sendJson(res, { error: 'Invalid canonical_document_id' }, 400);
+        return;
+      }
+
+      if (
+        !Array.isArray(payload.duplicate_document_ids) ||
+        payload.duplicate_document_ids.length === 0
+      ) {
+        sendJson(res, { error: 'duplicate_document_ids must be a non-empty array of UUIDs' }, 400);
+        return;
+      }
+
+      const duplicateDocumentIds: string[] = [];
+      const seenDupIds = new Set<string>();
+      for (const rawId of payload.duplicate_document_ids) {
+        const parsed = typeof rawId === 'string' ? parseUuid(rawId) : null;
+        if (!parsed) {
+          sendJson(res, { error: 'duplicate_document_ids contains an invalid UUID' }, 400);
+          return;
+        }
+        if (parsed === canonicalDocumentId) {
+          sendJson(
+            res,
+            { error: 'duplicate_document_ids cannot include canonical_document_id' },
+            400,
+          );
+          return;
+        }
+        if (seenDupIds.has(parsed)) {
+          sendJson(res, { error: 'duplicate_document_ids must contain unique UUIDs' }, 400);
+          return;
+        }
+        seenDupIds.add(parsed);
+        duplicateDocumentIds.push(parsed);
+      }
+
+      if (payload.action !== 'archive' && payload.action !== 'remove') {
+        sendJson(res, { error: "action must be 'archive' or 'remove'" }, 400);
+        return;
+      }
+      const action: DuplicateResolveAction = payload.action;
+
+      let reason: string | undefined;
+      if (payload.reason !== undefined && payload.reason !== null) {
+        if (typeof payload.reason !== 'string') {
+          sendJson(res, { error: 'reason must be a string' }, 400);
+          return;
+        }
+        if (payload.reason.length > 500) {
+          sendJson(res, { error: 'reason must be at most 500 characters' }, 400);
+          return;
+        }
+        reason = payload.reason;
+      }
+
+      const dupReport = await ctx.parseService.detectDuplicateDocuments({});
+      const matchingGroup = dupReport.groups.find((group) => {
+        const memberIds = new Set([group.canonical.id, ...group.duplicates.map((d) => d.id)]);
+        return memberIds.has(canonicalDocumentId);
+      });
+      if (!matchingGroup) {
+        sendJson(
+          res,
+          { error: 'canonical_document_id does not belong to a verified duplicate group' },
+          409,
+        );
+        return;
+      }
+
+      const groupMemberIds = new Set([
+        matchingGroup.canonical.id,
+        ...matchingGroup.duplicates.map((d) => d.id),
+      ]);
+      const hasUnverified = duplicateDocumentIds.some((id) => !groupMemberIds.has(id));
+      if (hasUnverified) {
+        sendJson(
+          res,
+          {
+            error:
+              'One or more duplicate_document_ids are not verified duplicates of canonical_document_id',
+          },
+          409,
+        );
+        return;
+      }
+
+      const resolved = await ctx.db.resolveDuplicateDocuments({
+        canonicalDocumentId,
+        duplicateDocumentIds,
+        action,
+        userId: req.session?.user_id ?? null,
+        reason,
+      });
+
+      const reconciledYears: number[] = [];
+      for (const yr of resolved.affectedTaxYears) {
+        await ctx.parseService.reconcileYear(yr);
+        reconciledYears.push(yr);
+      }
+
+      const response: ResolveDuplicatesResponse = {
+        action,
+        canonical_document_id: canonicalDocumentId,
+        processed_document_ids: resolved.processedDocumentIds,
+        preserved_overrides_count: resolved.preservedOverridesCount,
+        reconciled_years: reconciledYears,
+      };
+      sendJson(res, response);
     }),
   );
 

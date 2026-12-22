@@ -222,7 +222,7 @@ export class SyncService implements SyncServicePort {
     const existingByPath = await this.db.getDocumentByNextcloudPath(entry.fullPath);
     if (
       existingByPath !== null &&
-      existingByPath.status === 'active' &&
+      (existingByPath.status === 'active' || existingByPath.status === 'archived_duplicate') &&
       Boolean(entry.etag) &&
       existingByPath.nextcloud_etag === entry.etag
     ) {
@@ -235,6 +235,28 @@ export class SyncService implements SyncServicePort {
 
     const existingBySha = await this.db.getDocumentBySha256(sha256);
     const cacheFilename = await this.resolveCacheFilename(existingBySha, rawBytes);
+
+    if (existingBySha !== null && existingBySha.status === 'archived_duplicate') {
+      await this.db.upsertDocument({
+        sha256,
+        nextcloud_path: entry.fullPath,
+        nextcloud_etag: entry.etag,
+        original_filename: entry.filename,
+        cache_filename: cacheFilename,
+        size_bytes: rawBytes.length,
+        tax_year: entry.taxYear,
+        folder_path: entry.folderPath,
+        source: existingBySha.source ?? 'nextcloud',
+        status: 'archived_duplicate',
+        extraction_status: existingBySha.extraction_status ?? 'pending',
+        page_count: existingBySha.page_count ?? 0,
+        text_char_count: existingBySha.text_char_count ?? 0,
+        extraction_error: existingBySha.extraction_error,
+        last_synced_at: new Date(),
+      });
+      stats.deduplicated += 1;
+      return;
+    }
 
     if (existingBySha !== null) {
       const needsExtraction = !COMPLETED_EXTRACTION_STATUSES.has(existingBySha.extraction_status);
@@ -474,6 +496,7 @@ export class SyncService implements SyncServicePort {
       inspection,
     });
 
+    let semanticDuplicateOf: string | null = null;
     if (this.parseService !== null) {
       const [parsedOk, resolvedYr] = await this.autoParseDocument(doc.id, doc.tax_year ?? taxYear);
       if (parsedOk && resolvedYr !== null) {
@@ -486,6 +509,30 @@ export class SyncService implements SyncServicePort {
         }
       }
       doc = (await this.db.getDocument(doc.id)) ?? doc;
+      if (parsedOk) {
+        try {
+          const dupReport = await this.parseService.detectDuplicateDocuments({
+            taxYear: doc.tax_year ?? taxYear,
+          });
+          for (const group of dupReport.groups) {
+            const members = [group.canonical, ...group.duplicates];
+            if (members.some((m) => m.id === doc.id)) {
+              const other =
+                group.canonical.id !== doc.id
+                  ? group.canonical
+                  : (group.duplicates.find((d) => d.id !== doc.id) ?? null);
+              if (other) {
+                semanticDuplicateOf = other.id;
+              }
+              break;
+            }
+          }
+        } catch (err) {
+          console.warn(
+            `Non-fatal duplicate detection failed after upload for document ${doc.id}: ${this.sanitize(formatError(err))}`,
+          );
+        }
+      }
     }
 
     if (this.autoFiler !== null && this.autoFileOnSync) {
@@ -497,7 +544,7 @@ export class SyncService implements SyncServicePort {
       }
     }
 
-    return { ...doc, duplicate: false };
+    return { ...doc, duplicate: false, semantic_duplicate_of: semanticDuplicateOf };
   }
 
   async reextractDocument(docId: string): Promise<DocumentRecord> {

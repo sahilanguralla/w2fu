@@ -6,6 +6,7 @@ import type {
   DocumentRecord,
   DocumentSource,
   DocumentStatus,
+  DuplicateResolveAction,
   ExtractionStatus,
   GrantOwnerRole,
   HouseholdSettings,
@@ -325,6 +326,17 @@ export interface DatabasePort {
     docId: string,
     opts: UpdateDocumentPathInput,
   ): Promise<DocumentRecord | null>;
+  resolveDuplicateDocuments(opts: {
+    canonicalDocumentId: string;
+    duplicateDocumentIds: string[];
+    action: DuplicateResolveAction;
+    userId: number | null;
+    reason?: string;
+  }): Promise<{
+    processedDocumentIds: string[];
+    preservedOverridesCount: number;
+    affectedTaxYears: number[];
+  }>;
 
   createSyncRun(trigger: string): Promise<number>;
   finishSyncRun(

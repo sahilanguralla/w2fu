@@ -107,8 +107,113 @@ function periodKey(item: LineItemRecord, doc: DocumentRecord): string {
     return `${start}\0${end}`;
   }
   const meta = doc.parse_metadata_json ?? {};
-  const lbl = String(meta.pay_period_label ?? doc.id ?? '');
+  const lbl = String(meta.pay_period_label ?? end ?? doc.id ?? '');
   return `${lbl}\0${lbl}`;
+}
+
+function compareLex(a: string, b: string): number {
+  return a > b ? 1 : a < b ? -1 : 0;
+}
+
+function normalizeLabel(label: unknown): string {
+  return String(label ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+type PayoutKind = 'regular' | 'bonus' | 'supplemental' | 'rsu' | 'off_cycle';
+
+const BONUS_KIND_RE = /\b(bonus|award|spot|sign-?on|commission|lump[\s-]+sum)\b/i;
+const SUPPLEMENTAL_KIND_RE =
+  /\b(supplemental|retro(?:active)?|overtime|reimbursement|stipend|severance|relocation|differential|vacation)\b/i;
+const RSU_KIND_RE = /\b(rsu|restricted\s+stock)\b/i;
+const OFF_CYCLE_KIND_RE = /\b(off[- ]?cycle|ad[- ]?hoc)\b/i;
+const REGULAR_KIND_RE = /\b(salary|regular|flex\s+cash|coben\s+cash)\b/i;
+
+function inferPayoutKind(doc: DocumentRecord, items: LineItemRecord[]): PayoutKind {
+  const meta = doc.parse_metadata_json ?? {};
+  const metaKindRaw = String(meta.payout_kind ?? meta.pay_type ?? meta.check_type ?? '').trim();
+  if (metaKindRaw) {
+    if (RSU_KIND_RE.test(metaKindRaw)) return 'rsu';
+    if (BONUS_KIND_RE.test(metaKindRaw)) return 'bonus';
+    if (OFF_CYCLE_KIND_RE.test(metaKindRaw)) return 'off_cycle';
+    if (SUPPLEMENTAL_KIND_RE.test(metaKindRaw)) return 'supplemental';
+    if (REGULAR_KIND_RE.test(metaKindRaw)) return 'regular';
+  }
+
+  let hasRegular = false;
+  let hasRsu = false;
+  let hasBonus = false;
+  let hasOffCycle = false;
+  let hasSupplemental = false;
+
+  for (const item of items) {
+    const scope = String(item.amount_scope || 'period');
+    if (scope !== 'period') continue;
+    const cat = String(item.category || '');
+    const lbl = String(item.label || '');
+    if (cat === 'rsu_income' || (cat === 'wage_regular' && RSU_KIND_RE.test(lbl))) {
+      hasRsu = true;
+      continue;
+    }
+    if (cat !== 'wage_regular' && cat !== 'wage_imputed') continue;
+    if (BONUS_KIND_RE.test(lbl)) {
+      hasBonus = true;
+    } else if (OFF_CYCLE_KIND_RE.test(lbl)) {
+      hasOffCycle = true;
+    } else if (SUPPLEMENTAL_KIND_RE.test(lbl)) {
+      hasSupplemental = true;
+    } else if (cat === 'wage_regular' && REGULAR_KIND_RE.test(lbl)) {
+      hasRegular = true;
+    }
+  }
+
+  if (hasRegular) return 'regular';
+  if (hasRsu) return 'rsu';
+  if (hasBonus) return 'bonus';
+  if (hasOffCycle) return 'off_cycle';
+  if (hasSupplemental) return 'supplemental';
+  return 'regular';
+}
+
+function buildLineItemSignature(items: LineItemRecord[]): string {
+  const parts = items.map(
+    (it) =>
+      `${String(it.amount_scope || 'period')}\0${String(it.category || '')}\0${normalizeLabel(it.label)}\0${Number(it.amount_cents || 0)}`,
+  );
+  parts.sort(compareLex);
+  return parts.join('\n');
+}
+
+function docPeriodKey(items: LineItemRecord[], doc: DocumentRecord): string {
+  for (const item of items) {
+    const start = toDateIso(item.pay_period_start);
+    const end = toDateIso(item.pay_period_end);
+    if (start && end) {
+      return `${start}\0${end}`;
+    }
+  }
+  const meta = doc.parse_metadata_json ?? {};
+  if (meta.pay_period_label) {
+    const lbl = String(meta.pay_period_label);
+    return `${lbl}\0${lbl}`;
+  }
+  const firstItem = items[0];
+  return firstItem ? periodKey(firstItem, doc) : `${doc.id}\0${doc.id}`;
+}
+
+function docStatementDate(items: LineItemRecord[], doc: DocumentRecord): string {
+  let maxDate: string | null = null;
+  for (const item of items) {
+    const d = toDateIso(item.statement_date);
+    if (d !== null && (maxDate === null || d > maxDate)) {
+      maxDate = d;
+    }
+  }
+  if (maxDate !== null) return maxDate;
+  const meta = doc.parse_metadata_json ?? {};
+  return toDateIso(meta.statement_date) ?? '';
 }
 
 /**
@@ -238,22 +343,170 @@ export function reconcileTaxYear(
     }
   }
 
-  // 3a. YTD Payslips (Workday): W-2 > latest YTD > older YTD / period rows
+  // 3a. YTD Payslips (Workday): W-2 > latest YTD snapshot > older YTD / period rows
   for (const { owner, docs: groupDocs } of ytdPayslipGroups.values()) {
-    let latestDocId: string | null = null;
-    let latestEnd: string | null = null;
+    interface YtdSnapshot {
+      key: string;
+      docId: string;
+      payPeriodEnd: string;
+      statementDate: string;
+      periodDate: string;
+      hasYtdItems: boolean;
+      ytdTaxableWages: number;
+      ytdTaxesWithheld: number;
+      items: LineItemRecord[];
+    }
+
+    // Group non-excluded items by (docId, payPeriodEnd, statementDate), splitting by page_number
+    // ONLY if multiple distinct pages in the same (docId, payPeriodEnd, statementDate) each emit
+    // cumulative YTD wage/tax summary lines (i.e., two distinct checks in one PDF with identical dates).
+    const rawBuckets = new Map<
+      string,
+      { docId: string; payPeriodEnd: string; statementDate: string; items: LineItemRecord[] }
+    >();
+
     for (const doc of groupDocs) {
-      for (const item of itemsByDoc.get(String(doc.id)) ?? []) {
-        const end = toDateIso(item.pay_period_end) ?? toDateIso(item.statement_date);
-        if (end && (latestEnd === null || end > latestEnd)) {
-          latestEnd = end;
-          latestDocId = String(doc.id);
+      const docId = String(doc.id);
+      for (const item of itemsByDoc.get(docId) ?? []) {
+        const itemId = Number(item.id);
+        if (statusUpdates.get(itemId)?.[0].startsWith('excluded')) continue;
+        const pEnd = toDateIso(item.pay_period_end) ?? '';
+        const sDate = toDateIso(item.statement_date) ?? '';
+        const rKey = `${docId}\0${pEnd}\0${sDate}`;
+        const existing = rawBuckets.get(rKey);
+        if (existing) {
+          existing.items.push(item);
+        } else {
+          rawBuckets.set(rKey, { docId, payPeriodEnd: pEnd, statementDate: sDate, items: [item] });
         }
       }
     }
-    if (latestEnd && owner === 'user') {
-      if (latestPrimaryYtdEndDate === null || latestEnd > latestPrimaryYtdEndDate) {
-        latestPrimaryYtdEndDate = latestEnd;
+
+    const snapshots: YtdSnapshot[] = [];
+    const itemToSnapKey = new Map<number, string>();
+
+    const addSnapshot = (
+      key: string,
+      docId: string,
+      payPeriodEnd: string,
+      statementDate: string,
+      snapItems: LineItemRecord[],
+    ) => {
+      let hasYtdItems = false;
+      let fedWagesYtd = 0;
+      let medWagesYtd = 0;
+      let oasdiWagesYtd = 0;
+      let earningsYtd = 0;
+      let taxesWithheldYtd = 0;
+
+      for (const it of snapItems) {
+        itemToSnapKey.set(Number(it.id), key);
+        if (String(it.amount_scope || 'period') !== 'ytd') continue;
+        hasYtdItems = true;
+        const cat = String(it.category || '');
+        const amt = Number(it.amount_cents || 0);
+        if (cat === 'taxable_wages_fed') {
+          fedWagesYtd += amt;
+        } else if (cat === 'taxable_wages_medicare') {
+          medWagesYtd += amt;
+        } else if (cat === 'taxable_wages_oasdi') {
+          oasdiWagesYtd += amt;
+        } else if (cat === 'wage_regular' || cat === 'rsu_income' || cat === 'wage_imputed') {
+          earningsYtd += amt;
+        }
+        if (cat.startsWith('withholding_')) {
+          taxesWithheldYtd += amt;
+        }
+      }
+
+      const ytdTaxableWages =
+        fedWagesYtd > 0
+          ? fedWagesYtd
+          : medWagesYtd > 0
+            ? medWagesYtd
+            : oasdiWagesYtd > 0
+              ? oasdiWagesYtd
+              : earningsYtd;
+
+      snapshots.push({
+        key,
+        docId,
+        payPeriodEnd,
+        statementDate,
+        periodDate: payPeriodEnd || statementDate,
+        hasYtdItems,
+        ytdTaxableWages,
+        ytdTaxesWithheld: taxesWithheldYtd,
+        items: snapItems,
+      });
+    };
+
+    for (const [rKey, bucket] of rawBuckets.entries()) {
+      const ytdFedPages = new Set<number>();
+      const ytdMedPages = new Set<number>();
+      const ytdFedWhPages = new Set<number>();
+      for (const it of bucket.items) {
+        if (String(it.amount_scope || 'period') !== 'ytd') continue;
+        const pNum = Number(it.page_number || 1);
+        const cat = String(it.category || '');
+        if (cat === 'taxable_wages_fed') ytdFedPages.add(pNum);
+        else if (cat === 'taxable_wages_medicare') ytdMedPages.add(pNum);
+        else if (cat === 'withholding_fed') ytdFedWhPages.add(pNum);
+      }
+
+      const shouldSplitByPage =
+        ytdFedPages.size > 1 || ytdMedPages.size > 1 || ytdFedWhPages.size > 1;
+      if (shouldSplitByPage) {
+        const byPage = new Map<number, LineItemRecord[]>();
+        for (const it of bucket.items) {
+          const pNum = Number(it.page_number || 1);
+          const list = byPage.get(pNum);
+          if (list) list.push(it);
+          else byPage.set(pNum, [it]);
+        }
+        for (const [pNum, pageItems] of byPage.entries()) {
+          addSnapshot(
+            `${rKey}\0${pNum}`,
+            bucket.docId,
+            bucket.payPeriodEnd,
+            bucket.statementDate,
+            pageItems,
+          );
+        }
+      } else {
+        addSnapshot(rKey, bucket.docId, bucket.payPeriodEnd, bucket.statementDate, bucket.items);
+      }
+    }
+
+    const eligibleSnapshots = snapshots.filter((s) => s.hasYtdItems);
+    const rankedSnapshots = eligibleSnapshots.length > 0 ? eligibleSnapshots : snapshots;
+
+    const compareSnapshots = (a: YtdSnapshot, b: YtdSnapshot): number =>
+      compareLex(a.periodDate, b.periodDate) ||
+      compareLex(a.statementDate, b.statementDate) ||
+      a.ytdTaxableWages - b.ytdTaxableWages ||
+      a.ytdTaxesWithheld - b.ytdTaxesWithheld ||
+      compareLex(a.docId, b.docId) ||
+      compareLex(a.key, b.key);
+
+    let winningSnapshot: YtdSnapshot | null = null;
+    for (const snap of rankedSnapshots) {
+      if (winningSnapshot === null || compareSnapshots(snap, winningSnapshot) > 0) {
+        winningSnapshot = snap;
+      }
+    }
+
+    const winningEffectiveDate: string | null = winningSnapshot
+      ? winningSnapshot.payPeriodEnd && winningSnapshot.statementDate
+        ? winningSnapshot.payPeriodEnd >= winningSnapshot.statementDate
+          ? winningSnapshot.payPeriodEnd
+          : winningSnapshot.statementDate
+        : winningSnapshot.payPeriodEnd || winningSnapshot.statementDate || null
+      : null;
+
+    if (winningEffectiveDate && owner === 'user') {
+      if (latestPrimaryYtdEndDate === null || winningEffectiveDate > latestPrimaryYtdEndDate) {
+        latestPrimaryYtdEndDate = winningEffectiveDate;
       }
     }
 
@@ -271,21 +524,24 @@ export function reconcileTaxYear(
           continue;
         }
         const scope = String(item.amount_scope || 'period');
-        const itemEnd = toDateIso(item.pay_period_end) ?? toDateIso(item.statement_date);
+        const snapKey = itemToSnapKey.get(itemId);
         if (
           scope === 'ytd' &&
-          docId === latestDocId &&
-          (latestEnd === null || itemEnd === latestEnd)
+          winningSnapshot !== null &&
+          snapKey !== undefined &&
+          snapKey === winningSnapshot.key
         ) {
           statusUpdates.set(itemId, [
             'active',
-            latestEnd ? `Latest YTD snapshot as of ${latestEnd}` : 'Latest YTD snapshot',
+            winningEffectiveDate
+              ? `Latest YTD snapshot as of ${winningEffectiveDate}`
+              : 'Latest YTD snapshot',
           ]);
         } else {
           statusUpdates.set(itemId, [
             'superseded_by_newer_ytd',
-            latestEnd
-              ? `Superseded by latest YTD payslip (${latestEnd})`
+            winningEffectiveDate
+              ? `Superseded by latest YTD payslip (${winningEffectiveDate})`
               : 'Superseded by latest YTD snapshot',
           ]);
         }
@@ -293,16 +549,62 @@ export function reconcileTaxYear(
     }
   }
 
-  // 3b. Monthly Payslips without YTD taxes (Cal Employee Connect)
+  // 3b. Monthly / Period-Summed Payslips without YTD taxes (Cal Employee Connect)
   for (const { owner, inst, docs: groupDocs } of monthlyPayslipGroups.values()) {
-    const docsByPeriod = new Map<string, DocumentRecord>();
-    for (const doc of groupDocs) {
-      const docItems = itemsByDoc.get(String(doc.id)) ?? [];
-      const firstItem = docItems[0];
-      const pkey = firstItem ? periodKey(firstItem, doc) : `${doc.id}\0${doc.id}`;
-      docsByPeriod.set(pkey, doc);
+    interface MonthlyDocSig {
+      doc: DocumentRecord;
+      docId: string;
+      periodKey: string;
+      statementDate: string;
+      payoutKind: PayoutKind;
+      lineItemSignature: string;
+      nonExcludedItems: LineItemRecord[];
     }
-    const winningDocIds = new Set(Array.from(docsByPeriod.values(), (d) => String(d.id)));
+
+    const docSigs: MonthlyDocSig[] = groupDocs.map((doc) => {
+      const docId = String(doc.id);
+      const nonExcludedItems = (itemsByDoc.get(docId) ?? []).filter(
+        (it) => !statusUpdates.get(Number(it.id))?.[0].startsWith('excluded'),
+      );
+      return {
+        doc,
+        docId,
+        periodKey: docPeriodKey(nonExcludedItems, doc),
+        statementDate: docStatementDate(nonExcludedItems, doc),
+        payoutKind: inferPayoutKind(doc, nonExcludedItems),
+        lineItemSignature: buildLineItemSignature(nonExcludedItems),
+        nonExcludedItems,
+      };
+    });
+
+    // Deterministic winner order: prefer docs with a statementDate, then lexicographically smallest docId
+    const sortedSigs = [...docSigs].sort((a, b) => {
+      const aHasDate = a.statementDate ? 0 : 1;
+      const bHasDate = b.statementDate ? 0 : 1;
+      return aHasDate - bHasDate || compareLex(a.docId, b.docId);
+    });
+
+    const winningSigs: MonthlyDocSig[] = [];
+    const winningDocIds = new Set<string>();
+
+    for (const cand of sortedSigs) {
+      const isDuplicate = winningSigs.some((existing) => {
+        if (existing.periodKey !== cand.periodKey) return false;
+        if (existing.payoutKind !== cand.payoutKind) return false;
+        if (!cand.lineItemSignature || existing.lineItemSignature !== cand.lineItemSignature) {
+          return false;
+        }
+        return (
+          existing.statementDate === '' ||
+          cand.statementDate === '' ||
+          existing.statementDate === cand.statementDate
+        );
+      });
+      if (!isDuplicate) {
+        winningSigs.push(cand);
+        winningDocIds.add(cand.docId);
+      }
+    }
 
     const observedMonths = new Set<string>(); // "YYYY-MM"
     const observedPairs: Array<[number, number]> = [];
@@ -311,8 +613,8 @@ export function reconcileTaxYear(
     let maxYtdPeriod: [number, number] | null = null;
     let docTaxYear: number | null = null;
 
-    for (const doc of groupDocs) {
-      const docId = String(doc.id);
+    for (const sig of docSigs) {
+      const { doc, docId, nonExcludedItems } = sig;
       docTaxYear = doc.tax_year ?? docTaxYear;
       const meta = doc.parse_metadata_json ?? {};
       const isWinner = winningDocIds.has(docId);
@@ -342,6 +644,7 @@ export function reconcileTaxYear(
       if (isWinner) {
         const lbl = String(meta.pay_period_label ?? '');
         const slashIdx = lbl.indexOf('/');
+        let parsedPeriod: [number, number] | null = null;
         if (slashIdx !== -1) {
           const p0 = lbl.slice(0, slashIdx).trim();
           const p1 = lbl.slice(slashIdx + 1).trim();
@@ -349,19 +652,30 @@ export function reconcileTaxYear(
             const pm = Number.parseInt(p0, 10);
             const rawYr = Number.parseInt(p1, 10);
             const py = p1.length === 2 ? 2000 + rawYr : rawYr;
+            parsedPeriod = [py, pm];
             const key = `${py}-${String(pm).padStart(2, '0')}`;
             if (!observedMonths.has(key)) {
               observedMonths.add(key);
               observedPairs.push([py, pm]);
             }
-            const ytdG = Number(meta.ytd_gross_cents || 0);
-            if (ytdG >= maxYtdGrossCents) {
-              maxYtdGrossCents = ytdG;
-              maxYtdPeriod = [py, pm];
-            }
           }
         }
-        observedGrossSumCents += Number(meta.gross_cents || 0);
+        const ytdG = Number(meta.ytd_gross_cents || 0);
+        if (ytdG >= maxYtdGrossCents && ytdG > 0) {
+          maxYtdGrossCents = ytdG;
+          if (parsedPeriod) {
+            maxYtdPeriod = parsedPeriod;
+          }
+        }
+
+        const metaGross = Number(meta.gross_cents || 0);
+        const fallbackGross = nonExcludedItems
+          .filter(
+            (it) =>
+              String(it.amount_scope || 'period') === 'period' && it.category === 'wage_regular',
+          )
+          .reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+        observedGrossSumCents += metaGross > 0 ? metaGross : fallbackGross;
       }
     }
 
@@ -373,15 +687,25 @@ export function reconcileTaxYear(
       const maxM = targetMonths.length > 0 ? Math.max(...targetMonths) : 1;
       const missing: string[] = [];
 
-      for (const doc of docsByPeriod.values()) {
-        const meta = doc.parse_metadata_json ?? {};
+      let janTotalGross = 0;
+      let janMaxYtd = 0;
+      for (const sig of winningSigs) {
+        const meta = sig.doc.parse_metadata_json ?? {};
         if (String(meta.pay_period_label ?? '').startsWith('01/')) {
-          const janGross = Number(meta.gross_cents || 0);
+          const metaGross = Number(meta.gross_cents || 0);
+          const fallbackGross = sig.nonExcludedItems
+            .filter(
+              (it) =>
+                String(it.amount_scope || 'period') === 'period' && it.category === 'wage_regular',
+            )
+            .reduce((acc, it) => acc + Number(it.amount_cents || 0), 0);
+          janTotalGross += metaGross > 0 ? metaGross : fallbackGross;
           const janYtd = Number(meta.ytd_gross_cents || 0);
-          if (janYtd > janGross && !observedMonths.has(`${targetYear - 1}-12`)) {
-            missing.push(`12/${String(targetYear - 1).slice(-2)}`);
-          }
+          if (janYtd > janMaxYtd) janMaxYtd = janYtd;
         }
+      }
+      if (janMaxYtd > janTotalGross && !observedMonths.has(`${targetYear - 1}-12`)) {
+        missing.push(`12/${String(targetYear - 1).slice(-2)}`);
       }
       for (let m = 1; m <= maxM; m++) {
         const key = `${targetYear}-${String(m).padStart(2, '0')}`;

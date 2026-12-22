@@ -7,6 +7,7 @@ import type {
   AccountRecord,
   DocumentPageRecord,
   DocumentRecord,
+  DuplicateResolveAction,
   EstimatedPaymentRecord,
   ExtractionStatus,
   HouseholdSettings,
@@ -156,6 +157,9 @@ function normalizeDocRow(row: Record<string, unknown> | undefined): DocumentReco
   const out = normalizeRow(row);
   if (out['id'] !== undefined && out['id'] !== null) {
     out['id'] = String(out['id']);
+  }
+  if (out['duplicate_of_document_id'] !== undefined && out['duplicate_of_document_id'] !== null) {
+    out['duplicate_of_document_id'] = String(out['duplicate_of_document_id']);
   }
   return out as unknown as DocumentRecord;
 }
@@ -384,7 +388,10 @@ export class PostgresDatabase implements DatabasePort {
           `
           UPDATE documents
           SET nextcloud_path = NULL,
-              status = 'archived_missing_in_nextcloud',
+              status = CASE
+                WHEN status = 'archived_duplicate' THEN 'archived_duplicate'
+                ELSE 'archived_missing_in_nextcloud'
+              END,
               updated_at = NOW()
           WHERE nextcloud_path = $1 AND sha256 <> $2
           `,
@@ -1373,7 +1380,320 @@ export class PostgresDatabase implements DatabasePort {
     });
   }
 
-  // --- Phase 2: Tax Configs & Prior-Year Returns ---
+  async resolveDuplicateDocuments(opts: {
+    canonicalDocumentId: string;
+    duplicateDocumentIds: string[];
+    action: DuplicateResolveAction;
+    userId: number | null;
+    reason?: string;
+  }): Promise<{
+    processedDocumentIds: string[];
+    preservedOverridesCount: number;
+    affectedTaxYears: number[];
+  }> {
+    const canonicalId = parseUuid(opts.canonicalDocumentId);
+    if (canonicalId === null) {
+      throw new Error('Invalid canonical document UUID');
+    }
+
+    const reasonText = stripNul(opts.reason?.trim() || 'Resolved duplicate document');
+    const nowIso = new Date().toISOString();
+
+    return this.withTransaction(async (client) => {
+      const canonicalRes = await client.query(
+        'SELECT * FROM documents WHERE id = $1::uuid FOR UPDATE',
+        [canonicalId],
+      );
+      const canonicalDoc = normalizeDocRow(canonicalRes.rows[0]);
+      if (!canonicalDoc || canonicalDoc.status !== 'active') {
+        throw new Error('Canonical document not found or not active');
+      }
+
+      const affectedYears = new Set<number>();
+      if (canonicalDoc.tax_year !== null && canonicalDoc.tax_year !== undefined) {
+        affectedYears.add(Number(canonicalDoc.tax_year));
+      }
+
+      const canonicalItemsRes = await client.query(
+        'SELECT * FROM line_items WHERE document_id = $1::uuid ORDER BY id ASC',
+        [canonicalId],
+      );
+      const canonicalItems = canonicalItemsRes.rows.map((row) =>
+        normalizePageRow<LineItemRecord>(row),
+      );
+
+      const matchKeyFor = (li: LineItemRecord): string =>
+        [
+          li.amount_scope,
+          li.original_category ?? li.category,
+          li.label.trim().toLowerCase(),
+          String(li.original_amount_cents ?? li.amount_cents),
+          li.pay_period_start ?? '',
+          li.pay_period_end ?? '',
+          li.statement_date ?? '',
+        ].join('\0');
+
+      const canonicalByKey = new Map<string, LineItemRecord[]>();
+      for (const cli of canonicalItems) {
+        const key = matchKeyFor(cli);
+        const bucket = canonicalByKey.get(key);
+        if (bucket) {
+          bucket.push(cli);
+        } else {
+          canonicalByKey.set(key, [cli]);
+        }
+      }
+
+      const processedDocumentIds: string[] = [];
+      const seenDupIds = new Set<string>();
+      let preservedOverridesCount = 0;
+
+      for (const rawDupId of opts.duplicateDocumentIds) {
+        const dupId = parseUuid(rawDupId);
+        if (dupId === null || dupId === canonicalId || seenDupIds.has(dupId)) {
+          continue;
+        }
+        seenDupIds.add(dupId);
+
+        const dupRes = await client.query(
+          'SELECT * FROM documents WHERE id = $1::uuid FOR UPDATE',
+          [dupId],
+        );
+        const dupDoc = normalizeDocRow(dupRes.rows[0]);
+        if (!dupDoc) {
+          continue;
+        }
+
+        if (dupDoc.tax_year !== null && dupDoc.tax_year !== undefined) {
+          affectedYears.add(Number(dupDoc.tax_year));
+        }
+
+        const dupItemsRes = await client.query(
+          'SELECT * FROM line_items WHERE document_id = $1::uuid ORDER BY id ASC',
+          [dupId],
+        );
+        const dupItems = dupItemsRes.rows.map((row) => normalizePageRow<LineItemRecord>(row));
+
+        const auditedItemIds = new Set<number>();
+        if (dupItems.length > 0) {
+          const auditRes = await client.query(
+            `
+            SELECT DISTINCT line_item_id
+            FROM line_item_overrides_audit
+            WHERE line_item_id = ANY($1::bigint[])
+            `,
+            [dupItems.map((i) => Math.trunc(i.id))],
+          );
+          for (const row of auditRes.rows) {
+            auditedItemIds.add(Number(row['line_item_id']));
+          }
+        }
+
+        const usedCanonicalIds = new Set<number>();
+
+        for (const dItem of dupItems) {
+          const hasOverride =
+            dItem.confidence_status === 'overridden' ||
+            dItem.confidence_status === 'excluded' ||
+            auditedItemIds.has(dItem.id);
+          if (!hasOverride) {
+            continue;
+          }
+
+          const candidates = canonicalByKey.get(matchKeyFor(dItem)) ?? [];
+          const target = candidates.find((c) => !usedCanonicalIds.has(c.id)) ?? null;
+
+          if (target !== null) {
+            usedCanonicalIds.add(target.id);
+            const beforeSnapshot = {
+              amount_cents: target.amount_cents,
+              category: target.category,
+              taxable_fed: target.taxable_fed,
+              taxable_ca: target.taxable_ca,
+              taxable_ny: target.taxable_ny,
+              taxable_fica: target.taxable_fica,
+              confidence_status: target.confidence_status,
+              reconciliation_status: target.reconciliation_status,
+            };
+
+            if (
+              target.confidence_status !== 'overridden' &&
+              target.confidence_status !== 'excluded'
+            ) {
+              const origAmount =
+                target.original_amount_cents !== null && target.original_amount_cents !== undefined
+                  ? target.original_amount_cents
+                  : target.amount_cents;
+              const origCat =
+                target.original_category !== null && target.original_category !== undefined
+                  ? target.original_category
+                  : target.category;
+
+              await client.query(
+                `
+                UPDATE line_items
+                SET amount_cents = $1,
+                    category = $2,
+                    taxable_fed = $3,
+                    taxable_ca = $4,
+                    taxable_ny = $5,
+                    taxable_fica = $6,
+                    confidence_status = $7,
+                    reconciliation_status = $8,
+                    reconciliation_note = $9,
+                    original_amount_cents = $10,
+                    original_category = $11,
+                    updated_at = NOW()
+                WHERE id = $12
+                `,
+                [
+                  Math.trunc(dItem.amount_cents),
+                  stripNul(String(dItem.category)),
+                  Boolean(dItem.taxable_fed),
+                  Boolean(dItem.taxable_ca),
+                  Boolean(dItem.taxable_ny),
+                  Boolean(dItem.taxable_fica),
+                  dItem.confidence_status,
+                  dItem.reconciliation_status,
+                  stripNulNullable(dItem.reconciliation_note),
+                  Math.trunc(origAmount),
+                  stripNul(String(origCat)),
+                  Math.trunc(target.id),
+                ],
+              );
+
+              target.original_amount_cents = origAmount;
+              target.original_category = origCat;
+              target.amount_cents = dItem.amount_cents;
+              target.category = dItem.category;
+              target.taxable_fed = dItem.taxable_fed;
+              target.taxable_ca = dItem.taxable_ca;
+              target.taxable_ny = dItem.taxable_ny;
+              target.taxable_fica = dItem.taxable_fica;
+              target.confidence_status = dItem.confidence_status;
+              target.reconciliation_status = dItem.reconciliation_status;
+              target.reconciliation_note = dItem.reconciliation_note;
+            }
+
+            await client.query(
+              `
+              UPDATE line_item_overrides_audit
+              SET line_item_id = $1
+              WHERE line_item_id = $2
+              `,
+              [Math.trunc(target.id), Math.trunc(dItem.id)],
+            );
+
+            await client.query(
+              `
+              INSERT INTO line_item_overrides_audit (
+                  line_item_id, user_id, action, before_json, after_json, reason
+              )
+              VALUES ($1, $2, 'dedup_merge', $3::jsonb, $4::jsonb, $5)
+              `,
+              [
+                Math.trunc(target.id),
+                opts.userId,
+                jsonParam(beforeSnapshot),
+                jsonParam({
+                  amount_cents: target.amount_cents,
+                  category: target.category,
+                  taxable_fed: target.taxable_fed,
+                  taxable_ca: target.taxable_ca,
+                  taxable_ny: target.taxable_ny,
+                  taxable_fica: target.taxable_fica,
+                  confidence_status: target.confidence_status,
+                  reconciliation_status: target.reconciliation_status,
+                  merged_from_document_id: dupId,
+                }),
+                reasonText,
+              ],
+            );
+            preservedOverridesCount += 1;
+          } else {
+            await client.query(
+              `
+              UPDATE line_items
+              SET document_id = $1::uuid,
+                  updated_at = NOW()
+              WHERE id = $2
+              `,
+              [canonicalId, Math.trunc(dItem.id)],
+            );
+
+            await client.query(
+              `
+              INSERT INTO line_item_overrides_audit (
+                  line_item_id, user_id, action, before_json, after_json, reason
+              )
+              VALUES ($1, $2, 'dedup_merge', $3::jsonb, $4::jsonb, $5)
+              `,
+              [
+                Math.trunc(dItem.id),
+                opts.userId,
+                jsonParam({ document_id: dupId }),
+                jsonParam({ document_id: canonicalId }),
+                reasonText,
+              ],
+            );
+            preservedOverridesCount += 1;
+          }
+        }
+
+        await client.query(
+          `
+          UPDATE rsu_vests
+          SET reconciled_document_id = $1::uuid,
+              updated_at = NOW()
+          WHERE reconciled_document_id = $2::uuid
+          `,
+          [canonicalId, dupId],
+        );
+
+        await client.query(
+          `
+          UPDATE prior_year_returns
+          SET source_document_id = $1::uuid,
+              updated_at = NOW()
+          WHERE source_document_id = $2::uuid
+          `,
+          [canonicalId, dupId],
+        );
+
+        if (opts.action === 'archive') {
+          await client.query(
+            `
+            UPDATE documents
+            SET status = 'archived_duplicate',
+                duplicate_of_document_id = $1::uuid,
+                parse_metadata_json = COALESCE(parse_metadata_json, '{}'::jsonb) || $2::jsonb,
+                updated_at = NOW()
+            WHERE id = $3::uuid
+            `,
+            [
+              canonicalId,
+              jsonParam({
+                duplicate_of_document_id: canonicalId,
+                duplicate_resolved_reason: reasonText,
+                duplicate_resolved_at: nowIso,
+              }),
+              dupId,
+            ],
+          );
+        } else {
+          await client.query('DELETE FROM documents WHERE id = $1::uuid', [dupId]);
+        }
+
+        processedDocumentIds.push(dupId);
+      }
+
+      return {
+        processedDocumentIds,
+        preservedOverridesCount,
+        affectedTaxYears: Array.from(affectedYears).sort((a, b) => a - b),
+      };
+    });
+  }
 
   async getTaxConfig(taxYear: number): Promise<TaxConfigRow | null> {
     return this.withClient(async (client) => {

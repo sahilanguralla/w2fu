@@ -458,4 +458,543 @@ describe('ParserBaseAndReconciliationTests', () => {
     assert.equal(report.statusUpdates.get(4)?.[0], 'matched_rsu_dedup');
     assert.equal(report.statusUpdates.get(5)?.[0], 'active');
   });
+
+  it('test_ytd_same_pay_period_end_regular_vs_offcycle_earlier_and_later', () => {
+    // Case A: Off-cycle RSU check paid earlier (2026-03-16) + Regular paycheck paid later (2026-03-31),
+    // both sharing pay_period_end 2026-03-31 -> Regular paycheck wins.
+    const docOffEarlier = makeDoc({
+      id: 'doc-z-offcycle-earlier',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const docRegular = makeDoc({
+      id: 'doc-a-regular',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const itemsA: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: 'doc-z-offcycle-earlier',
+        category: 'taxable_wages_fed',
+        amount_cents: 4000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'doc-z-offcycle-earlier',
+        category: 'withholding_fed',
+        amount_cents: 800000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      }),
+      makeItem({
+        id: 3,
+        document_id: 'doc-a-regular',
+        category: 'taxable_wages_fed',
+        amount_cents: 5000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 4,
+        document_id: 'doc-a-regular',
+        category: 'withholding_fed',
+        amount_cents: 1000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const reportA = reconcileTaxYear([docOffEarlier, docRegular], itemsA, {});
+    assert.equal(reportA.statusUpdates.get(1)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(reportA.statusUpdates.get(2)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(reportA.statusUpdates.get(3)?.[0], 'active');
+    assert.equal(reportA.statusUpdates.get(4)?.[0], 'active');
+    assert.equal(reportA.metrics.latest_primary_payslip_end, '2026-03-31');
+
+    // Case B: Reverse — off-cycle bonus check paid AFTER regular paycheck (2026-04-03) with same
+    // pay_period_end 2026-03-31 and higher YTD -> off-cycle check wins AND updates
+    // latest_primary_payslip_end to 2026-04-03 so Shareworks RSU on 2026-04-03 is deduplicated.
+    const docOffLater = makeDoc({
+      id: 'doc-0-offcycle-later',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const docSw = makeDoc({
+      id: 'doc-sw',
+      doc_owner: 'user',
+      doc_category: 'rsu_statement',
+      institution: 'Shareworks',
+      account_id: 3,
+    });
+    const itemsB: LineItemRecord[] = [
+      makeItem({
+        id: 10,
+        document_id: 'doc-a-regular',
+        category: 'taxable_wages_fed',
+        amount_cents: 5000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 11,
+        document_id: 'doc-0-offcycle-later',
+        category: 'taxable_wages_fed',
+        amount_cents: 6500000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-04-03',
+      }),
+      makeItem({
+        id: 12,
+        document_id: 'doc-sw',
+        account_id: 3,
+        category: 'rsu_income',
+        amount_cents: 1500000,
+        amount_scope: 'period',
+        statement_date: '2026-04-03',
+      }),
+    ];
+    const reportB = reconcileTaxYear([docRegular, docOffLater, docSw], itemsB, {
+      3: makeAccount({ id: 3, tax_wrapper: 'taxable' }),
+    });
+    assert.equal(reportB.statusUpdates.get(10)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(reportB.statusUpdates.get(11)?.[0], 'active');
+    assert.equal(reportB.metrics.latest_primary_payslip_end, '2026-04-03');
+    assert.equal(reportB.statusUpdates.get(12)?.[0], 'matched_rsu_dedup');
+  });
+
+  it('test_ytd_same_period_and_statement_date_tie_breaks_by_higher_ytd_regardless_of_order', () => {
+    const docLower = makeDoc({
+      id: 'doc-zzz-lower',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const docHigher = makeDoc({
+      id: 'doc-aaa-higher',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: 'doc-zzz-lower',
+        category: 'taxable_wages_fed',
+        amount_cents: 5000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'doc-zzz-lower',
+        category: 'withholding_fed',
+        amount_cents: 1000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 3,
+        document_id: 'doc-aaa-higher',
+        category: 'taxable_wages_fed',
+        amount_cents: 6500000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 4,
+        document_id: 'doc-aaa-higher',
+        category: 'withholding_fed',
+        amount_cents: 1330000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+
+    const r1 = reconcileTaxYear([docLower, docHigher], items, {});
+    const r2 = reconcileTaxYear([docHigher, docLower], [...items].reverse(), {});
+
+    for (const r of [r1, r2]) {
+      assert.equal(r.statusUpdates.get(1)?.[0], 'superseded_by_newer_ytd');
+      assert.equal(r.statusUpdates.get(2)?.[0], 'superseded_by_newer_ytd');
+      assert.equal(r.statusUpdates.get(3)?.[0], 'active');
+      assert.equal(r.statusUpdates.get(4)?.[0], 'active');
+    }
+
+    // Equal YTD wages tie broken by higher cumulative YTD taxes withheld
+    const itemsTaxTie: LineItemRecord[] = [
+      makeItem({
+        id: 21,
+        document_id: 'doc-zzz-lower',
+        category: 'taxable_wages_fed',
+        amount_cents: 5000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 22,
+        document_id: 'doc-zzz-lower',
+        category: 'withholding_fed',
+        amount_cents: 900000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 23,
+        document_id: 'doc-aaa-higher',
+        category: 'taxable_wages_fed',
+        amount_cents: 5000000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 24,
+        document_id: 'doc-aaa-higher',
+        category: 'withholding_fed',
+        amount_cents: 1050000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const rTax = reconcileTaxYear([docLower, docHigher], itemsTaxTie, {});
+    assert.equal(rTax.statusUpdates.get(21)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rTax.statusUpdates.get(22)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rTax.statusUpdates.get(23)?.[0], 'active');
+    assert.equal(rTax.statusUpdates.get(24)?.[0], 'active');
+  });
+
+  it('test_multipage_single_payslip_keeps_all_ytd_while_multicheck_pdf_supersedes_loser', () => {
+    // 1) Multi-page single USOnlinePayslip: page 1 earnings + page 2 taxes & taxable wages (same dates)
+    const singleMultiPageDoc = makeDoc({
+      id: 'doc-online-2page',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      page_count: 2,
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const singleItems: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: 'doc-online-2page',
+        page_number: 1,
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 850000,
+        amount_scope: 'period',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'doc-online-2page',
+        page_number: 1,
+        category: 'wage_regular',
+        label: 'Salary Pay',
+        amount_cents: 5100000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 3,
+        document_id: 'doc-online-2page',
+        page_number: 2,
+        category: 'taxable_wages_fed',
+        amount_cents: 4500000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 4,
+        document_id: 'doc-online-2page',
+        page_number: 2,
+        category: 'withholding_fed',
+        amount_cents: 950000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const rSingle = reconcileTaxYear([singleMultiPageDoc], singleItems, {});
+    assert.equal(rSingle.statusUpdates.get(1)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rSingle.statusUpdates.get(2)?.[0], 'active');
+    assert.equal(rSingle.statusUpdates.get(3)?.[0], 'active');
+    assert.equal(rSingle.statusUpdates.get(4)?.[0], 'active');
+
+    // 2) Two distinct checks in one PDF sharing pay_period_end (page 1 off-cycle + page 2 regular)
+    const multiCheckDoc = makeDoc({
+      id: 'doc-multicheck-mar',
+      doc_owner: 'user',
+      institution: 'Acme Corp',
+      page_count: 2,
+      parse_metadata_json: { ytd_taxes_available: true },
+    });
+    const multiItems: LineItemRecord[] = [
+      makeItem({
+        id: 10,
+        document_id: 'doc-multicheck-mar',
+        page_number: 1,
+        category: 'taxable_wages_fed',
+        amount_cents: 3800000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      }),
+      makeItem({
+        id: 11,
+        document_id: 'doc-multicheck-mar',
+        page_number: 1,
+        category: 'withholding_fed',
+        amount_cents: 760000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-16',
+      }),
+      makeItem({
+        id: 12,
+        document_id: 'doc-multicheck-mar',
+        page_number: 2,
+        category: 'taxable_wages_fed',
+        amount_cents: 4500000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 13,
+        document_id: 'doc-multicheck-mar',
+        page_number: 2,
+        category: 'withholding_fed',
+        amount_cents: 950000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const rMulti = reconcileTaxYear([multiCheckDoc], multiItems, {});
+    assert.equal(rMulti.statusUpdates.get(10)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rMulti.statusUpdates.get(11)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rMulti.statusUpdates.get(12)?.[0], 'active');
+    assert.equal(rMulti.statusUpdates.get(13)?.[0], 'active');
+
+    // 3) Two distinct checks in one PDF with IDENTICAL pay_period_end AND IDENTICAL statement_date
+    const sameDateMultiItems: LineItemRecord[] = [
+      makeItem({
+        id: 20,
+        document_id: 'doc-multicheck-mar',
+        page_number: 1,
+        category: 'taxable_wages_fed',
+        amount_cents: 3800000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 21,
+        document_id: 'doc-multicheck-mar',
+        page_number: 2,
+        category: 'taxable_wages_fed',
+        amount_cents: 4500000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+    const rSameDateMulti = reconcileTaxYear([multiCheckDoc], sameDateMultiItems, {});
+    assert.equal(rSameDateMulti.statusUpdates.get(20)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(rSameDateMulti.statusUpdates.get(21)?.[0], 'active');
+  });
+
+  it('test_non_ytd_monthly_keeps_regular_bonus_retro_active_and_dedups_exact_copy', () => {
+    const docs: DocumentRecord[] = [
+      makeDoc({
+        id: 'cec-mar-regular',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: {
+          ytd_taxes_available: false,
+          pay_period_label: '03/26',
+          gross_cents: 970000,
+          ytd_gross_cents: 970000,
+        },
+      }),
+      makeDoc({
+        id: 'cec-mar-regular-dup',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: {
+          ytd_taxes_available: false,
+          pay_period_label: '03/26',
+          gross_cents: 970000,
+          ytd_gross_cents: 970000,
+        },
+      }),
+      makeDoc({
+        id: 'cec-mar-bonus',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: {
+          ytd_taxes_available: false,
+          pay_period_label: '03/26',
+          gross_cents: 300000,
+          ytd_gross_cents: 1270000,
+        },
+      }),
+      makeDoc({
+        id: 'cec-mar-retro',
+        doc_owner: 'spouse',
+        institution: 'Cal Employee Connect',
+        parse_metadata_json: {
+          ytd_taxes_available: false,
+          pay_period_label: '03/26',
+          // Omit gross_cents intentionally to verify fallback sum of period wage_regular
+          ytd_gross_cents: 1390000,
+        },
+      }),
+    ];
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: 'cec-mar-regular',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'REGULAR',
+        amount_cents: 970000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'cec-mar-regular',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 150000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      // Exact duplicate upload of regular check (even with missing statement_date)
+      makeItem({
+        id: 3,
+        document_id: 'cec-mar-regular-dup',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'REGULAR',
+        amount_cents: 970000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: null,
+      }),
+      makeItem({
+        id: 4,
+        document_id: 'cec-mar-regular-dup',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 150000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: null,
+      }),
+      // Ad-hoc bonus in same March pay period
+      makeItem({
+        id: 5,
+        document_id: 'cec-mar-bonus',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'BONUS',
+        amount_cents: 300000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-18',
+      }),
+      makeItem({
+        id: 6,
+        document_id: 'cec-mar-bonus',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 66000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-18',
+      }),
+      // Supplemental retro check in same March pay period (even with same statement_date as regular!)
+      makeItem({
+        id: 7,
+        document_id: 'cec-mar-retro',
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'RETRO',
+        amount_cents: 120000,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+      makeItem({
+        id: 8,
+        document_id: 'cec-mar-retro',
+        owner: 'spouse',
+        category: 'withholding_fed',
+        label: 'FEDERAL TAX',
+        amount_cents: 26400,
+        amount_scope: 'period',
+        pay_period_start: '2026-03-01',
+        pay_period_end: '2026-03-31',
+        statement_date: '2026-03-31',
+      }),
+    ];
+
+    const report = reconcileTaxYear(docs, items, {});
+    // Regular, Bonus, and Retro all stay active
+    assert.equal(report.statusUpdates.get(1)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(2)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(5)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(6)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(7)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(8)?.[0], 'active');
+
+    // Exact duplicate of regular is superseded with the expected duplicate note
+    assert.equal(report.statusUpdates.get(3)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(
+      report.statusUpdates.get(3)?.[1],
+      'Duplicate statement for same monthly pay period',
+    );
+    assert.equal(report.statusUpdates.get(4)?.[0], 'superseded_by_newer_ytd');
+
+    // Summed gross across all 3 winning docs (970000 + 300000 + 120000 = 1390000) matches maxYtdGross (1390000) -> no gap warning
+    assert.equal(
+      report.warnings.some((w) => w.code === 'monthly_ytd_gross_gap'),
+      false,
+    );
+  });
 });

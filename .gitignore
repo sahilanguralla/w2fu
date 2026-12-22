@@ -6,6 +6,8 @@ docs/superpowers/
 node_modules/
 dist/
 static/ui.js
+static/fomantic.css
+static/fonts/
 data/
 *.log
 .DS_Store

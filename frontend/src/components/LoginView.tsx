@@ -35,7 +35,7 @@ export default function LoginView({ initialNotice = '', onAuthenticated }: Login
 
   return (
     <main className="centered-screen">
-      <section className="login-card" aria-labelledby="login-heading">
+      <section className="login-card ui segment" aria-labelledby="login-heading">
         <div className="login-header">
           <div className="brand-mark" aria-hidden="true">
             w2
@@ -47,12 +47,12 @@ export default function LoginView({ initialNotice = '', onAuthenticated }: Login
             Self-hosted Federal &amp; multi-state quarterly tax and withholding workspace.
           </p>
           <div className="doc-item-badges">
-            <span className="badge badge-info">Local-Only Vault</span>
-            <span className="badge badge-extracted">PII Masked by Default</span>
+            <span className="badge badge-info ui small label">Local-Only Vault</span>
+            <span className="badge badge-extracted ui small label">PII Masked by Default</span>
           </div>
         </div>
 
-        <form className="form-stack" onSubmit={handleSubmit} noValidate>
+        <form className="form-stack ui form" onSubmit={handleSubmit} noValidate>
           {initialNotice && !error ? (
             <div className="alert alert-info" role="status">
               <span>{initialNotice}</span>

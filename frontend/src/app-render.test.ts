@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const indexHtmlUrl = new URL('../../static/index.html', import.meta.url);
+const fomanticCssUrl = new URL('../../static/fomantic.css', import.meta.url);
 const styleCssUrl = new URL('../../static/style.css', import.meta.url);
 const uiJsUrl = new URL('../../static/ui.js', import.meta.url);
+const fontsDirUrl = new URL('../../static/fonts/', import.meta.url);
 const chromeBin =
   process.env.GOOGLE_CHROME_BIN || process.env.CHROME_BIN || '/usr/bin/google-chrome';
 
@@ -213,11 +215,23 @@ async function stopChrome(chrome: ChildProcess, browserCdp: CdpClient | undefine
 }
 
 test('production ui.js renders authenticated shell and all 5 tabs with zero uncaught errors', async (t) => {
-  const [indexHtml, styleCss, uiJs] = await Promise.all([
+  const [indexHtml, fomanticCss, styleCss, uiJs] = await Promise.all([
     readFile(indexHtmlUrl, 'utf8'),
+    readFile(fomanticCssUrl, 'utf8'),
     readFile(styleCssUrl, 'utf8'),
     readFile(uiJsUrl, 'utf8'),
   ]);
+
+  assert.equal(
+    /https?:\/\//i.test(fomanticCss),
+    false,
+    'static/fomantic.css must contain zero external http(s) URLs',
+  );
+  assert.equal(
+    /https?:\/\//i.test(styleCss),
+    false,
+    'static/style.css must contain zero external http(s) URLs',
+  );
 
   const apiStubs: Record<string, unknown> = {
     '/api/auth/me': { username: 'demo' },
@@ -304,6 +318,66 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       masked: true,
     },
     '/api/documents/doc-1/line-items': { line_items: [] },
+    '/api/documents/duplicates': {
+      groups: [
+        {
+          group_id: 'grp-w2-2026',
+          match_type: 'semantic_record',
+          match_reason: 'Matching 2026 W-2 wages and federal withholding for Acme Corp',
+          tax_year: 2026,
+          doc_category: 'w2',
+          canonical: {
+            id: 'doc-1',
+            original_filename: 'W2_2026.pdf',
+            sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            size_bytes: 24576,
+            source: 'nextcloud',
+            status: 'active',
+            nextcloud_path: '/Taxes/2026/W2_2026.pdf',
+            tax_year: 2026,
+            doc_category: 'w2',
+            doc_owner: 'user',
+            institution: 'Acme Corp',
+            parse_status: 'parsed',
+            statement_dates: [],
+            pay_period_ends: [],
+            line_items_count: 6,
+            overridden_items_count: 0,
+            created_at: '2026-12-01T10:00:00Z',
+          },
+          duplicates: [
+            {
+              id: 'doc-2',
+              original_filename: 'W2_2026_copy.pdf',
+              sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              size_bytes: 24812,
+              source: 'ui_upload',
+              status: 'active',
+              nextcloud_path: null,
+              tax_year: 2026,
+              doc_category: 'w2',
+              doc_owner: 'user',
+              institution: 'Acme Corp',
+              parse_status: 'parsed',
+              statement_dates: [],
+              pay_period_ends: [],
+              line_items_count: 6,
+              overridden_items_count: 1,
+              created_at: '2026-12-05T12:00:00Z',
+            },
+          ],
+        },
+      ],
+      total_groups: 1,
+      total_duplicate_documents: 1,
+    },
+    '/api/documents/duplicates/resolve': {
+      action: 'archive',
+      canonical_document_id: 'doc-1',
+      processed_document_ids: ['doc-2'],
+      preserved_overrides_count: 1,
+      reconciled_years: [2026],
+    },
     '/api/tax/2026/summary': {
       annual: {
         active_states: ['CA'],
@@ -454,18 +528,49 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     '/api/auto-filing/history': { moves: [] },
   };
 
+  const strictCsp =
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
   const server = createServer((request, response) => {
     const reqUrl = new URL(request.url || '/', 'http://127.0.0.1');
     const path = reqUrl.pathname;
 
     if (path === '/') {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' });
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': strictCsp,
+        Connection: 'close',
+      });
       response.end(indexHtml);
+      return;
+    }
+    if (path === '/static/fomantic.css') {
+      response.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', Connection: 'close' });
+      response.end(fomanticCss);
       return;
     }
     if (path === '/static/style.css') {
       response.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', Connection: 'close' });
       response.end(styleCss);
+      return;
+    }
+    if (path.startsWith('/static/fonts/')) {
+      const fontName = path.slice('/static/fonts/'.length);
+      if (!/^[A-Za-z0-9._-]+$/.test(fontName)) {
+        response.writeHead(404, { Connection: 'close' });
+        response.end('Not found');
+        return;
+      }
+      const contentType = fontName.endsWith('.woff2') ? 'font/woff2' : 'font/woff';
+      readFile(new URL(fontName, fontsDirUrl))
+        .then((buf) => {
+          response.writeHead(200, { 'Content-Type': contentType, Connection: 'close' });
+          response.end(buf);
+        })
+        .catch(() => {
+          response.writeHead(404, { Connection: 'close' });
+          response.end('Not found');
+        });
       return;
     }
     if (path === '/static/ui.js') {
@@ -846,6 +951,50 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     `Documents sync bar must display partial sync Errors count, got: ${docsVal?.syncBarText}`,
   );
 
+  // Open Duplicate Review modal from Documents sync toolbar and verify stubbed duplicate group renders
+  const dupBtnCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const btn = document.querySelector('[data-testid="review-duplicates-btn"]');
+      const badge = document.querySelector('[data-testid="duplicates-count-badge"]');
+      const badgeText = (badge?.textContent || '').trim();
+      btn?.click();
+      return { hasBtn: Boolean(btn), badgeText };
+    })()`,
+    returnByValue: true,
+  });
+  const dupBtnVal = (dupBtnCheck.result as { value?: { hasBtn?: boolean; badgeText?: string } })
+    ?.value;
+  assert.equal(
+    dupBtnVal?.hasBtn,
+    true,
+    'Documents sync toolbar must expose Review Duplicates button',
+  );
+  assert.equal(
+    dupBtnVal?.badgeText,
+    '1',
+    'Review Duplicates button should show duplicate count badge',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const dupModalCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const title = (document.querySelector('#duplicates-modal-title')?.textContent || '').trim();
+      const text = (document.querySelector('[data-testid="duplicates-modal"]')?.textContent || '').trim();
+      document.querySelector('[aria-label="Close duplicate review dialog"]')?.click();
+      return { title, text };
+    })()`,
+    returnByValue: true,
+  });
+  const dupModalVal = (dupModalCheck.result as { value?: { title?: string; text?: string } })
+    ?.value;
+  assert.equal(dupModalVal?.title, 'Review Duplicate Documents');
+  assert.ok(
+    (dupModalVal?.text || '').includes('Semantic Record') &&
+      (dupModalVal?.text || '').includes('W2_2026_copy.pdf') &&
+      (dupModalVal?.text || '').includes('1 user override will migrate to canonical'),
+    `DuplicatesModal did not render expected group details: ${dupModalVal?.text}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
   // Reveal Unmasked -> switch back to Overview -> topbar shows clickable .pii-warning-btn -> clicking it re-masks
   await cdp.call('Runtime.evaluate', {
     expression: `Array.from(document.querySelectorAll('.segmented-btn')).find((b) => (b.textContent || '').includes('Reveal Unmasked')).click()`,
@@ -1046,6 +1195,43 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     true,
     'Custom State disclosure must stay open when resetting a state back to default',
   );
+
+  // Verify Semantic UI Theme switching persists to document.documentElement.dataset.theme and localStorage
+  const themeTransitions: Array<'dark' | 'classic' | 'light'> = ['dark', 'classic', 'light'];
+  for (const targetTheme of themeTransitions) {
+    await cdp.call('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="theme-option-${targetTheme}"]')?.click()`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const themeCheck = await cdp.call('Runtime.evaluate', {
+      expression: `(() => ({
+        datasetTheme: document.documentElement.dataset.theme || '',
+        storedTheme: window.localStorage.getItem('w2fu_ui_theme') || '',
+        pressed: document.querySelector('[data-testid="theme-option-${targetTheme}"]')?.getAttribute('aria-pressed') || '',
+      }))()`,
+      returnByValue: true,
+    });
+    const themeVal = (
+      themeCheck.result as {
+        value?: { datasetTheme?: string; storedTheme?: string; pressed?: string };
+      }
+    )?.value;
+    assert.equal(
+      themeVal?.datasetTheme,
+      targetTheme,
+      `Expected document.documentElement.dataset.theme to be ${targetTheme}`,
+    );
+    assert.equal(
+      themeVal?.storedTheme,
+      targetTheme,
+      `Expected localStorage w2fu_ui_theme to persist ${targetTheme}`,
+    );
+    assert.equal(
+      themeVal?.pressed,
+      'true',
+      `Expected theme button ${targetTheme} to have aria-pressed="true"`,
+    );
+  }
   for (let sIdx = 0; sIdx < 5; sIdx += 1) {
     await cdp.call('Runtime.evaluate', {
       expression: `document.querySelectorAll('.settings-nav .settings-nav-item')[${sIdx}].click()`,

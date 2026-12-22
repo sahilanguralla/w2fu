@@ -63,6 +63,8 @@ const ROUTE_ALLOWED_METHODS: Array<{ pattern: RegExp; methods: ReadonlySet<strin
   { pattern: /^\/api\/sync$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/documents\/upload$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/documents\/parse-all$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/documents\/duplicates$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/documents\/duplicates\/resolve$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/documents$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/documents\/[^/]+$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/documents\/[^/]+\/download$/, methods: new Set(['GET']) },

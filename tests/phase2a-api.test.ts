@@ -315,4 +315,318 @@ describe('Phase 2A API Integration Tests', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('enforces auth/CSRF/verification on duplicate endpoints, preserves overrides, and never deletes Nextcloud files', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-dup-api-'));
+    const cacheDir = path.join(dir, 'cache');
+    const staticDir = path.join(dir, 'static');
+    mkdirSync(cacheDir, { recursive: true });
+    mkdirSync(staticDir, { recursive: true });
+    writeFileSync(path.join(staticDir, 'index.html'), '<html></html>', 'utf8');
+
+    const ncMethodsCalled: string[] = [];
+    const mockNc = http.createServer((req, res) => {
+      ncMethodsCalled.push(`${req.method} ${req.url}`);
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockNc.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockNc.address() as AddressInfo;
+
+    let instance: ReturnType<typeof createApp> | null = null;
+    let client: TestClient | null = null;
+    try {
+      const db = new FakeDatabase();
+      const adminPassword = 'StrongAdminPassword!123';
+      await db.ensureAdminUser('admin', await hashPassword(adminPassword));
+
+      const config = loadConfig({
+        DATABASE_HOST: 'localhost',
+        DATABASE_USER: 'app',
+        DATABASE_NAME: 'tax_estimator',
+        DATABASE_PASSWORD: 'test-db-password',
+        NEXTCLOUD_URL: `http://127.0.0.1:${addr.port}`,
+        NEXTCLOUD_USERNAME: 'taxuser',
+        NEXTCLOUD_APP_PASSWORD: 'nc-password',
+        NEXTCLOUD_TAX_PATH: '/Taxes',
+        ALLOW_HTTP_NEXTCLOUD_FOR_TESTS: '1',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: cacheDir,
+        APP_ORIGIN: 'http://127.0.0.1:8080',
+      });
+
+      const pdfCache = new SafePdfCache(cacheDir);
+      const ncClient = new NextcloudWebDavClient(
+        config.nextcloudUrl,
+        config.nextcloudUsername,
+        config.nextcloudAppPassword,
+        config.nextcloudTaxPath,
+      );
+      const parseService = new ParseService(db, new ParserRegistry());
+      const autoFiler = new AutoFiler(db, ncClient);
+      const syncService = new SyncService(db, ncClient, pdfCache, { parseService, autoFiler });
+
+      instance = createApp({
+        config,
+        db,
+        syncService,
+        pdfCache,
+        nextcloudClient: ncClient,
+        staticDir,
+        startBackgroundSync: false,
+        parseService,
+        autoFiler,
+      });
+      client = await TestClient.create(instance.app);
+
+      // Unauthenticated requests -> 401
+      assert.equal((await client.get('/api/documents/duplicates')).status, 401);
+      assert.equal(
+        (await client.post('/api/documents/duplicates/resolve', { json: {} })).status,
+        401,
+      );
+
+      // Login
+      const loginResp = await client.post('/api/auth/login', {
+        json: { username: 'admin', password: adminPassword },
+      });
+      assert.equal(loginResp.status, 200);
+      const { csrf_token: csrf } = await loginResp.json<{ csrf_token: string }>();
+
+      // Method allowlist checks
+      assert.equal(
+        (await client.post('/api/documents/duplicates', { headers: { 'X-CSRF-Token': csrf } }))
+          .status,
+        405,
+      );
+      assert.equal((await client.get('/api/documents/duplicates/resolve')).status, 405);
+
+      const makePayslipText = (
+        periodBegin: string,
+        periodEnd: string,
+        gross: string,
+        footer: string,
+      ) =>
+        [
+          'Company: Acme Corp',
+          'Name: Primary Earner',
+          `Pay Period Begin: ${periodBegin}`,
+          `Pay Period End: ${periodEnd}`,
+          `Check Date: ${periodEnd}`,
+          'Earnings',
+          'Description Dates Hours Rate Amount YTD',
+          `Salary Pay ${periodBegin} - ${periodEnd} 80 62.50 ${gross} 15,000.00`,
+          'Employee Taxes',
+          'Description Amount YTD',
+          'Federal Withholding 900.00 2,700.00',
+          'Work - CA 350.00 1,050.00',
+          'Summary',
+          `Current Gross Pay ${gross} Net Pay 3,750.00`,
+          footer,
+        ].join('\n');
+
+      const seedPayslip = async (filename: string, rawText: string) => {
+        const pdfBytes = makeTextPdfBytes(`${filename} ${rawText.slice(0, 40)}`);
+        const cacheName = await pdfCache.store(pdfBytes);
+        const doc = await db.upsertDocument({
+          source: 'nextcloud',
+          nextcloud_path: `/Taxes/2026/Incoming/${filename}`,
+          folder_path: '/Taxes/2026/Incoming',
+          original_filename: filename,
+          tax_year: 2026,
+          sha256: cacheName.replace(/\.pdf$/, ''),
+          size_bytes: pdfBytes.length,
+          nextcloud_etag: `"etag-${filename}"`,
+          extraction_status: 'extracted',
+          cache_filename: cacheName,
+          status: 'active',
+        });
+        await db.saveExtraction(
+          doc.id,
+          [{ page_number: 1, raw_text: rawText, tables_json: [] }],
+          'extracted',
+          1,
+          rawText.length,
+        );
+        await parseService.parseDocument(doc.id, { reconcileYear: false });
+        return doc;
+      };
+
+      const docA = await seedPayslip(
+        'payslip_feb_1.pdf',
+        makePayslipText('02/01/2026', '02/15/2026', '5,000.00', 'Printed Copy A'),
+      );
+      const docB = await seedPayslip(
+        'payslip_feb_2.pdf',
+        makePayslipText('02/01/2026', '02/15/2026', '5,000.00', 'Printed Copy B'),
+      );
+      const docC = await seedPayslip(
+        'payslip_feb_3.pdf',
+        makePayslipText('02/01/2026', '02/15/2026', '5,000.00', 'Printed Copy C'),
+      );
+      const docOther = await seedPayslip(
+        'payslip_feb_second_half.pdf',
+        makePayslipText('02/16/2026', '02/28/2026', '5,000.00', 'Printed Copy Other'),
+      );
+
+      // Inspect duplicates
+      const dupResp = await client.get('/api/documents/duplicates?tax_year=2026');
+      assert.equal(dupResp.status, 200);
+      const dupData = await dupResp.json<{
+        total_groups: number;
+        total_duplicate_documents: number;
+        groups: Array<{
+          match_type: string;
+          canonical: { id: string };
+          duplicates: Array<{ id: string }>;
+        }>;
+      }>();
+      assert.equal(dupData.total_groups, 1);
+      assert.equal(dupData.total_duplicate_documents, 2);
+      assert.equal(dupData.groups[0]!.match_type, 'semantic_record');
+      const groupIds = new Set([
+        dupData.groups[0]!.canonical.id,
+        ...dupData.groups[0]!.duplicates.map((d) => d.id),
+      ]);
+      assert.ok(groupIds.has(docA.id) && groupIds.has(docB.id) && groupIds.has(docC.id));
+      assert.equal(groupIds.has(docOther.id), false);
+
+      // Missing CSRF on resolve -> 403
+      const noCsrfResp = await client.post('/api/documents/duplicates/resolve', {
+        json: {
+          canonical_document_id: docA.id,
+          duplicate_document_ids: [docB.id],
+          action: 'archive',
+        },
+      });
+      assert.equal(noCsrfResp.status, 403);
+
+      // Attempting to resolve non-duplicate document -> 409
+      const nonDupResp = await client.post('/api/documents/duplicates/resolve', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          canonical_document_id: docA.id,
+          duplicate_document_ids: [docOther.id],
+          action: 'archive',
+        },
+      });
+      assert.equal(nonDupResp.status, 409);
+
+      // Override a salary line item on docB before archiving docB into docA
+      const docBItems = await db.listLineItems({ documentId: docB.id, activeDocsOnly: false });
+      const salaryItemB = docBItems.find((li) => li.label.toLowerCase().includes('salary'));
+      assert.ok(salaryItemB);
+      const overrideBResp = await client.post(`/api/line-items/${salaryItemB.id}/override`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { amount_cents: 525000, reason: 'Manual override on duplicate B' },
+      });
+      assert.equal(overrideBResp.status, 200);
+
+      // Archive docB into docA
+      const archiveResp = await client.post('/api/documents/duplicates/resolve', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          canonical_document_id: docA.id,
+          duplicate_document_ids: [docB.id],
+          action: 'archive',
+          reason: 'Archive re-saved duplicate B',
+        },
+      });
+      assert.equal(archiveResp.status, 200);
+      const archiveData = await archiveResp.json<{
+        action: string;
+        canonical_document_id: string;
+        processed_document_ids: string[];
+        preserved_overrides_count: number;
+        reconciled_years: number[];
+      }>();
+      assert.equal(archiveData.action, 'archive');
+      assert.equal(archiveData.canonical_document_id, docA.id);
+      assert.deepEqual(archiveData.processed_document_ids, [docB.id]);
+      assert.equal(archiveData.preserved_overrides_count, 1);
+      assert.deepEqual(archiveData.reconciled_years, [2026]);
+
+      const archivedDocB = await db.getDocument(docB.id);
+      assert.ok(archivedDocB !== null);
+      assert.equal(archivedDocB.status, 'archived_duplicate');
+      assert.equal(archivedDocB.duplicate_of_document_id, docA.id);
+
+      // List archived_duplicate documents via GET /api/documents?status=archived_duplicate
+      const archivedListResp = await client.get('/api/documents?status=archived_duplicate');
+      assert.equal(archivedListResp.status, 200);
+      const archivedList = await archivedListResp.json<{ documents: Array<{ id: string }> }>();
+      assert.equal(archivedList.documents.length, 1);
+      assert.equal(archivedList.documents[0]!.id, docB.id);
+
+      // Verify docA inherited docB's override and audit trail
+      const docAItems = await db.listLineItems({ documentId: docA.id, activeDocsOnly: false });
+      const salaryItemA = docAItems.find((li) => li.label.toLowerCase().includes('salary'));
+      assert.ok(salaryItemA);
+      assert.equal(salaryItemA.amount_cents, 525000);
+      assert.equal(salaryItemA.confidence_status, 'overridden');
+      const auditA = await db.listLineItemAudit(salaryItemA.id);
+      assert.ok(auditA.some((a) => a.action === 'override'));
+      assert.ok(auditA.some((a) => a.action === 'dedup_merge'));
+
+      // Override a withholding item on docC, then remove docC from DB (keeping Nextcloud untouched)
+      const docCItems = await db.listLineItems({ documentId: docC.id, activeDocsOnly: false });
+      const fedItemC = docCItems.find((li) => li.category === 'withholding_fed');
+      assert.ok(fedItemC);
+      const overrideCResp = await client.post(`/api/line-items/${fedItemC.id}/override`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { amount_cents: 95000, reason: 'Manual withholding fix on C' },
+      });
+      assert.equal(overrideCResp.status, 200);
+
+      const removeResp = await client.post('/api/documents/duplicates/resolve', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          canonical_document_id: docA.id,
+          duplicate_document_ids: [docC.id],
+          action: 'remove',
+          reason: 'Remove duplicate C from DB',
+        },
+      });
+      assert.equal(removeResp.status, 200);
+      const removeData = await removeResp.json<{
+        action: string;
+        processed_document_ids: string[];
+        preserved_overrides_count: number;
+        reconciled_years: number[];
+      }>();
+      assert.equal(removeData.action, 'remove');
+      assert.deepEqual(removeData.processed_document_ids, [docC.id]);
+      assert.equal(removeData.preserved_overrides_count, 1);
+      assert.deepEqual(removeData.reconciled_years, [2026]);
+
+      // docC removed from DB, Nextcloud never called (no DELETE), override preserved on docA
+      assert.equal(await db.getDocument(docC.id), null);
+      assert.deepEqual(ncMethodsCalled, []);
+      const docAItemsAfter = await db.listLineItems({ documentId: docA.id, activeDocsOnly: false });
+      const fedItemA = docAItemsAfter.find((li) => li.category === 'withholding_fed');
+      assert.ok(fedItemA);
+      assert.equal(fedItemA.amount_cents, 95000);
+      assert.equal(fedItemA.confidence_status, 'overridden');
+      const fedAuditA = await db.listLineItemAudit(fedItemA.id);
+      assert.ok(fedAuditA.some((a) => a.action === 'override'));
+      assert.ok(fedAuditA.some((a) => a.action === 'dedup_merge'));
+
+      // Duplicate report is now empty
+      const finalDupResp = await client.get('/api/documents/duplicates?tax_year=2026');
+      assert.equal(finalDupResp.status, 200);
+      const finalDupData = await finalDupResp.json<{
+        total_groups: number;
+        total_duplicate_documents: number;
+      }>();
+      assert.equal(finalDupData.total_groups, 0);
+      assert.equal(finalDupData.total_duplicate_documents, 0);
+    } finally {
+      if (client) await client.close();
+      if (instance) await instance.shutdown();
+      mockNc.closeAllConnections?.();
+      await new Promise<void>((resolve) => mockNc.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -283,9 +283,101 @@ export class TaxSummaryService {
     const datedEvents: Array<Record<string, unknown>> = [];
     const ownersWithPeriodicWages = new Set<string>();
 
-    // Pre-index period-scoped NY wages & CASDI presence per (doc_id, page_number) for Schedule AI
-    const nyPeriodByDocPage = new Map<string, number>();
+    // Pre-index period-scoped payslip payouts, NY wages, and CASDI presence for Schedule AI.
+    // Group period items into logical checks so multiple distinct payouts in the same pay period
+    // (e.g. regular check + off-cycle bonus/RSU check) are preserved, while identical re-uploaded
+    // checks still deduplicate cleanly.
     const casdiDocs = new Set<string>();
+    const payslipPeriodItemsByDoc = new Map<
+      string,
+      { doc: DocumentRecord; items: LineItemRecord[] }
+    >();
+
+    for (const item of items) {
+      const reconSt = String(item.reconciliation_status || 'active');
+      if (reconSt.startsWith('excluded')) continue;
+      if (
+        reconSt === 'superseded_by_newer_ytd' &&
+        String(item.reconciliation_note || '').includes('Duplicate statement')
+      ) {
+        continue;
+      }
+      const dId = String(item.document_id ?? '');
+      const dObj = docsById.get(dId);
+      if (!dObj || dObj.doc_category !== 'payslip') continue;
+      const catI = String(item.category || '');
+      const amtI = Number(item.amount_cents || 0);
+      const scopeI = String(item.amount_scope || 'period');
+
+      if (catI === 'withholding_casdi' && amtI > 0) {
+        casdiDocs.add(dId);
+      }
+      if (scopeI !== 'period') continue;
+
+      const entry = payslipPeriodItemsByDoc.get(dId);
+      if (entry) {
+        entry.items.push(item);
+      } else {
+        payslipPeriodItemsByDoc.set(dId, { doc: dObj, items: [item] });
+      }
+    }
+
+    const payslipPeriodBuckets = new Map<
+      string,
+      {
+        docId: string;
+        doc: DocumentRecord;
+        pEnd: string;
+        stmtDt: string;
+        items: LineItemRecord[];
+      }
+    >();
+
+    for (const [dId, { doc: dObj, items: docPeriodItems }] of payslipPeriodItemsByDoc.entries()) {
+      const stmtByPeriod = new Map<string, Set<string>>();
+      const stmtByPeriodPage = new Map<string, string>();
+      for (const it of docPeriodItems) {
+        const pEnd = toDateIso(it.pay_period_end) ?? '';
+        const sDate = toDateIso(it.statement_date);
+        if (sDate !== null) {
+          let set = stmtByPeriod.get(pEnd);
+          if (!set) {
+            set = new Set<string>();
+            stmtByPeriod.set(pEnd, set);
+          }
+          set.add(sDate);
+          const ppKey = `${pEnd}\0${Number(it.page_number || 1)}`;
+          if (!stmtByPeriodPage.has(ppKey) || sDate > stmtByPeriodPage.get(ppKey)!) {
+            stmtByPeriodPage.set(ppKey, sDate);
+          }
+        }
+      }
+
+      for (const it of docPeriodItems) {
+        const pEnd = toDateIso(it.pay_period_end) ?? '';
+        let stmtDt = toDateIso(it.statement_date) ?? '';
+        if (!stmtDt) {
+          const ppKey = `${pEnd}\0${Number(it.page_number || 1)}`;
+          const pageStmt = stmtByPeriodPage.get(ppKey);
+          if (pageStmt) {
+            stmtDt = pageStmt;
+          } else {
+            const periodStmts = stmtByPeriod.get(pEnd);
+            if (periodStmts && periodStmts.size === 1) {
+              stmtDt = Array.from(periodStmts)[0]!;
+            }
+          }
+        }
+        const bKey = `${dId}\0${pEnd}\0${stmtDt}`;
+        const existing = payslipPeriodBuckets.get(bKey);
+        if (existing) {
+          existing.items.push(it);
+        } else {
+          payslipPeriodBuckets.set(bKey, { docId: dId, doc: dObj, pEnd, stmtDt, items: [it] });
+        }
+      }
+    }
+
     const periodicWageByKey = new Map<
       string,
       {
@@ -294,49 +386,89 @@ export class TaxSummaryService {
         amount_cents: number;
         owner: string;
         doc_id: string;
-        page_number: number;
+        ny_sourced_cents: number;
       }
     >();
 
-    for (const item of items) {
-      const reconSt = String(item.reconciliation_status || 'active');
-      if (reconSt.startsWith('excluded')) continue;
-      const dId = String(item.document_id ?? '');
-      const dObj = docsById.get(dId);
-      if (!dObj || dObj.doc_category !== 'payslip') continue;
-      const catI = String(item.category || '');
-      const amtI = Number(item.amount_cents || 0);
-      const pNum = Number(item.page_number || 1);
-      const scopeI = String(item.amount_scope || 'period');
+    const registerPeriodicCheck = (
+      docId: string,
+      dObj: DocumentRecord,
+      pEnd: string,
+      stmtDt: string,
+      checkItems: LineItemRecord[],
+    ) => {
+      let fedWagesCents = 0;
+      let hasFedWages = false;
+      let nyWagesCents = 0;
+      let ownI = String(dObj.doc_owner || 'user');
+      let bestStmtDt = stmtDt;
+      let bestPEnd = pEnd;
 
-      if (catI === 'withholding_casdi' && amtI > 0) {
-        casdiDocs.add(dId);
-      }
-      if (scopeI === 'period') {
+      const sigParts: string[] = [];
+      for (const it of checkItems) {
+        const catI = String(it.category || '');
+        const amtI = Number(it.amount_cents || 0);
+        const normLbl = String(it.label ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        sigParts.push(`${catI}\0${normLbl}\0${amtI}`);
         if (catI === 'taxable_wages_ny') {
-          const dpKey = `${dId}\0${pNum}`;
-          nyPeriodByDocPage.set(dpKey, (nyPeriodByDocPage.get(dpKey) ?? 0) + amtI);
+          nyWagesCents += amtI;
         } else if (catI === 'taxable_wages_fed') {
-          const pDt = toDateIso(item.pay_period_end) ?? toDateIso(item.statement_date);
-          if (pDt !== null) {
-            const ownI = String(item.owner || 'user');
-            const instI = String(dObj.institution || '');
-            periodicWageByKey.set(`${ownI}\0${instI}\0${pDt}`, {
-              event_date: pDt,
-              category: 'wages',
-              amount_cents: amtI,
-              owner: ownI,
-              doc_id: dId,
-              page_number: pNum,
-            });
-          }
+          hasFedWages = true;
+          fedWagesCents += amtI;
+          ownI = String(it.owner || ownI);
+          const itStmt = toDateIso(it.statement_date);
+          const itEnd = toDateIso(it.pay_period_end);
+          if (itStmt && (!bestStmtDt || itStmt > bestStmtDt)) bestStmtDt = itStmt;
+          if (itEnd && (!bestPEnd || itEnd > bestPEnd)) bestPEnd = itEnd;
         }
+      }
+
+      if (!hasFedWages) return;
+      const eventDate = bestStmtDt || bestPEnd;
+      if (!eventDate) return;
+
+      sigParts.sort((a, b) => (a > b ? 1 : a < b ? -1 : 0));
+      const payoutSig = sigParts.join('\n');
+      const instI = String(dObj.institution || '');
+      const dedupKey = `${ownI}\0${instI}\0${bestPEnd}\0${bestStmtDt}\0${payoutSig}`;
+      periodicWageByKey.set(dedupKey, {
+        event_date: eventDate,
+        category: 'wages',
+        amount_cents: fedWagesCents,
+        owner: ownI,
+        doc_id: docId,
+        ny_sourced_cents: nyWagesCents,
+      });
+    };
+
+    for (const bucket of payslipPeriodBuckets.values()) {
+      const fedWagePages = new Set<number>();
+      for (const it of bucket.items) {
+        if (it.category === 'taxable_wages_fed') {
+          fedWagePages.add(Number(it.page_number || 1));
+        }
+      }
+      if (fedWagePages.size > 1) {
+        const byPage = new Map<number, LineItemRecord[]>();
+        for (const it of bucket.items) {
+          const pNum = Number(it.page_number || 1);
+          const list = byPage.get(pNum);
+          if (list) list.push(it);
+          else byPage.set(pNum, [it]);
+        }
+        for (const pageItems of byPage.values()) {
+          registerPeriodicCheck(bucket.docId, bucket.doc, bucket.pEnd, bucket.stmtDt, pageItems);
+        }
+      } else {
+        registerPeriodicCheck(bucket.docId, bucket.doc, bucket.pEnd, bucket.stmtDt, bucket.items);
       }
     }
 
     for (const pEv of periodicWageByKey.values()) {
       ownersWithPeriodicWages.add(pEv.owner);
-      const nyAmt = nyPeriodByDocPage.get(`${pEv.doc_id}\0${pEv.page_number}`) ?? 0;
       datedEvents.push({
         event_date: pEv.event_date,
         category: 'wages',
@@ -344,7 +476,7 @@ export class TaxSummaryService {
         owner: pEv.owner,
         taxable_fica: true,
         taxable_casdi: pEv.owner === 'user' || casdiDocs.has(pEv.doc_id),
-        ny_sourced_cents: nyAmt,
+        ny_sourced_cents: pEv.ny_sourced_cents,
       });
     }
 

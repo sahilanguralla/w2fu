@@ -5,6 +5,7 @@ import type {
   DocumentUploadResponse,
   HouseholdSettingsResponse,
   NextcloudConfigResponse,
+  ResolveDuplicatesResponse,
 } from '../../shared/types';
 import {
   ApiError,
@@ -17,6 +18,7 @@ import {
   getErrorMessage,
   getHouseholdSettings,
   isUnauthorizedError,
+  listDocumentDuplicates,
   listDocuments,
   logout,
   type OwnerLabels,
@@ -27,6 +29,7 @@ import {
 } from './api';
 import AutoFilingModal from './components/AutoFilingModal';
 import DocumentList from './components/DocumentList';
+import DuplicatesModal from './components/DuplicatesModal';
 import LoginView from './components/LoginView';
 import PdfInspector from './components/PdfInspector';
 import ProvenanceDrawer from './components/ProvenanceDrawer';
@@ -82,6 +85,8 @@ export default function App() {
 
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAutoFilingModal, setShowAutoFilingModal] = useState(false);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const [duplicateCount, setDuplicateCount] = useState(0);
   const [inspectItemId, setInspectItemId] = useState<number | null>(null);
   const [jumpPageNumber, setJumpPageNumber] = useState<number | null>(null);
   const [parsingAll, setParsingAll] = useState(false);
@@ -122,6 +127,8 @@ export default function App() {
     setNextcloudConfig(null);
     setShowUploadModal(false);
     setShowAutoFilingModal(false);
+    setShowDuplicatesModal(false);
+    setDuplicateCount(0);
     setInspectItemId(null);
     setJumpPageNumber(null);
     setActionsMenuOpen(false);
@@ -302,6 +309,28 @@ export default function App() {
     }
   }, []);
 
+  const loadDuplicateCount = useCallback(async () => {
+    try {
+      const res = await listDocumentDuplicates();
+      if (typeof res?.total_duplicate_documents === 'number') {
+        setDuplicateCount(res.total_duplicate_documents);
+      } else if (Array.isArray(res?.groups)) {
+        const count = res.groups.reduce(
+          (sum, g) => sum + (Array.isArray(g?.duplicates) ? g.duplicates.length : 0),
+          0,
+        );
+        setDuplicateCount(count);
+      } else {
+        setDuplicateCount(0);
+      }
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+      }
+      // Keep previous count or 0 if duplicate scan endpoint is unavailable.
+    }
+  }, [handleUnauthorized]);
+
   useEffect(() => {
     if (!user) {
       return;
@@ -309,6 +338,13 @@ export default function App() {
     loadConfig({ check: true });
     loadHousehold();
   }, [user, loadConfig, loadHousehold]);
+
+  useEffect(() => {
+    if (!user || activeTab !== 'documents') {
+      return;
+    }
+    loadDuplicateCount();
+  }, [user, activeTab, loadDuplicateCount]);
 
   useEffect(() => {
     if (!user) {
@@ -385,6 +421,7 @@ export default function App() {
     const tasks: Promise<void>[] = [
       loadDocuments({ year: selectedYear, archived: includeArchived }),
       loadConfig({ check: false }),
+      loadDuplicateCount(),
     ];
     if (selectedYear !== 'all') {
       tasks.push(refreshYearCatalog({ archived: includeArchived }));
@@ -471,6 +508,7 @@ export default function App() {
     const refreshTasks: Promise<void>[] = [
       loadConfig({ check: true }),
       loadDocuments({ year: selectedYear, archived: includeArchived }),
+      loadDuplicateCount(),
     ];
     if (selectedYear !== 'all') {
       refreshTasks.push(refreshYearCatalog({ archived: includeArchived }));
@@ -553,12 +591,18 @@ export default function App() {
         type: 'info',
         text: `Matched existing active PDF "${uploadedDoc.original_filename}" by SHA-256.`,
       });
+    } else if (uploadedDoc?.semantic_duplicate_of) {
+      setBanner({
+        type: 'warning',
+        text: `Uploaded "${uploadedDoc.original_filename}", which appears to be a semantic duplicate of an existing document. Open "Review Duplicates" in Documents to inspect and resolve.`,
+      });
     } else {
       setBanner({
         type: 'success',
         text: `Uploaded and inspected "${uploadedDoc?.original_filename || 'PDF'}".`,
       });
     }
+    loadDuplicateCount();
 
     try {
       if (targetYear !== selectedYear) {
@@ -748,6 +792,17 @@ export default function App() {
                 >
                   Auto-File Nextcloud
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pop-item"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    setShowDuplicatesModal(true);
+                  }}
+                >
+                  Review Duplicates{duplicateCount > 0 ? ` (${duplicateCount})` : ''}
+                </button>
                 <div className="pop-divider" />
                 <div className="pop-user-row">Signed in as {user.username}</div>
                 <button
@@ -869,6 +924,22 @@ export default function App() {
             <div className="toolbar-group">
               <button
                 type="button"
+                className="btn btn-secondary btn-sm ui small button"
+                data-testid="review-duplicates-btn"
+                onClick={() => setShowDuplicatesModal(true)}
+              >
+                <span>Review Duplicates</span>
+                {duplicateCount > 0 ? (
+                  <span
+                    className="ui circular mini orange label dup-count-label"
+                    data-testid="duplicates-count-badge"
+                  >
+                    {duplicateCount}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={handleSyncNow}
                 disabled={syncing}
@@ -979,6 +1050,27 @@ export default function App() {
         ownerLabels={ownerLabels}
         onClose={() => setShowAutoFilingModal(false)}
         onCompleted={refreshAfterMutation}
+      />
+
+      <DuplicatesModal
+        isOpen={showDuplicatesModal}
+        ownerLabels={ownerLabels}
+        onClose={() => setShowDuplicatesModal(false)}
+        onResolved={async (result: ResolveDuplicatesResponse) => {
+          const count = Array.isArray(result?.processed_document_ids)
+            ? result.processed_document_ids.length
+            : 0;
+          const preserved = result?.preserved_overrides_count ?? 0;
+          const verb = result?.action === 'remove' ? 'Removed' : 'Archived';
+          setBanner({
+            type: 'success',
+            text:
+              `${verb} ${count} duplicate document(s).` +
+              (preserved > 0 ? ` Preserved ${preserved} user override(s).` : ''),
+          });
+          await refreshAfterMutation();
+        }}
+        onUnauthorized={() => handleUnauthorized()}
       />
     </div>
   );

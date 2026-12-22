@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.frontend.json && tsc --noEmit -p tsconfig.test.json",
     "build:server": "tsc -p tsconfig.server.json",
-    "build:frontend": "esbuild frontend/src/main.tsx --bundle --minify --outfile=static/ui.js --define:process.env.NODE_ENV='\"production\"'",
+    "build:frontend": "node scripts/build-fomantic.mjs && esbuild frontend/src/main.tsx --bundle --minify --outfile=static/ui.js --define:process.env.NODE_ENV='\"production\"'",
     "build": "npm run build:server && npm run build:frontend",
     "test:backend": "node --import tsx --test tests/*.test.ts",
     "test:frontend": "node --import tsx --test frontend/src/*.test.ts",
@@ -54,6 +54,7 @@
     "@types/react-dom": "^19.3.0",
     "commitizen": "^4.3.2",
     "esbuild": "^0.25.0",
+    "fomantic-ui-css": "^2.9.4",
     "husky": "^9.1.7",
     "inquirer": "^12.0.0",
     "lint-staged": "^17.6.3",
