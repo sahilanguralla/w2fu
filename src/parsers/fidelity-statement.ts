@@ -54,10 +54,10 @@ const ACCOUNT_NUM_RE_G = /Account\s*#\s*([A-Z0-9]{1,5}-[A-Z0-9]{4,12})\b/gi;
 const ACCOUNT_NUM_RE = /Account\s*#\s*([A-Z0-9]{1,5}-[A-Z0-9]{4,12})\b/i;
 
 const DISCLOSURE_HEADER_RE =
-  /^(?:important\s+information|additional\s+information|legal\s+disclosures?|terms\s+and\s+conditions|glossary|endnotes)\b/i;
+  /^(?:important\s+information|additional\s+information(?:\s+and\s+endnotes)?|information\s+about\s+your\s+fidelity\s+statement|legal\s+disclosures?|terms\s+and\s+conditions|glossary|endnotes)\b/i;
 
 const SECTION_STOP_RE =
-  /^(?:Realized\s+Gains|Holdings\b|Total\s+Holdings|Total\s+Mutual\s+Funds|Total\s+Stocks|Estimated\s+Cash\s+Flow|Estimated\s+Annual\s+Income|Rolling\s+12|Account\s+Summary|Activity\b|Core\s+Account|Exchange\s+Traded|Mutual\s+Funds\b|Stocks\b|Bonds\b|Important\s+Information|Additional\s+Information|Legal\s+Disclosures?)/i;
+  /^(?:Realized\s+Gains|Holdings\b|Total\s+Holdings|Total\s+Mutual\s+Funds|Total\s+Stocks|Total\s+(?:Stock|Bond|Short-?term|Core|Equity|Other|Exchange|Common)\b|Estimated\s+Cash\s+Flow|Estimated\s+Annual\s+Income|Rolling\s+12|Account\s+Summary|Activity\b|Core\s+Account|Exchange\s+Traded|Mutual\s+Funds\b|Stocks\b|Bonds\b|Important\s+Information|Additional\s+Information|Information\s+About\s+Your\s+Fidelity\s+Statement|Legal\s+Disclosures?)/i;
 
 const TWO_COL_TOKEN_RE =
   /(?:\(?[+-]?\$?[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?-?\)?|--|[—–-])/g;
@@ -188,7 +188,7 @@ function parseIncomeSummaryFromPages(
       const line = raw.trim();
       if (!line) continue;
 
-      if (/^Income\s+Summary\b/i.test(line)) {
+      if (/^Income\s+Summary(?:\s*$|\s+Asset\s+Allocation|\s+This\s+Period)/i.test(line)) {
         inIncome = true;
         subsection = 'taxable';
         continue;
@@ -369,30 +369,31 @@ export class FidelityInvestmentReportParser implements BaseParser {
   readonly version = '1.0';
 
   canParse(pages: DocumentPageRecord[], _filename: string): number {
-    const lower = pages
-      .map((p) => normalizeCidText(String(p.raw_text ?? '')))
-      .join('\n')
-      .toLowerCase();
+    const normTexts = pages.map((p) => normalizeCidText(String(p.raw_text ?? '')).toLowerCase());
+    const fullLower = normTexts.join('\n');
+    const leadLower = normTexts.slice(0, 2).join('\n');
 
-    // Never collide with Form 1099 or Fidelity NetBenefits 401(k) statements
+    // Check only lead pages for Form 1099 / 401(k) so back-page tax disclosures mentioning
+    // Form 1099 or 1099-B on monthly Investment Reports never cause a false rejection.
     if (
-      lower.includes('form 1099') ||
-      lower.includes('tax reporting statement') ||
-      lower.includes('1099-div') ||
-      lower.includes('1099-int') ||
-      lower.includes('1099-b') ||
-      lower.includes('1099-r') ||
-      lower.includes('1099-misc') ||
-      (lower.includes('fidelity netbenefits') && lower.includes('401(k) plan'))
+      leadLower.includes('form 1099') ||
+      leadLower.includes('tax reporting statement') ||
+      leadLower.includes('1099-div') ||
+      leadLower.includes('1099-int') ||
+      leadLower.includes('1099-b') ||
+      leadLower.includes('1099-r') ||
+      leadLower.includes('1099-misc') ||
+      (leadLower.includes('fidelity netbenefits') && leadLower.includes('401(k) plan'))
     ) {
       return 0.0;
     }
 
-    const hasReport = lower.includes('investment report');
+    const hasReport = leadLower.includes('investment report');
     const hasFidelity =
-      lower.includes('fidelity brokerage services') ||
-      lower.includes('national financial services') ||
-      lower.includes('fidelity.com/statements');
+      fullLower.includes('fidelity brokerage services') ||
+      fullLower.includes('national financial services') ||
+      fullLower.includes('fidelity.com/statements') ||
+      fullLower.includes('information about your fidelity statement');
 
     if (hasReport && hasFidelity) {
       return 0.97;
@@ -441,7 +442,7 @@ export class FidelityInvestmentReportParser implements BaseParser {
         ),
       );
 
-      if (hasDisclosureHeader && uniqueAcctNums.length === 0) {
+      if (hasDisclosureHeader) {
         currentAccountKey = null;
         continue;
       }
@@ -484,11 +485,21 @@ export class FidelityInvestmentReportParser implements BaseParser {
         let section = accountMap.get(acctNum);
         if (!section) {
           const prevLine = acctLineIdx > 0 ? headerSlice[acctLineIdx - 1]! : '';
-          const acctName =
-            prevLine && !/INVESTMENT\s+REPORT|Fidelity|20\d{2}/i.test(prevLine)
-              ? prevLine
+          const nextLine =
+            acctLineIdx + 1 < headerSlice.length ? headerSlice[acctLineIdx + 1]! : '';
+          const isHeaderBoilerplate = (s: string) =>
+            !s || /INVESTMENT\s+REPORT|Fidelity\.com|20\d{2}/i.test(s);
+          const cleanedNext = nextLine
+            .replace(/^(?:Account\s+Summary|Holdings|Activity)\s+/i, '')
+            .trim();
+          const acctName = !isHeaderBoilerplate(prevLine)
+            ? prevLine
+            : !isHeaderBoilerplate(cleanedNext)
+              ? cleanedNext
               : 'Brokerage Account';
-          const wrapperHeader = headerSlice.slice(0, acctLineIdx + 1).join('\n');
+          const wrapperHeader = headerSlice
+            .slice(Math.max(0, acctLineIdx - 2), Math.min(headerSlice.length, acctLineIdx + 4))
+            .join('\n');
           section = {
             accountNumber: acctNum,
             accountLast4: accountLast4FromNumber(acctNum),

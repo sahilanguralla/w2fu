@@ -437,4 +437,113 @@ describe('FidelityInvestmentReportParserTests', () => {
     assert.ok(novRothItems.length > 0);
     assert.ok(novRothItems.every((i) => i.reconciliation_status === 'excluded_wrapper'));
   });
+
+  it('matches real-layout Fidelity Investment Report when back-page disclosures mention Form 1099/1099-B and account type follows Account #', () => {
+    const realLayoutPages = makePages(
+      [
+        'INVESTMENT REPORT',
+        'November 1, 2026 - November 30, 2026',
+        'Fidelity Brokerage Services LLC, Member NYSE, SIPC',
+        'Fidelity.com/Statements',
+        'Your Portfolio Value: $150,000.00',
+      ].join('\n'),
+      [
+        'INVESTMENT REPORT',
+        'November 1, 2026 - November 30, 2026',
+        'Portfolio Summary (continued)',
+        'Income Summary Asset Allocation',
+        'This Period Year-to-Date 5% Short Term',
+        'Taxable $85.00 $1,420.00 10% Bonds',
+        'Dividends 85.00 1,100.00',
+        'Short-term Capital Gains - 120.00',
+        'Long-term Capital Gains - 200.00',
+        'Tax-exempt 15.00 80.00',
+        'Dividends 15.00 80.00',
+        'Total $100.00 $1,500.00 85% Domestic Stock',
+        'Total $150,000 100%',
+      ].join('\n'),
+      [
+        'INVESTMENT REPORT',
+        'November 1, 2026 - November 30, 2026',
+        'Account # Z00-112233',
+        'Account Summary ALICE EXAMPLE - INDIVIDUAL - TOD',
+        'Income Summary',
+        'This Period Year-to-Date',
+        'Taxable $85.00 $1,420.00',
+        'Dividends 85.00 1,100.00',
+        'Short-term Capital Gains - 120.00',
+        'Long-term Capital Gains - 200.00',
+        'Tax-exempt 15.00 80.00',
+        'Dividends 15.00 80.00',
+        'Total $100.00 $1,500.00',
+      ].join('\n'),
+      [
+        'INVESTMENT REPORT',
+        'November 1, 2026 - November 30, 2026',
+        'Account # Z00-112233',
+        'ALICE EXAMPLE - INDIVIDUAL - TOD',
+        'Realized Gains and Losses from Sales',
+        '(May not reflect all gains and losses due to incomplete cost basis)',
+        'This Period Year-to-Date',
+        'Net Short-term Gain/Loss -250.00 -600.00',
+        'Short-term Loss -250.00 -600.00',
+        'Short-term Disallowed Loss 20.00 45.00',
+        'Total Stock Funds 80.00% $120,000.00 $125,000.00 $110,000.00 $15,000.00 $900.00',
+      ].join('\n'),
+      [
+        'INVESTMENT REPORT',
+        'November 1, 2026 - November 30, 2026',
+        'Account # X00-445566',
+        'Account Summary ALICE EXAMPLE - ROTH IRA',
+        'Income Summary',
+        'This Period Year-to-Date',
+        'Tax-exempt 40.00 500.00',
+        'Dividends 40.00 500.00',
+        'Total $40.00 $500.00',
+      ].join('\n'),
+      [
+        'Information About Your Fidelity Statement',
+        'National Financial Services LLC, Member NYSE, SIPC.',
+        'Cost basis information is reported to the IRS on Form 1099 and Form 1099-B.',
+        'Income Summary Shows income by tax status for the statement and year-to-date periods.',
+        'Dividends 99,999.00 99,999.00',
+      ].join('\n'),
+    );
+
+    assert.ok(parser.canParse(realLayoutPages, 'Statement11302026.pdf') >= 0.96);
+    const res = parser.parse(realLayoutPages, 'Statement11302026.pdf');
+    assert.equal(res.parseStatus, 'parsed');
+    assert.equal(res.taxYear, 2026);
+    assert.equal(res.suggestedFilename, 'Fidelity Statement - 2026-11.pdf');
+
+    // Account Z00-112233 classified taxable, X00-445566 classified roth (type appears AFTER Account #)
+    const accts = res.metadata['accounts'] as Array<{ account_last4: string; tax_wrapper: string }>;
+    assert.equal(accts.find((a) => a.account_last4 === '2233')?.tax_wrapper, 'taxable');
+    assert.equal(accts.find((a) => a.account_last4 === '5566')?.tax_wrapper, 'roth');
+
+    // Taxable YTD items accurate, Roth informational only, back-page disclosure prose ignored
+    const zYtd = res.lineItems.filter(
+      (i) => i.sourceMetadata['account_last4'] === '2233' && i.amountScope === 'ytd',
+    );
+    assert.equal(zYtd.find((i) => i.category === 'dividend_ordinary')?.amountCents, 110000);
+    assert.equal(zYtd.find((i) => i.category === 'exempt_interest_dividend')?.amountCents, 8000);
+    assert.equal(
+      zYtd.find(
+        (i) =>
+          i.category === 'cap_gain_short_term' && i.sourceMetadata['section'] === 'realized_gains',
+      )?.amountCents,
+      -60000,
+    );
+    assert.equal(
+      res.lineItems.some((i) => i.amountCents === 9999900),
+      false,
+    );
+
+    // Portfolio vs taxable per-account sum check passes cleanly
+    const sumCheck = res.arithmeticChecks.find(
+      (c) => c.check === 'fidelity_portfolio_vs_accounts_income_ytd',
+    );
+    assert.equal(sumCheck?.passed, true);
+    assert.deepEqual(res.warnings, []);
+  });
 });
