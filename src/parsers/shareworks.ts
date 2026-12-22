@@ -51,11 +51,17 @@ const PERIOD_RE =
   /For\s+the\s+Period\s+([A-Za-z]+)\s+(\d{1,2})\s*[—–-]\s*([A-Za-z]+)\s+(\d{1,2}),?\s*(\d{4})/i;
 const NUMERIC_PERIOD_RE =
   /For\s+the\s+Period\s+(\d{1,2}\/\d{1,2}\/\d{2,4})\s*[—–-]\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i;
+const SUMMARY_PERIOD_RE =
+  /Summary\s+Period:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})\s+to\s+(\d{1,2}-[A-Za-z]{3}-\d{4})/i;
+const DD_MON_YYYY_RE = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/;
 const PLAN_RE = /Plan\s+Number:\s*([A-Za-z0-9-]+)/i;
+const ACCT_NUMBER_TOKEN_RE = /Account\s+number:\s*([A-Za-z0-9*-]+)/i;
 const ACCT_NUMBER_LAST4_RE =
   /Account\s+number:\s*(?=[A-Za-z0-9*-]*\d)[A-Za-z0-9*-]*?([A-Za-z0-9]{4})\b/i;
 const LAST4_RE = /(?:CS)?\*+(\d{4})/;
 const YEAR_RE = /\b(20\d{2})\b/;
+const SUMMARY_GRANT_ROW_RE =
+  /^(.+?)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+([A-Za-z][A-Za-z0-9_-]{3,})\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)/;
 
 const OPENING_SHARES_RE = /Opening\s+(?:Value|Balance|Shares)[^\n]*?(?<!\$)\b([\d,]+\.\d{3,4})\b/i;
 const CLOSING_SHARES_RE = /Closing\s+(?:Value|Balance|Shares)[^\n]*?(?<!\$)\b([\d,]+\.\d{3,4})\b/i;
@@ -104,6 +110,42 @@ function formatCents(cents: number): string {
   return `${sign}${withCommas}.${fracPart ?? '00'}`;
 }
 
+function parseDdMonYyyy(raw: string): string | null {
+  const m = DD_MON_YYYY_RE.exec(raw.trim());
+  if (!m || !m[1] || !m[2] || !m[3]) return null;
+  const day = Number(m[1]);
+  const month = MONTH_MAP[m[2].toLowerCase()];
+  const year = Number(m[3]);
+  if (month === undefined || !Number.isInteger(day) || !Number.isInteger(year)) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function extractAccountLast4(fullText: string): string {
+  const tokMatch = ACCT_NUMBER_TOKEN_RE.exec(fullText);
+  if (tokMatch?.[1]) {
+    const alnum = tokMatch[1].replace(/[^A-Za-z0-9]/g, '');
+    if (alnum.length >= 4 && /\d/.test(alnum)) {
+      return alnum.slice(-4);
+    }
+  }
+  const fallback = ACCT_NUMBER_LAST4_RE.exec(fullText) ?? LAST4_RE.exec(fullText);
+  return fallback?.[1] ?? '';
+}
+
+function isShareworksAccountSummaryText(lowered: string): boolean {
+  return (
+    lowered.includes('account summary') &&
+    lowered.includes('summary period:') &&
+    (lowered.includes('share units - release') ||
+      lowered.includes('rsu - activity') ||
+      lowered.includes('summary of share holdings'))
+  );
+}
+
 function isShareworks1099bText(lowered: string): boolean {
   return (
     lowered.includes('stock plan account') &&
@@ -114,7 +156,7 @@ function isShareworks1099bText(lowered: string): boolean {
   );
 }
 
-/** Deterministic Tier 1 parser for Morgan Stanley / Shareworks quarterly RSU statements. */
+/** Deterministic Tier 1 parser for Morgan Stanley / Shareworks quarterly and YTD RSU statements. */
 export class ShareworksQuarterlyParser implements BaseParser {
   readonly name = 'shareworks_quarterly';
   readonly version = '1.0';
@@ -127,6 +169,9 @@ export class ShareworksQuarterlyParser implements BaseParser {
       .toLowerCase();
     if (isShareworks1099bText(fullLower)) {
       return 0.0;
+    }
+    if (isShareworksAccountSummaryText(fullLower)) {
+      return 0.98;
     }
     const hasMs = fullLower.includes('morgan stanley');
     const hasSw = fullLower.includes('www.shareworks.com') || fullLower.includes('plan number:');
@@ -153,8 +198,18 @@ export class ShareworksQuarterlyParser implements BaseParser {
 
     const planMatch = PLAN_RE.exec(fullText);
     const planNumber = planMatch?.[1] ? planMatch[1].trim() : '';
-    const last4Match = ACCT_NUMBER_LAST4_RE.exec(fullText) ?? LAST4_RE.exec(fullText);
-    const accountLast4 = last4Match?.[1] ?? '';
+    const accountLast4 = extractAccountLast4(fullText);
+
+    if (isShareworksAccountSummaryText(fullText.toLowerCase())) {
+      return this.parseAccountSummary(
+        norm,
+        fullText,
+        owner,
+        accountLast4,
+        planNumber,
+        labelMappings,
+      );
+    }
 
     const [taxYear, quarter, periodEnd] = this.extractPeriod(fullText);
     const [openingShares, closingShares, sharePriceCents] = this.extractPage1Summary(norm);
@@ -474,6 +529,330 @@ export class ShareworksQuarterlyParser implements BaseParser {
       items.push(applyLabelMapping('Shareworks', whItem.label, whItem, labelMappings));
     }
     return items;
+  }
+
+  private parseAccountSummary(
+    norm: Array<[number, string]>,
+    fullText: string,
+    owner: OwnerRole,
+    accountLast4: string,
+    planNumber: string,
+    labelMappings?: LabelMappingRecord[] | null,
+  ): ParsedDocumentResult {
+    let periodStart: string | null = null;
+    let periodEnd: string | null = null;
+    let taxYear: number | null = null;
+
+    const pm = SUMMARY_PERIOD_RE.exec(fullText);
+    if (pm?.[1] && pm?.[2]) {
+      periodStart = parseDdMonYyyy(pm[1]);
+      periodEnd = parseDdMonYyyy(pm[2]);
+      if (periodEnd) {
+        taxYear = Number(periodEnd.slice(0, 4));
+      }
+    }
+    if (taxYear === null) {
+      const ym = YEAR_RE.exec(fullText);
+      taxYear = ym?.[1] ? Number(ym[1]) : null;
+    }
+
+    interface GrantSummaryEntry {
+      grantNo: string;
+      grantDate: string;
+      granted: number;
+      released: number;
+    }
+    const grantsByDate = new Map<string, GrantSummaryEntry[]>();
+    const page1Text = norm[0]?.[1] ?? '';
+    for (const rawLine of page1Text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const gm = SUMMARY_GRANT_ROW_RE.exec(line);
+      if (!gm || !gm[2] || !gm[3] || !gm[4] || !gm[5]) continue;
+      const grantDateIso = parseDdMonYyyy(gm[2]);
+      if (!grantDateIso) continue;
+      const entry: GrantSummaryEntry = {
+        grantNo: gm[3].trim(),
+        grantDate: grantDateIso,
+        granted: Number(gm[4].replaceAll(',', '')),
+        released: Number(gm[5].replaceAll(',', '')),
+      };
+      const existing = grantsByDate.get(grantDateIso);
+      if (existing) existing.push(entry);
+      else grantsByDate.set(grantDateIso, [entry]);
+    }
+    for (const list of grantsByDate.values()) {
+      list.sort(
+        (a, b) =>
+          a.granted - b.granted || a.released - b.released || a.grantNo.localeCompare(b.grantNo),
+      );
+    }
+
+    // Concatenate pages while tracking page start offsets so split release blocks keep their start page number.
+    const pageOffsets: Array<{ offset: number; pageNum: number }> = [];
+    const chunks: string[] = [];
+    let cursor = 0;
+    for (const [pnum, txt] of norm) {
+      pageOffsets.push({ offset: cursor, pageNum: pnum });
+      chunks.push(txt);
+      cursor += txt.length + 1;
+    }
+    const joined = chunks.join('\n');
+    const pageForOffset = (offset: number): number => {
+      let pageNum = norm[0]?.[0] ?? 1;
+      for (const po of pageOffsets) {
+        if (po.offset <= offset) pageNum = po.pageNum;
+        else break;
+      }
+      return pageNum;
+    };
+
+    interface RawSummaryRelease {
+      grantName: string;
+      grantDate: string;
+      vestDate: string;
+      settlementDate: string | null;
+      grossShares: string;
+      grossDec: InstanceType<typeof Decimal>;
+      taxSharesSold: string;
+      taxSoldDec: InstanceType<typeof Decimal>;
+      netShares: string;
+      netDec: InstanceType<typeof Decimal>;
+      vestFmvCents: number;
+      salePriceCents: number;
+      grossProceedsCents: number;
+      totalTaxesCents: number;
+      pageNumber: number;
+      grantLabel: string;
+    }
+
+    const rawReleases: RawSummaryRelease[] = [];
+    const headerMatches = Array.from(joined.matchAll(/Share\s+Units\s*-\s*Release\s*\([^)]*\)/gi));
+    for (let i = 0; i < headerMatches.length; i += 1) {
+      const start = headerMatches[i]!.index ?? 0;
+      const nextStart =
+        i + 1 < headerMatches.length
+          ? (headerMatches[i + 1]!.index ?? joined.length)
+          : joined.length;
+      let block = joined.slice(start, nextStart);
+      const stopIdx = block.search(
+        /\bSummary\s+of\s+(?:Share\s+Holdings|Employee\s+Share\s+Purchase\s+Plan)\b/i,
+      );
+      if (stopIdx > 0) {
+        block = block.slice(0, stopIdx);
+      }
+
+      const gn = /Grant\s+Name:\s*(.+?)\s+Settlement\s+Date:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})/i.exec(
+        block,
+      );
+      const gd = /Grant\s+Date:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})/i.exec(block);
+      const rp = /Release\s+Price:\s*\$([\d,]+\.\d{2,4})\s+USD/i.exec(block);
+      const sp = /Sale\s+Price:\s*\$([\d,]+\.\d{2,4})\s+USD/i.exec(block);
+      const qr = /Quantity\s+Released:\s*([\d,]+(?:\.\d+)?)/i.exec(block);
+      const sold = /Number\s+of\s+Restricted\s+Awards\s+Sold:\s*([\d,]+(?:\.\d+)?)/i.exec(block);
+      const disb = /Number\s+of\s+Restricted\s+Awards\s+Disbursed:\s*([\d,]+(?:\.\d+)?)/i.exec(
+        block,
+      );
+      const rd = /Release\s+Date:\s*(\d{1,2}-[A-Za-z]{3}-\d{4})/i.exec(block);
+      const grv = /Gross\s+Release\s+Value:\s*\$([\d,]+\.\d{2})\s+USD/i.exec(block);
+      const tv = /Total\s+Value:\s*\$([\d,]+\.\d{2})\s+USD/i.exec(block);
+
+      if (!gn || !gd || !rp || !sp || !qr || !sold || !disb || !rd || !grv || !tv) {
+        continue;
+      }
+      const vestDate = parseDdMonYyyy(rd[1]!);
+      const grantDate = parseDdMonYyyy(gd[1]!);
+      const settlementDate = parseDdMonYyyy(gn[2]!);
+      const grossPair = toDecimalPair(qr[1]!);
+      const soldPair = toDecimalPair(sold[1]!);
+      const netPair = toDecimalPair(disb[1]!);
+      if (!vestDate || !grantDate || !grossPair || !soldPair || !netPair) {
+        continue;
+      }
+
+      rawReleases.push({
+        grantName: gn[1]!.trim(),
+        grantDate,
+        vestDate,
+        settlementDate,
+        grossShares: grossPair[1],
+        grossDec: grossPair[0],
+        taxSharesSold: soldPair[1],
+        taxSoldDec: soldPair[0].abs(),
+        netShares: netPair[1],
+        netDec: netPair[0].abs(),
+        vestFmvCents: parseDollarsToCents(rp[1]!),
+        salePriceCents: parseDollarsToCents(sp[1]!),
+        grossProceedsCents: Math.abs(parseDollarsToCents(grv[1]!)),
+        totalTaxesCents: Math.abs(parseDollarsToCents(tv[1]!)),
+        pageNumber: pageForOffset(start),
+        grantLabel: gn[1]!.trim(),
+      });
+    }
+
+    // Resolve Grant No. labels for same-date grants using Page 1 grant sizes + multi-vest share distributions.
+    const byGrantDateAndVest = new Map<string, Map<string, RawSummaryRelease[]>>();
+    for (const rel of rawReleases) {
+      let vestMap = byGrantDateAndVest.get(rel.grantDate);
+      if (!vestMap) {
+        vestMap = new Map();
+        byGrantDateAndVest.set(rel.grantDate, vestMap);
+      }
+      const list = vestMap.get(rel.vestDate);
+      if (list) list.push(rel);
+      else vestMap.set(rel.vestDate, [rel]);
+    }
+
+    for (const [gDate, vestMap] of byGrantDateAndVest.entries()) {
+      const candidates = grantsByDate.get(gDate) ?? [];
+      if (candidates.length === 0) continue;
+      if (candidates.length === 1) {
+        for (const list of vestMap.values()) {
+          for (const rel of list) rel.grantLabel = candidates[0]!.grantNo;
+        }
+        continue;
+      }
+
+      const learnedShares = new Map<string, number[]>();
+      const unresolvedDates: Array<RawSummaryRelease[]> = [];
+      for (const list of vestMap.values()) {
+        if (list.length === candidates.length) {
+          const sortedRels = [...list].sort((a, b) => a.grossDec.cmp(b.grossDec));
+          for (let idx = 0; idx < candidates.length; idx += 1) {
+            const grantNo = candidates[idx]!.grantNo;
+            const rel = sortedRels[idx]!;
+            rel.grantLabel = grantNo;
+            const samples = learnedShares.get(grantNo);
+            const val = rel.grossDec.toNumber();
+            if (samples) samples.push(val);
+            else learnedShares.set(grantNo, [val]);
+          }
+        } else {
+          unresolvedDates.push(list);
+        }
+      }
+
+      const typicalByGrant = new Map<string, number>();
+      for (const c of candidates) {
+        const samples = learnedShares.get(c.grantNo);
+        if (samples && samples.length > 0) {
+          const avg = samples.reduce((acc, v) => acc + v, 0) / samples.length;
+          typicalByGrant.set(c.grantNo, avg);
+        } else {
+          typicalByGrant.set(c.grantNo, c.granted / 48);
+        }
+      }
+
+      for (const list of unresolvedDates) {
+        const used = new Set<string>();
+        const sortedRels = [...list].sort((a, b) => a.grossDec.cmp(b.grossDec));
+        for (const rel of sortedRels) {
+          const qty = rel.grossDec.toNumber();
+          let bestGrant = candidates[0]!.grantNo;
+          let bestDist = Number.POSITIVE_INFINITY;
+          for (const c of candidates) {
+            if (used.has(c.grantNo)) continue;
+            const dist = Math.abs(qty - (typicalByGrant.get(c.grantNo) ?? 0));
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestGrant = c.grantNo;
+            }
+          }
+          used.add(bestGrant);
+          rel.grantLabel = bestGrant;
+        }
+      }
+    }
+
+    const releases: ParsedRsuRelease[] = [];
+    const arithmeticChecks: ArithmeticCheck[] = [];
+    const warnings: DomainWarning[] = [];
+
+    for (const rel of rawReleases) {
+      releases.push({
+        grantLabel: rel.grantLabel,
+        vestDate: rel.vestDate,
+        settlementDate: rel.settlementDate,
+        grossShares: rel.grossShares,
+        taxSharesSold: rel.taxSharesSold,
+        netShares: rel.netShares,
+        vestFmvCents: rel.vestFmvCents,
+        salePriceCents: rel.salePriceCents,
+        grossProceedsCents: rel.grossProceedsCents,
+        totalTaxesCents: rel.totalTaxesCents,
+        pageNumber: rel.pageNumber,
+      });
+
+      const shareSum = rel.taxSoldDec.plus(rel.netDec);
+      const shareOk = shareSum.minus(rel.grossDec).abs().lte('0.001');
+      const shareCheckName = `release_shares_${rel.grantLabel}_${rel.vestDate}`;
+      arithmeticChecks.push({
+        check: shareCheckName,
+        name: shareCheckName,
+        passed: shareOk,
+        expected: rel.grossShares,
+        actual: shareSum.toString(),
+      });
+      if (!shareOk) {
+        warnings.push({
+          code: 'shareworks_release_share_mismatch',
+          severity: 'warning',
+          title: `Release share mismatch (${rel.grantLabel} on ${rel.vestDate})`,
+          message: `Tax shares (${rel.taxSharesSold}) + net shares (${rel.netShares}) = ${shareSum.toString()}, expected gross shares (${rel.grossShares}).`,
+        });
+      }
+
+      const expectedGrossCents = roundCents(rel.grossDec.mul(rel.vestFmvCents));
+      const grossOk = Math.abs(expectedGrossCents - rel.grossProceedsCents) <= 1;
+      const grossCheckName = `release_gross_${rel.grantLabel}_${rel.vestDate}`;
+      arithmeticChecks.push({
+        check: grossCheckName,
+        name: grossCheckName,
+        passed: grossOk,
+        expected: rel.grossProceedsCents,
+        actual: expectedGrossCents,
+      });
+      if (!grossOk) {
+        warnings.push({
+          code: 'shareworks_release_gross_mismatch',
+          severity: 'warning',
+          title: `Release gross value mismatch (${rel.grantLabel} on ${rel.vestDate})`,
+          message: `Gross shares (${rel.grossShares}) x Release Price (${rel.vestFmvCents}c) = ${expectedGrossCents}c, expected Gross Release Value (${rel.grossProceedsCents}c).`,
+        });
+      }
+    }
+
+    const lineItems = this.buildLineItems(releases, owner, labelMappings);
+    const suggestedFilename = periodEnd
+      ? `Shareworks - ${periodEnd} Statement.pdf`
+      : 'Shareworks - RSU Statement.pdf';
+
+    return createParsedDocumentResult({
+      parserName: this.name,
+      parserVersion: this.version,
+      docCategory: 'rsu_statement',
+      docOwner: owner,
+      taxYear,
+      institution: 'Shareworks',
+      accountLast4,
+      planNumber,
+      taxWrapper: 'taxable',
+      confidence: 0.98,
+      parseStatus: 'parsed',
+      lineItems,
+      rsuReleases: releases,
+      metadata: {
+        statement_format: 'account_summary',
+        period_start: periodStart,
+        period_end: periodEnd,
+        total_taxes_cents: releases.reduce((acc, r) => acc + r.totalTaxesCents, 0),
+        release_count: releases.length,
+      },
+      warnings,
+      arithmeticChecks,
+      suggestedFolderCategory: 'RSU - Shareworks',
+      suggestedFilename,
+    });
   }
 }
 

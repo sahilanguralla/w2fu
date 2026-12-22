@@ -158,6 +158,130 @@ describe('ShareworksQuarterlyParserTests', () => {
     assert.equal(inc.taxableNy, true);
     assert.equal(inc.sourceMetadata['custom_label_mapping_id'], 42);
   });
+
+  it('detects and parses Shareworks Account Summary YTD statement with split release blocks and same-date grant disambiguation', () => {
+    const ytdPages = makePages(
+      [
+        'Alice Example Account Summary',
+        '100 Main St Summary Period: 01-Jan-2026 to 20-Dec-2026',
+        'Account Number: 12-3456-10',
+        'Company: Acme Corp, Inc.',
+        'Account Summary',
+        'RSU',
+        'Grant Reason Grant Date Grant No. Granted Released Vested Unvested Cancelled Unvested Value',
+        'Equity Refresh 19-Mar-2022 G10001 775 775 0 0 0 $0.00',
+        'Grant 2 03-Mar-2025 G20001 500 90 0 410 0 $24,600.00',
+        'Equity Refresh 03-Mar-2025 G20002 1,200 500 0 700 0 $42,000.00',
+        'RSU - Activity',
+        '01-Jan-2026 Starting balance 1,500 1,500 0 0 1,500',
+      ].join('\n'),
+      [
+        'Share Units - Release (REF001)',
+        'Grant Name: RSU Grant - 03/19/2022 Settlement Date: 21-Jan-2026',
+        'Grant Date: 19-Mar-2022 Release Method: Sell enough shares to cover taxes, receive',
+        'balance as shares',
+        'Market Price at Time of Grant: $33.00 USD Delivery Method: Share Purchase and Holdings',
+        'Release Price: $80.00 USD Number of Restricted Awards Released: 16',
+        'Sale Price: $79.5000 USD Number of Restricted Awards Sold: 10',
+        'Quantity Released: 16 Number of Restricted Awards Disbursed: 6',
+        'Release Date: 16-Jan-2026 Gross Release Value: $1,280.00 USD',
+        'Value of Shares Sold',
+        'Description Value',
+        'United States Withholding $500.00 USD',
+        'Page 2',
+      ].join('\n'),
+      [
+        'Description Value',
+        'California Withholding $295.00 USD',
+        'Total Value: $795.00 USD',
+        // Jan 16: only the larger 03-Mar-2025 grant (G20002) vests before G20001 cliff
+        'Share Units - Release (REF002)',
+        'Grant Name: RSU Grant - 03/03/2025 Settlement Date: 21-Jan-2026',
+        'Grant Date: 03-Mar-2025 Release Method: Sell enough shares to cover taxes, receive',
+        'balance as shares',
+        'Market Price at Time of Grant: $74.00 USD Delivery Method: Share Purchase and Holdings',
+        'Release Price: $80.00 USD Number of Restricted Awards Released: 24',
+        'Sale Price: $79.5000 USD Number of Restricted Awards Sold: 15',
+        'Quantity Released: 24 Number of Restricted Awards Disbursed: 9',
+        'Release Date: 16-Jan-2026 Gross Release Value: $1,920.00 USD',
+        'Value of Shares Sold',
+        'Description Value',
+        'United States Withholding $1,192.50 USD',
+        'Total Value: $1,192.50 USD',
+        // Apr 16: both 03-Mar-2025 grants vest (G20001 = 10 shares, G20002 = 24 shares)
+        'Share Units - Release (REF003)',
+        'Grant Name: RSU Grant - 03/03/2025 Settlement Date: 20-Apr-2026',
+        'Grant Date: 03-Mar-2025 Release Method: Sell enough shares to cover taxes, receive',
+        'balance as shares',
+        'Market Price at Time of Grant: $74.00 USD Delivery Method: Share Purchase and Holdings',
+        'Release Price: $75.00 USD Number of Restricted Awards Released: 10',
+        'Sale Price: $74.5000 USD Number of Restricted Awards Sold: 6',
+        'Quantity Released: 10 Number of Restricted Awards Disbursed: 4',
+        'Release Date: 16-Apr-2026 Gross Release Value: $750.00 USD',
+        'Value of Shares Sold',
+        'Description Value',
+        'United States Withholding $447.00 USD',
+        'Total Value: $447.00 USD',
+        'Share Units - Release (REF004)',
+        'Grant Name: RSU Grant - 03/03/2025 Settlement Date: 20-Apr-2026',
+        'Grant Date: 03-Mar-2025 Release Method: Sell enough shares to cover taxes, receive',
+        'balance as shares',
+        'Market Price at Time of Grant: $74.00 USD Delivery Method: Share Purchase and Holdings',
+        'Release Price: $75.00 USD Number of Restricted Awards Released: 24',
+        'Sale Price: $74.5000 USD Number of Restricted Awards Sold: 14',
+        'Quantity Released: 24 Number of Restricted Awards Disbursed: 10',
+        'Release Date: 16-Apr-2026 Gross Release Value: $1,800.00 USD',
+        'Value of Shares Sold',
+        'Description Value',
+        'United States Withholding $1,043.00 USD',
+        'Total Value: $1,043.00 USD',
+        'Summary of Share Holdings',
+      ].join('\n'),
+    );
+
+    assert.ok(parser.canParse(ytdPages, 'statement_2.pdf') >= 0.9);
+    const res = parser.parse(ytdPages, 'statement_2.pdf');
+
+    assert.equal(res.parseStatus, 'parsed');
+    assert.equal(res.parserName, 'shareworks_quarterly');
+    assert.equal(res.docCategory, 'rsu_statement');
+    assert.equal(res.institution, 'Shareworks');
+    assert.equal(res.accountLast4, '5610');
+    assert.equal(res.taxYear, 2026);
+    assert.equal(res.metadata['period_end'], '2026-12-20');
+    assert.equal(res.suggestedFilename, 'Shareworks - 2026-12-20 Statement.pdf');
+    assert.deepEqual(res.warnings, []);
+    assert.ok(res.arithmeticChecks.length >= 8);
+    assert.ok(
+      res.arithmeticChecks.every((c) => c.passed),
+      JSON.stringify(res.arithmeticChecks),
+    );
+
+    assert.equal(res.rsuReleases.length, 4);
+    const jan16 = res.rsuReleases.filter((r) => r.vestDate === '2026-01-16');
+    assert.equal(jan16.length, 2);
+    assert.equal(jan16.find((r) => r.grossShares === '16')?.grantLabel, 'G10001');
+    assert.equal(jan16.find((r) => r.grossShares === '16')?.totalTaxesCents, 79500);
+    assert.equal(jan16.find((r) => r.grossShares === '16')?.pageNumber, 2);
+    // Pre-cliff single-grant vest on 03-Mar-2025 must map to G20002 (24 shares), NOT G20001
+    assert.equal(jan16.find((r) => r.grossShares === '24')?.grantLabel, 'G20002');
+
+    const apr16 = res.rsuReleases.filter((r) => r.vestDate === '2026-04-16');
+    assert.equal(apr16.length, 2);
+    assert.equal(apr16.find((r) => r.grossShares === '10')?.grantLabel, 'G20001');
+    assert.equal(apr16.find((r) => r.grossShares === '24')?.grantLabel, 'G20002');
+
+    const rsuIncomes = res.lineItems.filter((i) => i.category === 'rsu_income');
+    assert.equal(rsuIncomes.length, 2);
+    assert.equal(rsuIncomes.find((i) => i.statementDate === '2026-01-16')?.amountCents, 320000);
+    assert.equal(rsuIncomes.find((i) => i.statementDate === '2026-04-16')?.amountCents, 255000);
+
+    const rsuWhs = res.lineItems.filter((i) => i.category === 'rsu_withholding_total');
+    assert.equal(
+      rsuWhs.reduce((acc, i) => acc + i.amountCents, 0),
+      79500 + 119250 + 44700 + 104300,
+    );
+  });
 });
 
 describe('Shareworks1099BParserTests', () => {
