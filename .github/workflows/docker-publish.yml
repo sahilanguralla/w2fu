@@ -120,6 +120,26 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Resolve image version
+        id: pkg
+        env:
+          RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}
+          RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [ "${RELEASE_CREATED}" = "true" ] && [ -n "${RELEASE_VERSION}" ]; then
+            IMAGE_VERSION="${RELEASE_VERSION}"
+          elif [ "${REF_TYPE}" = "tag" ]; then
+            IMAGE_VERSION="${REF_NAME#v}"
+          else
+            PKG_VERSION="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n 1)"
+            SHORT_SHA="$(printf '%s' "${COMMIT_SHA}" | cut -c1-7)"
+            IMAGE_VERSION="${PKG_VERSION:-0.0.0}-dev.${SHORT_SHA}"
+          fi
+          echo "version=${IMAGE_VERSION}" >> "${GITHUB_OUTPUT}"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
 
@@ -147,7 +167,7 @@ jobs:
             ${{ needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.version, '-') && format('type=raw,value={0}.{1}', needs.release-please.outputs.major, needs.release-please.outputs.minor) || '' }}
             ${{ needs.release-please.outputs.release_created == 'true' && !contains(needs.release-please.outputs.version, '-') && 'type=raw,value=latest' || '' }}
           labels: |
-            ${{ needs.release-please.outputs.release_created == 'true' && format('org.opencontainers.image.version={0}', needs.release-please.outputs.version) || '' }}
+            org.opencontainers.image.version=${{ steps.pkg.outputs.version }}
 
       - name: Build and push multi-arch container image
         uses: docker/build-push-action@v7
