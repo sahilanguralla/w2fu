@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/sahilanguralla/w2fu/compare/v0.2.0...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* add same-period bonus reconciliation, semantic duplicate review, and Fomantic-UI theming ([438d283](https://github.com/sahilanguralla/w2fu/commit/438d283a1579c339ee722e830baa963e4330e200bf4599f58459d38663f8346c))
+* **parser:** support Shareworks YTD Account Summary RSU statements ([0fe88d3](https://github.com/sahilanguralla/w2fu/commit/0fe88d3f05a11624a5d89269dd782c5873bcf510d8f1cbe52b2e34e8551e4415))
+* **parser:** support Workday USOnlinePayslip multi-page format ([984cc33](https://github.com/sahilanguralla/w2fu/commit/984cc336398fad24a9ea39e194d0e9284c1de6d4e0dce46e207de583135473d4))
+
+
+### Bug Fixes
+
+* **parser:** avoid matching 'Married filing jointly' as joint owner ([c613a27](https://github.com/sahilanguralla/w2fu/commit/c613a27081dc3639e9c3b173b9c158aa0db29ad00c46efa78ebd0f23e93c9acd))
+
 ## [0.2.0](https://github.com/sahilanguralla/w2fu/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
