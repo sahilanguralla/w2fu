@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/sahilanguralla/w2fu/compare/v0.4.0...v0.4.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **parsers:** scope Fidelity Investment Report 1099 exclusion to lead pages ([a5d43d4](https://github.com/sahilanguralla/w2fu/commit/a5d43d48ee08ba22fd1fa2a9b5069952c3416d6beeba29c542daaf0072d878fd))
+
 ## [0.4.0](https://github.com/sahilanguralla/w2fu/compare/v0.3.1...v0.4.0) (2026-12-22)
 
 
