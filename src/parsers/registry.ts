@@ -5,6 +5,7 @@ import type {
 } from '../../shared/types.js';
 import { type BaseParser, type ParsedDocumentResult, createParsedDocumentResult } from './base.js';
 import { CalEmployeeConnectPayslipParser } from './cal-employee-connect.js';
+import { FidelityInvestmentReportParser } from './fidelity-statement.js';
 import {
   AppleSavings1099IntParser,
   Chase1099IntParser,
@@ -24,6 +25,7 @@ export const DEFAULT_TIER1_PARSERS: readonly BaseParser[] = [
   new AppleSavings1099IntParser(),
   new Chase1099IntParser(),
   new FidelityConsolidated1099Parser(),
+  new FidelityInvestmentReportParser(),
   new WealthfrontConsolidated1099Parser(),
   new FidelityNetBenefits401kParser(),
   new AppleCardStatementParser(),

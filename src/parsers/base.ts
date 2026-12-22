@@ -9,7 +9,7 @@ import { Decimal, roundCents } from '../decimal.js';
 
 export type { BaseParser, ParsedDocumentResult, ParsedLineItem, ParsedRsuRelease };
 
-const MONEY_CLEAN_RE = /^\(?([+-]?)\$?([\d,]*\.?\d+)(-?)\)?$/;
+const MONEY_CLEAN_RE = /^\(?([+-]?)\$?([+-]?)([\d,]+(?:\.\d*)?|\.\d+)(-?)\)?$/;
 const US_DATE_RE = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s*$/;
 const WS_RE = /\s+/g;
 
@@ -38,20 +38,36 @@ export function parseDollarsToCents(raw: string): number {
     throw new Error('Empty currency string');
   }
 
-  const isParenNegative = cleaned.startsWith('(') && cleaned.endsWith(')');
+  const hasOpenParen = cleaned.startsWith('(');
+  const hasCloseParen = cleaned.endsWith(')');
+  if (hasOpenParen !== hasCloseParen) {
+    throw new Error(`Unrecognized currency format: ${JSON.stringify(raw)}`);
+  }
+  const isParenNegative = hasOpenParen && hasCloseParen;
   const match = MONEY_CLEAN_RE.exec(cleaned);
   if (!match) {
     throw new Error(`Unrecognized currency format: ${JSON.stringify(raw)}`);
   }
 
-  const leadingSign = match[1] ?? '';
-  let numberPart = match[2] ?? '';
-  const trailingSign = match[3] ?? '';
+  const leadingSignBefore = match[1] ?? '';
+  const leadingSignAfter = match[2] ?? '';
+  if (leadingSignBefore && leadingSignAfter) {
+    throw new Error(`Unrecognized currency format: ${JSON.stringify(raw)}`);
+  }
+  const leadingSign = leadingSignBefore || leadingSignAfter;
+  let numberPart = match[3] ?? '';
+  const trailingSign = match[4] ?? '';
 
   if (numberPart.startsWith('.')) {
     numberPart = `0${numberPart}`;
   }
+  if (numberPart.endsWith('.')) {
+    numberPart = numberPart.slice(0, -1);
+  }
   numberPart = numberPart.replaceAll(',', '');
+  if (!numberPart || !/\d/.test(numberPart)) {
+    throw new Error(`Invalid numeric currency value: ${JSON.stringify(raw)}`);
+  }
 
   let dec: InstanceType<typeof Decimal>;
   try {
@@ -66,6 +82,15 @@ export function parseDollarsToCents(raw: string): number {
   const cents = roundCents(dec.mul(100));
   const negative = isParenNegative || leadingSign === '-' || trailingSign === '-';
   return negative && cents !== 0 ? -cents : cents;
+}
+
+/** Non-throwing wrapper around parseDollarsToCents, returning null for unparseable input. */
+export function tryParseDollarsToCents(raw: string): number | null {
+  try {
+    return parseDollarsToCents(raw);
+  } catch {
+    return null;
+  }
 }
 
 /** Parse MM/DD/YYYY or MM/DD/YY strings into an ISO YYYY-MM-DD date string, or null if invalid. */

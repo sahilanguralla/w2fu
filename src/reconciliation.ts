@@ -206,14 +206,45 @@ function docPeriodKey(items: LineItemRecord[], doc: DocumentRecord): string {
 function docStatementDate(items: LineItemRecord[], doc: DocumentRecord): string {
   let maxDate: string | null = null;
   for (const item of items) {
-    const d = toDateIso(item.statement_date);
+    const d = toDateIso(item.statement_date) ?? toDateIso(item.pay_period_end);
     if (d !== null && (maxDate === null || d > maxDate)) {
       maxDate = d;
     }
   }
   if (maxDate !== null) return maxDate;
   const meta = doc.parse_metadata_json ?? {};
-  return toDateIso(meta.statement_date) ?? '';
+  return toDateIso(meta.statement_date) ?? toDateIso(meta.statement_period_end) ?? '';
+}
+
+function isConsolidatedBrokerageStatement(
+  doc: DocumentRecord,
+  docItems: LineItemRecord[],
+  accountsById: Map<number, AccountRecord> | Record<number, AccountRecord>,
+): boolean {
+  const meta = doc.parse_metadata_json ?? {};
+  if (Boolean(meta.is_consolidated) || Boolean(meta.consolidated_multi_account)) {
+    return true;
+  }
+  if (Array.isArray(meta.accounts) && meta.accounts.length > 1) {
+    return true;
+  }
+  if (doc.account_id === null || doc.account_id === undefined) {
+    return true;
+  }
+  const acct = getAccount(accountsById, doc.account_id);
+  if (acct !== undefined && !String(acct.account_last4 ?? '').trim()) {
+    return true;
+  }
+  const distinctLast4 = new Set<string>();
+  const distinctAcctIds = new Set<number>();
+  for (const it of docItems) {
+    if (it.account_id !== null && it.account_id !== undefined) {
+      distinctAcctIds.add(Number(it.account_id));
+    }
+    const last4 = String(it.source_metadata_json?.account_last4 ?? '').trim();
+    if (last4) distinctLast4.add(last4);
+  }
+  return distinctLast4.size > 1 || distinctAcctIds.size > 1;
 }
 
 /**
@@ -268,7 +299,8 @@ export function reconcileTaxYear(
     if (statusUpdates.get(itemId)?.[0] === 'excluded_user') continue;
     const doc = docsById.get(String(item.document_id ?? ''));
     const acct = getAccount(accountsById, item.account_id ?? doc?.account_id ?? -1);
-    const wrapper = String(acct?.tax_wrapper ?? '');
+    const itemMetaWrapper = String(item.source_metadata_json?.tax_wrapper ?? '').trim();
+    const wrapper = itemMetaWrapper || String(acct?.tax_wrapper ?? '');
     const docCat = String(doc?.doc_category ?? '');
     if (EXCLUDED_WRAPPERS.has(wrapper) || EXCLUDED_DOC_CATEGORIES.has(docCat)) {
       statusUpdates.set(itemId, [
@@ -282,6 +314,8 @@ export function reconcileTaxYear(
   const w2Owners = new Set<string>();
   const w2CategoriesByOwner = new Map<string, Set<string>>();
   const accountsWith1099 = new Set<number>();
+  const ownerInstWith1099 = new Set<string>();
+  const ownerInstLast4With1099 = new Set<string>();
 
   for (const doc of activeDocs) {
     const cat = String(doc.doc_category ?? '');
@@ -297,12 +331,31 @@ export function reconcileTaxYear(
         ownerCats.add(String(wi.category ?? ''));
       }
     }
-    if (
-      YEAR_END_1099_CATEGORIES.has(cat) &&
-      doc.account_id !== null &&
-      doc.account_id !== undefined
-    ) {
-      accountsWith1099.add(Number(doc.account_id));
+    if (YEAR_END_1099_CATEGORIES.has(cat)) {
+      if (doc.account_id !== null && doc.account_id !== undefined) {
+        accountsWith1099.add(Number(doc.account_id));
+      }
+      for (const it of itemsByDoc.get(String(doc.id)) ?? []) {
+        if (it.account_id !== null && it.account_id !== undefined) {
+          accountsWith1099.add(Number(it.account_id));
+        }
+      }
+      const ownerLower = String(doc.doc_owner || 'user')
+        .trim()
+        .toLowerCase();
+      const instLower = String(doc.institution || '')
+        .trim()
+        .toLowerCase();
+      if (instLower) {
+        ownerInstWith1099.add(`${ownerLower}\0${instLower}`);
+        const acct = getAccount(accountsById, doc.account_id);
+        const last4 = String(
+          doc.parse_metadata_json?.account_last4 ?? acct?.account_last4 ?? '',
+        ).trim();
+        if (last4) {
+          ownerInstLast4With1099.add(`${ownerLower}\0${instLower}\0${last4}`);
+        }
+      }
     }
   }
 
@@ -750,19 +803,122 @@ export function reconcileTaxYear(
     }
   }
 
-  // 4. 1099 > Monthly Statement superseding per account
+  // 3c. Monthly Brokerage Statements with YTD snapshots: keep ONLY latest statement's YTD items active
+  const ytdBrokerageGroups = new Map<
+    string,
+    Array<{ doc: DocumentRecord; docId: string; effectiveDate: string; items: LineItemRecord[] }>
+  >();
+
+  for (const doc of activeDocs) {
+    if (doc.doc_category !== 'brokerage_statement') continue;
+    const docId = String(doc.id);
+    const docItems = itemsByDoc.get(docId) ?? [];
+    const nonExcludedItems = docItems.filter(
+      (it) => !statusUpdates.get(Number(it.id))?.[0].startsWith('excluded'),
+    );
+    const hasYtd = nonExcludedItems.some((it) => String(it.amount_scope || 'period') === 'ytd');
+    if (!hasYtd) continue;
+
+    const ownerLower = String(doc.doc_owner || 'user')
+      .trim()
+      .toLowerCase();
+    const instLower = String(doc.institution || 'brokerage')
+      .trim()
+      .toLowerCase();
+    const acctPart =
+      doc.account_id !== null && doc.account_id !== undefined
+        ? `acct:${Number(doc.account_id)}`
+        : 'portfolio';
+    const groupKey = `${ownerLower}\0${instLower}\0${acctPart}`;
+    const effectiveDate = docStatementDate(nonExcludedItems, doc);
+
+    const entry = { doc, docId, effectiveDate, items: nonExcludedItems };
+    const list = ytdBrokerageGroups.get(groupKey);
+    if (list) list.push(entry);
+    else ytdBrokerageGroups.set(groupKey, [entry]);
+  }
+
+  for (const group of ytdBrokerageGroups.values()) {
+    let winner = group[0]!;
+    for (const cand of group.slice(1)) {
+      const cmp =
+        compareLex(cand.effectiveDate, winner.effectiveDate) ||
+        compareLex(cand.docId, winner.docId);
+      if (cmp > 0) {
+        winner = cand;
+      }
+    }
+
+    for (const entry of group) {
+      const isWinner = entry.docId === winner.docId;
+      for (const item of entry.items) {
+        const itemId = Number(item.id);
+        if (statusUpdates.get(itemId)?.[0].startsWith('excluded')) continue;
+        const scope = String(item.amount_scope || 'period');
+        if (isWinner && scope === 'ytd') {
+          statusUpdates.set(itemId, [
+            'active',
+            winner.effectiveDate
+              ? `Latest brokerage YTD snapshot as of ${winner.effectiveDate}`
+              : 'Latest brokerage YTD snapshot',
+          ]);
+        } else if (isWinner && scope === 'informational') {
+          statusUpdates.set(itemId, [
+            'active',
+            winner.effectiveDate
+              ? `Informational item on latest brokerage statement (${winner.effectiveDate})`
+              : 'Informational item on latest brokerage statement',
+          ]);
+        } else {
+          statusUpdates.set(itemId, [
+            'superseded_by_newer_ytd',
+            winner.effectiveDate
+              ? `Superseded by latest brokerage YTD statement (${winner.effectiveDate})`
+              : 'Superseded by latest brokerage YTD statement',
+          ]);
+        }
+      }
+    }
+  }
+
+  // 4. 1099 > Monthly Statement superseding per account and per consolidated (owner, institution)
   for (const doc of activeDocs) {
     if (MONTHLY_STATEMENT_CATEGORIES.has(String(doc.doc_category ?? ''))) {
-      const acctId = doc.account_id;
-      if (acctId !== null && acctId !== undefined && accountsWith1099.has(Number(acctId))) {
-        for (const item of itemsByDoc.get(String(doc.id)) ?? []) {
-          const itemId = Number(item.id);
-          if (!statusUpdates.get(itemId)?.[0].startsWith('excluded')) {
-            statusUpdates.set(itemId, [
-              'superseded_by_1099',
-              'Superseded by year-end Form 1099 for this account',
-            ]);
-          }
+      const docItems = itemsByDoc.get(String(doc.id)) ?? [];
+      const docAcctId = doc.account_id;
+      const ownerLower = String(doc.doc_owner || 'user')
+        .trim()
+        .toLowerCase();
+      const instLower = String(doc.institution || '')
+        .trim()
+        .toLowerCase();
+      const ownerInstKey = `${ownerLower}\0${instLower}`;
+      const isConsolidated =
+        doc.doc_category === 'brokerage_statement' &&
+        isConsolidatedBrokerageStatement(doc, docItems, accountsById);
+      const docSuperseded =
+        (docAcctId !== null &&
+          docAcctId !== undefined &&
+          accountsWith1099.has(Number(docAcctId))) ||
+        (isConsolidated && instLower !== '' && ownerInstWith1099.has(ownerInstKey));
+
+      for (const item of docItems) {
+        const itemId = Number(item.id);
+        if (statusUpdates.get(itemId)?.[0].startsWith('excluded')) continue;
+        const itemAcctSuperseded =
+          item.account_id !== null &&
+          item.account_id !== undefined &&
+          accountsWith1099.has(Number(item.account_id));
+        const itemLast4 = String(item.source_metadata_json?.account_last4 ?? '').trim();
+        const itemLast4Superseded =
+          instLower !== '' &&
+          itemLast4 !== '' &&
+          ownerInstLast4With1099.has(`${ownerInstKey}\0${itemLast4}`);
+        if (docSuperseded || itemAcctSuperseded || itemLast4Superseded) {
+          statusUpdates.set(itemId, [
+            'superseded_by_1099',
+            'Superseded by year-end Form 1099 for this account',
+          ]);
         }
       }
     }

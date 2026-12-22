@@ -94,9 +94,13 @@ describe('ParserBaseAndReconciliationTests', () => {
   it('test_parse_dollars_to_cents_supports_trailing_minus_and_parens', () => {
     assert.equal(parseDollarsToCents('$8,575.00'), 857500);
     assert.equal(parseDollarsToCents('-$1,429.60'), -142960);
+    assert.equal(parseDollarsToCents('$-1,429.60'), -142960);
     assert.equal(parseDollarsToCents('(123.45)'), -12345);
     assert.equal(parseDollarsToCents('8.10-'), -810);
     assert.equal(parseDollarsToCents('.00'), 0);
+    assert.equal(parseDollarsToCents('500,000.'), 50000000);
+    assert.equal(parseDollarsToCents('-500.'), -50000);
+    assert.equal(parseDollarsToCents('498,200 . 00'), 49820000);
     assert.equal(parseUsDate('02/28/2026'), '2026-02-28');
     assert.equal(parseUsDate('7/16/26'), '2026-07-16');
   });
@@ -996,5 +1000,219 @@ describe('ParserBaseAndReconciliationTests', () => {
       report.warnings.some((w) => w.code === 'monthly_ytd_gross_gap'),
       false,
     );
+  });
+
+  it('test_monthly_brokerage_statements_keep_latest_ytd_only_and_exclude_non_taxable_wrappers', () => {
+    const months: Array<[string, string, number, number]> = [
+      ['04', '2025-04-30', 20000, 80000],
+      ['07', '2025-07-31', 25000, 155000],
+      ['11', '2025-11-30', 30000, 240000],
+    ];
+    const docs: DocumentRecord[] = months.map(([m, endDt]) =>
+      makeDoc({
+        id: `fid-2025-${m}`,
+        tax_year: 2025,
+        doc_owner: 'user',
+        doc_category: 'brokerage_statement',
+        institution: 'Fidelity',
+        account_id: 20,
+        parse_metadata_json: {
+          is_consolidated: true,
+          statement_date: endDt,
+          accounts: [
+            { account_last4: '2233', tax_wrapper: 'taxable' },
+            { account_last4: '5566', tax_wrapper: 'roth' },
+          ],
+        },
+      }),
+    );
+
+    const items: LineItemRecord[] = [];
+    let nextId = 1;
+    for (const [m, endDt, periodAmt, ytdAmt] of months) {
+      items.push(
+        makeItem({
+          id: nextId++,
+          document_id: `fid-2025-${m}`,
+          tax_year: 2025,
+          account_id: 20,
+          category: 'dividend_ordinary',
+          amount_cents: periodAmt,
+          amount_scope: 'period',
+          statement_date: endDt,
+          pay_period_end: endDt,
+          source_metadata_json: { account_last4: '2233', tax_wrapper: 'taxable' },
+        }),
+        makeItem({
+          id: nextId++,
+          document_id: `fid-2025-${m}`,
+          tax_year: 2025,
+          account_id: 20,
+          category: 'dividend_ordinary',
+          amount_cents: ytdAmt,
+          amount_scope: 'ytd',
+          statement_date: endDt,
+          pay_period_end: endDt,
+          source_metadata_json: { account_last4: '2233', tax_wrapper: 'taxable' },
+        }),
+        makeItem({
+          id: nextId++,
+          document_id: `fid-2025-${m}`,
+          tax_year: 2025,
+          account_id: 20,
+          category: 'dividend_ordinary',
+          amount_cents: 50000,
+          amount_scope: 'informational',
+          statement_date: endDt,
+          pay_period_end: endDt,
+          source_metadata_json: { account_last4: '5566', tax_wrapper: 'roth' },
+        }),
+      );
+    }
+
+    const accounts: Record<number, AccountRecord> = {
+      20: makeAccount({
+        id: 20,
+        institution: 'Fidelity',
+        account_last4: '',
+        tax_wrapper: 'taxable',
+      }),
+    };
+    const report = reconcileTaxYear(docs, items, accounts);
+
+    // Apr (ids 1,2,3) & Jul (ids 4,5,6): taxable period+ytd superseded, roth excluded_wrapper
+    assert.equal(report.statusUpdates.get(1)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(report.statusUpdates.get(2)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(report.statusUpdates.get(3)?.[0], 'excluded_wrapper');
+    assert.equal(report.statusUpdates.get(4)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(report.statusUpdates.get(5)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(report.statusUpdates.get(6)?.[0], 'excluded_wrapper');
+
+    // Nov (ids 7,8,9): period superseded, YTD active, roth excluded_wrapper
+    assert.equal(report.statusUpdates.get(7)?.[0], 'superseded_by_newer_ytd');
+    assert.equal(report.statusUpdates.get(8)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(9)?.[0], 'excluded_wrapper');
+  });
+
+  it('test_year_end_1099_supersedes_consolidated_multi_month_brokerage_statements_without_affecting_other_single_account', () => {
+    const docs: DocumentRecord[] = [
+      makeDoc({
+        id: 'fid-stmt-oct',
+        tax_year: 2025,
+        doc_owner: 'user',
+        doc_category: 'brokerage_statement',
+        institution: 'Fidelity',
+        account_id: 20,
+        parse_metadata_json: { is_consolidated: true, statement_date: '2025-10-31' },
+      }),
+      makeDoc({
+        id: 'fid-stmt-nov',
+        tax_year: 2025,
+        doc_owner: 'user',
+        doc_category: 'brokerage_statement',
+        institution: 'Fidelity',
+        account_id: 20,
+        parse_metadata_json: { is_consolidated: true, statement_date: '2025-11-30' },
+      }),
+      makeDoc({
+        id: 'fid-1099',
+        tax_year: 2025,
+        doc_owner: 'user',
+        doc_category: 'form_1099_consolidated',
+        institution: 'Fidelity',
+        account_id: 21,
+        parse_metadata_json: { account_last4: '2233' },
+      }),
+      makeDoc({
+        id: 'other-broker-stmt',
+        tax_year: 2025,
+        doc_owner: 'user',
+        doc_category: 'brokerage_statement',
+        institution: 'Vanguard',
+        account_id: 30,
+        parse_metadata_json: { statement_date: '2025-11-30', account_last4: '7788' },
+      }),
+    ];
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: 'fid-stmt-oct',
+        tax_year: 2025,
+        account_id: 20,
+        category: 'dividend_ordinary',
+        amount_cents: 210000,
+        amount_scope: 'ytd',
+        statement_date: '2025-10-31',
+      }),
+      makeItem({
+        id: 2,
+        document_id: 'fid-stmt-nov',
+        tax_year: 2025,
+        account_id: 20,
+        category: 'dividend_ordinary',
+        amount_cents: 240000,
+        amount_scope: 'ytd',
+        statement_date: '2025-11-30',
+      }),
+      makeItem({
+        id: 3,
+        document_id: 'fid-stmt-nov',
+        tax_year: 2025,
+        account_id: 20,
+        category: 'dividend_ordinary',
+        amount_cents: 50000,
+        amount_scope: 'informational',
+        statement_date: '2025-11-30',
+        source_metadata_json: { tax_wrapper: 'roth' },
+      }),
+      makeItem({
+        id: 4,
+        document_id: 'fid-1099',
+        tax_year: 2025,
+        account_id: 21,
+        category: 'dividend_ordinary',
+        amount_cents: 265000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 5,
+        document_id: 'other-broker-stmt',
+        tax_year: 2025,
+        account_id: 30,
+        category: 'dividend_ordinary',
+        amount_cents: 90000,
+        amount_scope: 'ytd',
+        statement_date: '2025-11-30',
+      }),
+    ];
+
+    const accounts: Record<number, AccountRecord> = {
+      20: makeAccount({
+        id: 20,
+        institution: 'Fidelity',
+        account_last4: '',
+        tax_wrapper: 'taxable',
+      }),
+      21: makeAccount({
+        id: 21,
+        institution: 'Fidelity',
+        account_last4: '2233',
+        tax_wrapper: 'taxable',
+      }),
+      30: makeAccount({
+        id: 30,
+        institution: 'Vanguard',
+        account_last4: '7788',
+        tax_wrapper: 'taxable',
+      }),
+    };
+
+    const report = reconcileTaxYear(docs, items, accounts);
+    assert.equal(report.statusUpdates.get(1)?.[0], 'superseded_by_1099');
+    assert.equal(report.statusUpdates.get(2)?.[0], 'superseded_by_1099');
+    assert.equal(report.statusUpdates.get(3)?.[0], 'excluded_wrapper');
+    assert.equal(report.statusUpdates.get(4)?.[0], 'active');
+    assert.equal(report.statusUpdates.get(5)?.[0], 'active');
   });
 });

@@ -16,6 +16,7 @@ import type {
   OwnerRole,
   ParseAllResponse,
   ParseDocumentResponse,
+  TaxWrapper,
 } from '../shared/types.js';
 import type { DatabasePort, LineItemInsertInput, UpsertRsuGrantInput } from './types/db.js';
 import { AccountRegistry, inferOwnerFromText } from './account-registry.js';
@@ -359,9 +360,46 @@ export class ParseService implements ParseServicePort {
     const warnings = [...result.warnings];
     let itemRecords: LineItemInsertInput[];
     if (resolvedTaxYear !== null) {
-      itemRecords = result.lineItems.map((item) =>
-        lineItemToRecord(item, { accountId, taxYear: resolvedTaxYear }),
-      );
+      const perItemAccountCache = new Map<string, number>();
+      itemRecords = [];
+      for (const item of result.lineItems) {
+        let itemAccountId = accountId;
+        const metaLast4 =
+          typeof item.sourceMetadata?.['account_last4'] === 'string'
+            ? item.sourceMetadata['account_last4'].trim()
+            : '';
+        const metaWrapperRaw =
+          typeof item.sourceMetadata?.['tax_wrapper'] === 'string'
+            ? item.sourceMetadata['tax_wrapper'].trim()
+            : '';
+        if (
+          metaLast4 &&
+          (result.parseStatus === 'parsed' || result.parseStatus === 'needs_confirmation') &&
+          result.institution &&
+          result.institution !== 'Unknown' &&
+          (metaLast4 !== result.accountLast4 ||
+            (metaWrapperRaw !== '' && metaWrapperRaw !== result.taxWrapper))
+        ) {
+          const itemWrapper = (metaWrapperRaw || result.taxWrapper) as TaxWrapper;
+          const cacheKey = `${item.owner}\0${metaLast4}\0${itemWrapper}`;
+          let resolvedId = perItemAccountCache.get(cacheKey);
+          if (resolvedId === undefined) {
+            const subAcct = await this.accountRegistry.resolveOrCreate({
+              institution: result.institution,
+              accountLast4: metaLast4,
+              planNumber: result.planNumber,
+              owner: item.owner,
+              taxWrapper: itemWrapper,
+            });
+            resolvedId = Number(subAcct.id);
+            perItemAccountCache.set(cacheKey, resolvedId);
+          }
+          itemAccountId = resolvedId;
+        }
+        itemRecords.push(
+          lineItemToRecord(item, { accountId: itemAccountId, taxYear: resolvedTaxYear }),
+        );
+      }
     } else {
       itemRecords = [];
       if (result.lineItems.length > 0) {
