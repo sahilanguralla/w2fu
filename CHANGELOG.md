@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/sahilanguralla/w2fu/compare/v0.3.1...v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **parsers:** harden return/W-2 parsers and add Fidelity Investment Report parser ([ef46d0f](https://github.com/sahilanguralla/w2fu/commit/ef46d0fbecfc23f2822455d61d12705d211517093ac7daecca8965cb5a378957))
+
 ## [0.3.1](https://github.com/sahilanguralla/w2fu/compare/v0.3.0...v0.3.1) (2026-12-22)
 
 
