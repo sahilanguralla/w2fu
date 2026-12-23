@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/sahilanguralla/w2fu/compare/v0.4.1...v0.5.0) (2026-12-23)
+
+
+### Features
+
+* migrate to monorepo, Material UI, Airbnb ESLint, and add earner/RSU/quarterly features ([68fd594](https://github.com/sahilanguralla/w2fu/commit/68fd594f08dd78350e4762919fbbc63d20bf607af5fc763b342f5fe0800bd07f))
+
+
+### Bug Fixes
+
+* **ci:** build @w2fu/shared before ESLint on clean checkouts ([a669dc8](https://github.com/sahilanguralla/w2fu/commit/a669dc81471ea49ad672400f1d7da139b9744b030e15b80e997d9184eaac4ec2))
+
 ## [0.4.1](https://github.com/sahilanguralla/w2fu/compare/v0.4.0...v0.4.1) (2026-12-22)
 
 
