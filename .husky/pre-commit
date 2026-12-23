@@ -7,7 +7,8 @@ npx --no -- lint-staged
 # 2. Fast safety & syntax checks on staged files
 node scripts/repo-checks.ts --staged
 
-# 3. Typecheck, build, and full backend + frontend test suites
-echo "Running TypeScript typecheck, build, and tests..."
+# 3. Lint, typecheck, build, and full backend + frontend test suites
+echo "Running ESLint (Airbnb), TypeScript typecheck, build, and tests..."
+npm run lint
 npm run typecheck
 npm run build && npm test

@@ -1,0 +1,1294 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type {
+  AccountRecord,
+  DocumentRecord,
+  EarnerJurisdictionMetrics,
+  EstimatedPaymentRecord,
+  HouseholdSettings,
+  LineItemRecord,
+} from '@w2fu/shared';
+import { computeEarnerBreakdown, countRemainingPaychecks } from '../src/earner-summary.js';
+import { projectRsuYear } from '../src/rsu-schedule.js';
+import { DEFAULT_HOUSEHOLD_SETTINGS } from '../src/state-registry.js';
+import { TaxSummaryService } from '../src/tax-summary-service.js';
+import { getDefaultTaxConfig } from '../src/tax-tables.js';
+import { FakeDatabase } from './helpers/fake-db.js';
+
+function makeDoc(partial: Partial<DocumentRecord> & Pick<DocumentRecord, 'id'>): DocumentRecord {
+  return {
+    sha256: `sha-${partial.id}`,
+    nextcloud_path: null,
+    nextcloud_etag: null,
+    original_filename: `${partial.id}.pdf`,
+    cache_filename: `${partial.id}.pdf`,
+    size_bytes: 100,
+    tax_year: 2026,
+    folder_path: '/',
+    source: 'nextcloud',
+    status: 'active',
+    extraction_status: 'extracted',
+    page_count: 1,
+    text_char_count: 100,
+    extraction_error: null,
+    account_id: null,
+    last_synced_at: null,
+    doc_owner: 'user',
+    doc_category: 'payslip',
+    institution: null,
+    parser_name: 'test',
+    parser_version: '1.0',
+    parse_status: 'parsed',
+    parse_metadata_json: {},
+    parsed_at: '2026-07-01T00:00:00Z',
+    created_at: '2026-07-01T00:00:00Z',
+    updated_at: '2026-07-01T00:00:00Z',
+    ...partial,
+  };
+}
+
+function makeItem(
+  partial: Partial<LineItemRecord> &
+    Pick<LineItemRecord, 'id' | 'document_id' | 'category' | 'amount_cents'>,
+): LineItemRecord {
+  return {
+    account_id: null,
+    tax_year: 2026,
+    page_number: 1,
+    label: partial.category,
+    raw_line: null,
+    owner: 'user',
+    jurisdiction: 'all',
+    state_code: null,
+    taxable_fed: true,
+    taxable_ca: true,
+    taxable_ny: false,
+    taxable_fica: false,
+    amount_scope: 'ytd',
+    pay_period_start: null,
+    pay_period_end: null,
+    parser_tier: 'tier1',
+    confidence_status: 'confirmed',
+    reconciliation_status: 'active',
+    reconciliation_note: null,
+    explanation: null,
+    statement_date: null,
+    source_metadata_json: {},
+    original_amount_cents: null,
+    original_category: null,
+    created_at: '2026-07-01T00:00:00Z',
+    updated_at: '2026-07-01T00:00:00Z',
+    ...partial,
+  };
+}
+
+function assertTotalEqualsSumOfJurisdictions(
+  total: EarnerJurisdictionMetrics,
+  federal: EarnerJurisdictionMetrics,
+  states: Record<string, EarnerJurisdictionMetrics>,
+  activeStates: string[],
+): void {
+  const rows = [federal, ...activeStates.map((st) => states[st]!)];
+  const fields: (keyof EarnerJurisdictionMetrics)[] = [
+    'withheld_ytd_cents',
+    'direct_payments_cents',
+    'taxes_paid_ytd_cents',
+    'projected_remaining_withholding_cents',
+    'projected_tax_payments_cents',
+    'projected_tax_liability_cents',
+    'projected_balance_due_cents',
+  ];
+
+  for (const field of fields) {
+    const sum = rows.reduce((acc, r) => acc + Number(r[field]), 0);
+    assert.equal(total[field], sum, `total.${field} should equal sum across federal + states`);
+  }
+
+  for (const row of [total, ...rows]) {
+    assert.equal(
+      row.projected_tax_payments_cents,
+      row.taxes_paid_ytd_cents + row.projected_remaining_withholding_cents,
+      `${row.jurisdiction}: projected_tax_payments_cents invariant`,
+    );
+    assert.equal(
+      row.projected_balance_due_cents,
+      row.projected_tax_liability_cents - row.projected_tax_payments_cents,
+      `${row.jurisdiction}: projected_balance_due_cents invariant`,
+    );
+  }
+}
+
+describe('countRemainingPaychecks', () => {
+  it('calculates remaining semi-monthly (24/yr) paychecks accurately across mid-year and year-end dates', () => {
+    assert.equal(countRemainingPaychecks('2026-01-15', 24, 2026, '2026-01-20'), 23);
+    assert.equal(countRemainingPaychecks('2026-01-31', 24, 2026, '2026-02-01'), 22);
+    assert.equal(countRemainingPaychecks('2026-02-14', 24, 2026, '2026-02-15'), 21);
+    assert.equal(countRemainingPaychecks('2026-06-15', 24, 2026, '2026-06-20'), 13);
+    assert.equal(countRemainingPaychecks('2026-06-30', 24, 2026, '2026-07-05'), 12);
+    assert.equal(countRemainingPaychecks('2026-12-15', 24, 2026, '2026-12-16'), 1);
+    assert.equal(countRemainingPaychecks('2026-12-31', 24, 2026, '2026-12-31'), 0);
+  });
+
+  it('calculates remaining monthly (12/yr) paychecks accurately', () => {
+    assert.equal(countRemainingPaychecks('2026-01-31', 12, 2026, '2026-02-01'), 11);
+    assert.equal(countRemainingPaychecks('2026-06-30', 12, 2026, '2026-07-05'), 6);
+    assert.equal(countRemainingPaychecks('2026-12-31', 12, 2026, '2026-12-31'), 0);
+  });
+
+  it('calculates remaining biweekly (26/yr) paychecks', () => {
+    assert.equal(countRemainingPaychecks('2026-06-30', 26, 2026, '2026-07-05'), 13);
+    assert.equal(countRemainingPaychecks('2026-12-31', 26, 2026, '2026-12-31'), 0);
+  });
+
+  it('returns 0 when W-2 finalized, tax year already ended, or latest pay period is missing/wrong year', () => {
+    assert.equal(countRemainingPaychecks('2026-06-30', 24, 2026, '2026-07-05', true), 0);
+    assert.equal(countRemainingPaychecks('2026-06-30', 12, 2026, '2026-07-05', true), 0);
+    assert.equal(countRemainingPaychecks('2026-06-30', 24, 2026, '2027-01-01'), 0);
+    assert.equal(countRemainingPaychecks(null, 24, 2026, '2026-07-05'), 0);
+    assert.equal(countRemainingPaychecks('2025-12-31', 24, 2026, '2026-07-05'), 0);
+  });
+});
+
+describe('computeEarnerBreakdown', () => {
+  it('computes dual-earner mid-year breakdown across Total, Federal, CA, and NY with RSUs, joint 1099, and direct payments', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const householdSettings: HouseholdSettings = {
+      ...structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      owners: {
+        user: { display_name: 'Alice', keywords: ['Alice'] },
+        spouse: { display_name: 'Bob', keywords: ['Bob'] },
+        joint: { display_name: 'Joint', keywords: ['Joint'] },
+      },
+    };
+
+    const userDoc = makeDoc({
+      id: 'doc-user-jun',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+    const spouseDoc = makeDoc({
+      id: 'doc-spouse-jun',
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: { pay_period_label: '06/26', casdi_present: false },
+    });
+    const joint1099Doc = makeDoc({
+      id: 'doc-joint-int',
+      doc_owner: 'joint',
+      doc_category: 'form_1099_int',
+      institution: 'Ally Bank',
+    });
+    const userDivDoc = makeDoc({
+      id: 'doc-user-div',
+      doc_owner: 'user',
+      doc_category: 'form_1099_div',
+      institution: 'Vanguard',
+    });
+    const hsaDoc = makeDoc({
+      id: 'doc-hsa',
+      doc_owner: 'user',
+      doc_category: 'brokerage_statement',
+      institution: 'Fidelity HSA',
+      account_id: 99,
+    });
+
+    const accountsById = new Map<number, AccountRecord>([
+      [
+        99,
+        {
+          id: 99,
+          institution: 'Fidelity HSA',
+          account_label: 'HSA',
+          account_last4: '9999',
+          owner: 'user',
+          tax_wrapper: 'hsa',
+          plan_number: '',
+          is_active: true,
+          assumptions_json: {},
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    ]);
+
+    const items: LineItemRecord[] = [
+      // User period items (Workday Jun 30, semi-monthly -> 12 checks remaining)
+      // Regular salary: $10,000, pretax 401k $1,000, sec125 $300, HSA $200, commuter $100 -> per-check taxable fed = $8,400
+      makeItem({
+        id: 1,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 2,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'pretax_401k',
+        amount_cents: 100_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 3,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'pretax_sec125',
+        amount_cents: 30_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 4,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'pretax_hsa',
+        amount_cents: 20_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 5,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'pretax_commuter',
+        amount_cents: 10_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 6,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 220_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 7,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed_extra',
+        amount_cents: 10_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 8,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 80_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 9,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ny',
+        amount_cents: 5_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+
+      // User YTD active items (includes $20,000 vested RSU already in payroll YTD -> $120,800)
+      makeItem({
+        id: 10,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_fed',
+        amount_cents: 12_080_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 11,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ca',
+        amount_cents: 12_440_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 12,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ny',
+        amount_cents: 500_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 13,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 3_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 14,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 1_100_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 15,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ny',
+        amount_cents: 60_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+
+      // Spouse period items (CEC Jun 2026, monthly -> 6 checks remaining)
+      // Regular salary: $10,000, pretax 401k $1,000 -> per-check taxable fed = $9,000
+      makeItem({
+        id: 20,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 21,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'pretax_401k',
+        amount_cents: 100_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 22,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 150_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 23,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 50_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+
+      // Spouse YTD active items
+      makeItem({
+        id: 24,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'taxable_wages_fed',
+        amount_cents: 5_400_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 25,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 900_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 26,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 300_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+
+      // Joint 1099-INT ($4,000)
+      makeItem({
+        id: 30,
+        document_id: joint1099Doc.id,
+        owner: 'joint',
+        category: 'interest_taxable',
+        amount_cents: 400_000,
+        amount_scope: 'annual',
+      }),
+      // User 1099-DIV ($2,000 ordinary, $1,500 qualified -> should count $2,000, NOT $3,500!)
+      makeItem({
+        id: 31,
+        document_id: userDivDoc.id,
+        owner: 'user',
+        category: 'dividend_ordinary',
+        amount_cents: 200_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 32,
+        document_id: userDivDoc.id,
+        owner: 'user',
+        category: 'dividend_qualified',
+        amount_cents: 150_000,
+        amount_scope: 'annual',
+      }),
+      // HSA earnings ($500) -> must be excluded from investment_income_ytd_cents!
+      makeItem({
+        id: 33,
+        document_id: hsaDoc.id,
+        account_id: 99,
+        owner: 'user',
+        category: 'interest_income',
+        amount_cents: 50_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    // RSU schedule: 1 vested ($20,000 already in user YTD wages) + 1 projected ($40,000, 25% NY / 75% CA)
+    const rsuProj = projectRsuYear(
+      [
+        {
+          id: 1,
+          grant_label: '2024-NH-RSU',
+          ticker: 'ACME',
+          owner: 'user',
+          assumed_share_price_cents: 10_000, // $100/sh
+          ny_workdays: 60,
+          total_workdays: 240, // 25% NY, 75% CA
+        },
+      ],
+      [
+        {
+          id: 101,
+          grant_id: 1,
+          vest_date: '2026-03-15',
+          shares: '200',
+          status: 'vested',
+          actual_gross_cents: 2_000_000,
+          total_taxes_cents: 700_000,
+        },
+        {
+          id: 102,
+          grant_id: 1,
+          vest_date: '2026-09-15',
+          shares: '400',
+          status: 'projected',
+        },
+      ],
+      2026,
+    );
+
+    const directPayments: EstimatedPaymentRecord[] = [
+      {
+        id: 1,
+        tax_year: 2026,
+        jurisdiction: 'federal',
+        payment_date: '2026-04-15',
+        amount_cents: 500_000,
+        quarter: 1,
+        notes: null,
+        created_at: '2026-04-15T00:00:00Z',
+      },
+      {
+        id: 2,
+        tax_year: 2026,
+        jurisdiction: 'california',
+        payment_date: '2026-06-15',
+        amount_cents: 200_000,
+        quarter: 2,
+        notes: null,
+        created_at: '2026-06-15T00:00:00Z',
+      },
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [userDoc, spouseDoc, joint1099Doc, userDivDoc, hsaDoc],
+      items,
+      accountsById,
+      rsuProjection: rsuProj,
+      directPayments,
+      householdSettings,
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY'],
+      residentState: 'CA',
+      includeProjectedRsus: true,
+    });
+
+    assert.equal(res.as_of_date, '2026-07-05');
+    assert.deepEqual(res.active_states, ['CA', 'NY']);
+    assert.equal(res.joint_investment_income_cents, 400_000);
+    assert.equal(res.joint_direct_payments_cents, 700_000);
+
+    // Display names
+    assert.equal(res.both.display_name, 'Both (Household)');
+    assert.equal(res.user.display_name, 'Alice');
+    assert.equal(res.spouse.display_name, 'Bob');
+
+    // User income
+    assert.equal(res.user.wages_ytd_cents, 12_080_000);
+    assert.equal(res.user.rsu_vested_cents, 2_000_000); // informational only, not added onto wages_ytd_cents
+    assert.equal(res.user.investment_income_ytd_cents, 200_000); // HSA excluded, qualified div not double-counted
+    assert.equal(res.user.earned_ytd_cents, 12_280_000);
+    assert.equal(res.user.remaining_paychecks, 12);
+    assert.equal(res.user.has_w2, false);
+    assert.equal(res.user.projected_remaining_wages_cents, 12 * 840_000); // 10_080_000
+    assert.equal(res.user.projected_remaining_rsu_cents, 4_000_000);
+    assert.equal(res.user.projected_income_cents, 12_280_000 + 10_080_000 + 4_000_000); // 26_360_000
+
+    // Spouse income
+    assert.equal(res.spouse.wages_ytd_cents, 5_400_000);
+    assert.equal(res.spouse.rsu_vested_cents, 0);
+    assert.equal(res.spouse.investment_income_ytd_cents, 0);
+    assert.equal(res.spouse.earned_ytd_cents, 5_400_000);
+    assert.equal(res.spouse.remaining_paychecks, 6);
+    assert.equal(res.spouse.has_w2, false);
+    assert.equal(res.spouse.projected_remaining_wages_cents, 6 * 900_000); // 5_400_000
+    assert.equal(res.spouse.projected_remaining_rsu_cents, 0);
+    assert.equal(res.spouse.projected_income_cents, 10_800_000);
+
+    // Both income reconciles cleanly
+    assert.equal(res.both.wages_ytd_cents, res.user.wages_ytd_cents + res.spouse.wages_ytd_cents);
+    assert.equal(res.both.rsu_vested_cents, 2_000_000);
+    assert.equal(
+      res.both.investment_income_ytd_cents,
+      res.user.investment_income_ytd_cents +
+        res.spouse.investment_income_ytd_cents +
+        res.joint_investment_income_cents,
+    );
+    assert.equal(
+      res.both.earned_ytd_cents,
+      res.user.earned_ytd_cents + res.spouse.earned_ytd_cents + res.joint_investment_income_cents,
+    );
+    assert.equal(
+      res.both.projected_income_cents,
+      res.user.projected_income_cents +
+        res.spouse.projected_income_cents +
+        res.joint_investment_income_cents,
+    );
+
+    // User withholding & projected remaining withholding
+    // Projected RSU ($40,000): fed 22% = $8,800 (880_000), CA 75% * 10.23% = $3,069 (306_900), NY 25% * 11.70% = $1,170 (117_000)
+    assert.equal(res.user.federal.withheld_ytd_cents, 3_000_000); // excludes projected RSU wh!
+    assert.equal(res.user.federal.direct_payments_cents, 0);
+    assert.equal(res.user.federal.taxes_paid_ytd_cents, 3_000_000);
+    assert.equal(
+      res.user.federal.projected_remaining_withholding_cents,
+      12 * (220_000 + 10_000) + 880_000,
+    );
+    assert.equal(res.user.states.CA!.withheld_ytd_cents, 1_100_000);
+    assert.equal(res.user.states.CA!.projected_remaining_withholding_cents, 12 * 80_000 + 306_900);
+    assert.equal(res.user.states.NY!.withheld_ytd_cents, 60_000);
+    assert.equal(res.user.states.NY!.projected_remaining_withholding_cents, 12 * 5_000 + 117_000);
+
+    // Spouse withholding & projected remaining withholding
+    assert.equal(res.spouse.federal.withheld_ytd_cents, 900_000);
+    assert.equal(res.spouse.federal.projected_remaining_withholding_cents, 6 * 150_000);
+    assert.equal(res.spouse.states.CA!.withheld_ytd_cents, 300_000);
+    assert.equal(res.spouse.states.CA!.projected_remaining_withholding_cents, 6 * 50_000);
+    assert.equal(res.spouse.states.NY!.withheld_ytd_cents, 0);
+    assert.equal(res.spouse.states.NY!.projected_remaining_withholding_cents, 0);
+
+    // Direct payments on both only
+    assert.equal(res.both.federal.direct_payments_cents, 500_000);
+    assert.equal(res.both.states.CA!.direct_payments_cents, 200_000);
+    assert.equal(res.both.states.NY!.direct_payments_cents, 0);
+    assert.equal(res.both.total.direct_payments_cents, 700_000);
+
+    // Income shares and projected tax liability allocation
+    assert.equal(res.both.income_share_pct, '100.00');
+    const shareSum = Number(res.user.income_share_pct) + Number(res.spouse.income_share_pct);
+    assert.equal(shareSum.toFixed(2), '100.00');
+    assert.ok(res.both.federal.projected_tax_liability_cents > 0);
+    assert.ok(res.both.states.CA!.projected_tax_liability_cents > 0);
+    assert.ok(res.both.states.NY!.projected_tax_liability_cents > 0);
+
+    // User + spouse liability equals both liability for every jurisdiction
+    assert.equal(
+      res.user.federal.projected_tax_liability_cents +
+        res.spouse.federal.projected_tax_liability_cents,
+      res.both.federal.projected_tax_liability_cents,
+    );
+    assert.equal(
+      res.user.states.CA!.projected_tax_liability_cents +
+        res.spouse.states.CA!.projected_tax_liability_cents,
+      res.both.states.CA!.projected_tax_liability_cents,
+    );
+    assert.equal(
+      res.user.states.NY!.projected_tax_liability_cents +
+        res.spouse.states.NY!.projected_tax_liability_cents,
+      res.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(
+      res.user.total.projected_tax_liability_cents + res.spouse.total.projected_tax_liability_cents,
+      res.both.total.projected_tax_liability_cents,
+    );
+
+    // Exact sum invariants for total row across all 3 views
+    assertTotalEqualsSumOfJurisdictions(res.both.total, res.both.federal, res.both.states, [
+      'CA',
+      'NY',
+    ]);
+    assertTotalEqualsSumOfJurisdictions(res.user.total, res.user.federal, res.user.states, [
+      'CA',
+      'NY',
+    ]);
+    assertTotalEqualsSumOfJurisdictions(res.spouse.total, res.spouse.federal, res.spouse.states, [
+      'CA',
+      'NY',
+    ]);
+  });
+
+  it('projects 0 remaining paychecks for a W-2 finalized earner while non-W-2 earner still projects remaining paychecks', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userW2 = makeDoc({
+      id: 'doc-user-w2',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Workday',
+    });
+    const userPayslip = makeDoc({
+      id: 'doc-user-pay',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+    const spousePayslip = makeDoc({
+      id: 'doc-spouse-pay',
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: { pay_period_label: '06/26' },
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 15_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 2,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 3_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 3,
+        document_id: userPayslip.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 800_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_w2',
+      }),
+      makeItem({
+        id: 4,
+        document_id: spousePayslip.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 700_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 5,
+        document_id: spousePayslip.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 100_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 6,
+        document_id: spousePayslip.id,
+        owner: 'spouse',
+        category: 'taxable_wages_fed',
+        amount_cents: 4_200_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 7,
+        document_id: spousePayslip.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 600_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+    ];
+
+    const emptyRsu = projectRsuYear([], [], 2026);
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [userW2, userPayslip, spousePayslip],
+      items,
+      rsuProjection: emptyRsu,
+      directPayments: [],
+      householdSettings: DEFAULT_HOUSEHOLD_SETTINGS,
+      taxConfig: cfg,
+      activeStates: ['CA'],
+      residentState: 'CA',
+    });
+
+    assert.equal(res.user.has_w2, true);
+    assert.equal(res.user.remaining_paychecks, 0);
+    assert.equal(res.user.projected_remaining_wages_cents, 0);
+    assert.equal(res.user.projected_income_cents, 15_000_000);
+
+    assert.equal(res.spouse.has_w2, false);
+    assert.equal(res.spouse.remaining_paychecks, 6);
+    assert.equal(res.spouse.projected_remaining_wages_cents, 6 * 700_000);
+    assert.equal(res.spouse.projected_income_cents, 4_200_000 + 4_200_000);
+
+    assert.equal(res.both.has_w2, false);
+    assert.equal(res.both.remaining_paychecks, 6);
+  });
+
+  it('supports custom/generic states (e.g. MA and TX) in the states map', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userDoc = makeDoc({
+      id: 'doc-ma-user',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 2,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 200_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 3,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_state',
+        jurisdiction: 'MA',
+        state_code: 'MA',
+        amount_cents: 45_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 4,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_fed',
+        amount_cents: 12_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 5,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 2_400_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 6,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_state',
+        jurisdiction: 'MA',
+        state_code: 'MA',
+        amount_cents: 540_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+    ];
+
+    const emptyRsu = projectRsuYear([], [], 2026);
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [userDoc],
+      items,
+      rsuProjection: emptyRsu,
+      directPayments: [],
+      householdSettings: DEFAULT_HOUSEHOLD_SETTINGS,
+      taxConfig: cfg,
+      activeStates: ['MA', 'TX'],
+      residentState: 'MA',
+    });
+
+    assert.deepEqual(res.active_states, ['MA', 'TX']);
+    assert.ok('MA' in res.both.states);
+    assert.ok('TX' in res.both.states);
+    assert.ok(!('CA' in res.both.states));
+    assert.equal(res.both.states.MA.label, 'Massachusetts');
+    assert.equal(res.both.states.TX.label, 'Texas');
+    assert.equal(res.user.states.MA!.withheld_ytd_cents, 540_000);
+    assert.equal(res.user.states.MA!.projected_remaining_withholding_cents, 12 * 45_000);
+    assert.ok(res.both.states.MA.projected_tax_liability_cents > 0);
+    assert.equal(res.both.states.TX.projected_tax_liability_cents, 0);
+    assert.equal(res.user.income_share_pct, '100.00');
+    assert.equal(res.spouse.income_share_pct, '0.00');
+    assert.equal(
+      res.user.states.MA!.projected_tax_liability_cents,
+      res.both.states.MA.projected_tax_liability_cents,
+    );
+    assert.equal(res.spouse.states.MA!.projected_tax_liability_cents, 0);
+
+    assertTotalEqualsSumOfJurisdictions(res.both.total, res.both.federal, res.both.states, [
+      'MA',
+      'TX',
+    ]);
+  });
+
+  it('handles post-payslip RSU withholding allocation, excess OASDI credit, includeProjectedRsus=false, and empty years cleanly', () => {
+    const cfg = getDefaultTaxConfig(2026);
+
+    // 1. Empty year
+    const emptyRes = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [],
+      items: [],
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: DEFAULT_HOUSEHOLD_SETTINGS,
+      taxConfig: cfg,
+      activeStates: ['CA'],
+      residentState: 'CA',
+    });
+    assert.equal(emptyRes.both.income_share_pct, '100.00');
+    assert.equal(emptyRes.user.income_share_pct, '0.00');
+    assert.equal(emptyRes.spouse.income_share_pct, '0.00');
+    assert.equal(emptyRes.both.total.projected_tax_liability_cents, 0);
+    assert.equal(emptyRes.both.has_w2, false);
+
+    // 2. Post-payslip RSU withholding + excess OASDI + includeProjectedRsus=false
+    const rsuStmtDoc = makeDoc({
+      id: 'doc-rsu-stmt',
+      doc_owner: 'user',
+      doc_category: 'rsu_statement',
+      institution: 'Shareworks',
+    });
+    const w2A = makeDoc({
+      id: 'doc-w2-a',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Employer A',
+    });
+    const w2B = makeDoc({
+      id: 'doc-w2-b',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Employer B',
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 1,
+        document_id: w2A.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 15_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 2,
+        document_id: w2A.id,
+        owner: 'user',
+        category: 'w2_box3_oasdi_wages',
+        amount_cents: 15_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 3,
+        document_id: w2A.id,
+        owner: 'user',
+        category: 'withholding_oasdi',
+        amount_cents: 930_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 4,
+        document_id: w2B.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 5,
+        document_id: w2B.id,
+        owner: 'user',
+        category: 'w2_box3_oasdi_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 6,
+        document_id: w2B.id,
+        owner: 'user',
+        category: 'withholding_oasdi',
+        amount_cents: 620_000, // total OASDI withheld = $15,500 > max cap tax -> excess OASDI credit!
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 7,
+        document_id: rsuStmtDoc.id,
+        owner: 'user',
+        category: 'rsu_income',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+      }),
+      makeItem({
+        id: 8,
+        document_id: rsuStmtDoc.id,
+        owner: 'user',
+        category: 'rsu_withholding_total',
+        amount_cents: 336_800,
+        amount_scope: 'period',
+      }),
+    ];
+
+    const rsuProj = projectRsuYear(
+      [
+        {
+          id: 1,
+          grant_label: 'G1',
+          ticker: 'ACME',
+          owner: 'user',
+          assumed_share_price_cents: 10_000,
+          ca_allocation_pct: '100',
+          ny_allocation_pct: '0',
+        },
+      ],
+      [
+        {
+          id: 10,
+          grant_id: 1,
+          vest_date: '2026-11-15',
+          shares: '100',
+          status: 'projected',
+        },
+      ],
+      2026,
+    );
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [w2A, w2B, rsuStmtDoc],
+      items,
+      rsuProjection: rsuProj,
+      directPayments: [],
+      householdSettings: DEFAULT_HOUSEHOLD_SETTINGS,
+      taxConfig: cfg,
+      activeStates: ['CA'],
+      residentState: 'CA',
+      includeProjectedRsus: false,
+    });
+
+    // Unreconciled RSU statement wages included in YTD, projected RSU excluded
+    assert.equal(res.user.wages_ytd_cents, 26_000_000);
+    assert.equal(res.user.projected_remaining_rsu_cents, 0);
+    // Post-payslip RSU withholding allocated to Fed + CA
+    assert.ok(res.user.federal.withheld_ytd_cents > 0);
+    assert.ok(res.user.states.CA!.withheld_ytd_cents > 0);
+    // Excess OASDI credit included in federal taxes_paid_ytd_cents (strictly > withheld_ytd_cents)
+    assert.ok(res.user.federal.taxes_paid_ytd_cents > res.user.federal.withheld_ytd_cents);
+    assert.equal(res.both.federal.taxes_paid_ytd_cents, res.user.federal.taxes_paid_ytd_cents);
+    assert.equal(res.both.has_w2, true); // single active earner with W-2
+
+    assertTotalEqualsSumOfJurisdictions(res.both.total, res.both.federal, res.both.states, ['CA']);
+    assertTotalEqualsSumOfJurisdictions(res.user.total, res.user.federal, res.user.states, ['CA']);
+  });
+});
+
+describe('TaxSummaryService earner_breakdown integration', () => {
+  it('populates earner_breakdown via getYearSummary without altering existing annual calculations', async () => {
+    const db = new FakeDatabase();
+    const service = new TaxSummaryService(db);
+
+    const userDoc = await db.upsertDocument({
+      source: 'nextcloud',
+      nextcloud_path: '/Taxes/2026/Primary/payslip_2026_06_30.pdf',
+      folder_path: '/Taxes/2026/Primary',
+      original_filename: 'payslip_2026_06_30.pdf',
+      cache_filename: 'u1.pdf',
+      sha256: 'a'.repeat(64),
+      size_bytes: 1000,
+      tax_year: 2026,
+    });
+    await db.saveDocumentParse(userDoc.id, {
+      docOwner: 'user',
+      docCategory: 'payslip',
+      institution: 'Workday',
+      parserName: 'workday',
+      parserVersion: '1.0',
+      parseStatus: 'parsed',
+      parseMetadataJson: { ytd_taxes_available: true, detected_states: ['CA'] },
+    });
+
+    await db.replaceDocumentLineItems(userDoc.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 220_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding',
+        amount_cents: 80_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Fed Taxable Wages YTD',
+        amount_cents: 12_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed Withholding YTD',
+        amount_cents: 2_640_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding YTD',
+        amount_cents: 960_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+    ]);
+
+    const spouseDoc = await db.upsertDocument({
+      source: 'nextcloud',
+      nextcloud_path: '/Taxes/2026/Spouse/cec_06_2026.pdf',
+      folder_path: '/Taxes/2026/Spouse',
+      original_filename: 'cec_06_2026.pdf',
+      cache_filename: 's1.pdf',
+      sha256: 'b'.repeat(64),
+      size_bytes: 1000,
+      tax_year: 2026,
+    });
+    await db.saveDocumentParse(spouseDoc.id, {
+      docOwner: 'spouse',
+      docCategory: 'payslip',
+      institution: 'Cal Employee Connect',
+      parserName: 'cec',
+      parserVersion: '1.0',
+      parseStatus: 'parsed',
+      parseMetadataJson: {
+        ytd_taxes_available: true,
+        pay_period_label: '06/26',
+        detected_states: ['CA'],
+      },
+    });
+
+    await db.replaceDocumentLineItems(spouseDoc.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 800_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 120_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding',
+        amount_cents: 40_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Fed Taxable Wages YTD',
+        amount_cents: 4_800_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed Withholding YTD',
+        amount_cents: 720_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding YTD',
+        amount_cents: 240_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      },
+    ]);
+
+    await db.createEstimatedPayment({
+      taxYear: 2026,
+      jurisdiction: 'federal',
+      paymentDate: '2026-04-15',
+      amountCents: 300_000,
+      quarter: 1,
+    });
+
+    const summary = await service.getYearSummary(2026, { asOfDate: '2026-07-05' });
+
+    // Existing annual remains YTD-based (12M + 4.8M = 16.8M)
+    assert.equal(summary.annual.federal.wages_cents, 16_800_000);
+    assert.equal(summary.annual.federal.withheld_cents, 3_360_000);
+
+    // Earner breakdown is populated with full-year projections
+    assert.ok(summary.earner_breakdown);
+    const eb = summary.earner_breakdown;
+    assert.equal(eb.as_of_date, '2026-07-05');
+    assert.equal(eb.user.remaining_paychecks, 12);
+    assert.equal(eb.spouse.remaining_paychecks, 6);
+    assert.equal(eb.user.projected_income_cents, 24_000_000);
+    assert.equal(eb.spouse.projected_income_cents, 9_600_000);
+    assert.equal(eb.both.projected_income_cents, 33_600_000);
+    assert.equal(eb.joint_direct_payments_cents, 300_000);
+    assert.equal(eb.both.federal.direct_payments_cents, 300_000);
+    // Projected full-year liability is strictly greater than YTD-only annual liability
+    assert.ok(
+      eb.both.federal.projected_tax_liability_cents > summary.annual.federal.total_tax_cents,
+    );
+
+    // When year is ended (asOfDate in 2027), projected liability matches annual directly!
+    const yearEndSummary = await service.getYearSummary(2026, { asOfDate: '2027-02-01' });
+    assert.ok(yearEndSummary.earner_breakdown);
+    assert.equal(yearEndSummary.earner_breakdown.user.remaining_paychecks, 0);
+    assert.equal(yearEndSummary.earner_breakdown.spouse.remaining_paychecks, 0);
+    assert.equal(
+      yearEndSummary.earner_breakdown.both.federal.projected_tax_liability_cents,
+      yearEndSummary.annual.federal.total_tax_cents,
+    );
+    assert.equal(
+      yearEndSummary.earner_breakdown.both.states.CA!.projected_tax_liability_cents,
+      yearEndSummary.annual.states.CA!.total_tax_cents,
+    );
+  });
+});

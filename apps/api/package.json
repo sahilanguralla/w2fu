@@ -1,0 +1,31 @@
+{
+  "name": "@w2fu/api",
+  "version": "0.4.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "build": "tsc -p tsconfig.json",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "start": "node dist/webapp.js",
+    "migrate": "node dist/db-migrate.js"
+  },
+  "dependencies": {
+    "@w2fu/shared": "0.4.1",
+    "argon2": "^0.43.1",
+    "busboy": "^1.6.0",
+    "cookie-parser": "^1.4.7",
+    "decimal.js": "^10.6.0",
+    "express": "^5.3.0",
+    "fast-xml-parser": "^5.12.1",
+    "pdfjs-dist": "^5.7.284",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/busboy": "^1.5.5",
+    "@types/cookie-parser": "^1.4.7",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1"
+  }
+}

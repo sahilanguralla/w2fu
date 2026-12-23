@@ -55,6 +55,9 @@ jobs:
       - name: Run repository safety and syntax checks
         run: npm run check:repo
 
+      - name: Run ESLint (Airbnb styleguide)
+        run: npm run lint
+
       - name: Check TypeScript types
         run: npm run typecheck
 

@@ -9,7 +9,7 @@ export const SECRET_SKIP_PATHS: ReadonlySet<string> = new Set([
   '.env.example',
 ]);
 
-export const SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+export const SECRET_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ['private key block', /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/],
   ['AWS access key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ['GitHub token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/],

@@ -1,0 +1,1392 @@
+import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
+import CircleIcon from '@mui/icons-material/Circle';
+import CloudUploadIcon from '@mui/icons-material/CloudUpload';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import LogoutIcon from '@mui/icons-material/Logout';
+import SyncIcon from '@mui/icons-material/Sync';
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import Alert from '@mui/material/Alert';
+import AppBar from '@mui/material/AppBar';
+import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
+import Chip from '@mui/material/Chip';
+import CircularProgress from '@mui/material/CircularProgress';
+import Container from '@mui/material/Container';
+import Divider from '@mui/material/Divider';
+import ListItemIcon from '@mui/material/ListItemIcon';
+import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
+import Paper from '@mui/material/Paper';
+import Select from '@mui/material/Select';
+import Stack from '@mui/material/Stack';
+import Tab from '@mui/material/Tab';
+import Tabs from '@mui/material/Tabs';
+import Toolbar from '@mui/material/Toolbar';
+import Tooltip from '@mui/material/Tooltip';
+import Typography from '@mui/material/Typography';
+import type {
+  DocumentDetailResponse,
+  DocumentRecord,
+  DocumentUploadResponse,
+  HouseholdSettingsResponse,
+  NextcloudConfigResponse,
+  ResolveDuplicatesResponse,
+} from '@w2fu/shared';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ApiError,
+  type AuthenticatedUser,
+  clearAuthState,
+  type DocumentYearFilter,
+  fetchMe,
+  fetchNextcloudConfig,
+  getDocument,
+  getErrorMessage,
+  getHouseholdSettings,
+  isUnauthorizedError,
+  listDocumentDuplicates,
+  listDocuments,
+  logout,
+  type OwnerLabels,
+  parseAllDocuments,
+  reextractDocument,
+  triggerSync,
+  updateDocumentTaxYear,
+} from '../api/client';
+import LoginView from '../features/auth/LoginView';
+import AutoFilingModal from '../features/documents/AutoFilingModal';
+import DocumentList from '../features/documents/DocumentList';
+import DuplicatesModal from '../features/documents/DuplicatesModal';
+import PdfInspector from '../features/documents/PdfInspector';
+import ProvenanceDrawer from '../features/documents/ProvenanceDrawer';
+import UploadModal from '../features/documents/UploadModal';
+import TaxDashboardView from '../features/overview/TaxDashboardView';
+import WithholdingPlannerView from '../features/planner/WithholdingPlannerView';
+import RsuGrantsView from '../features/rsu/RsuGrantsView';
+import SettingsView from '../features/settings/SettingsView';
+import { buildTaxEngineYearOptions, formatTimestamp } from '../shared/formatters';
+import {
+  type AppTab,
+  buildAppRoutePath,
+  type OverviewSubTab,
+  parseAppRoute,
+  type SettingsSectionId,
+} from './router';
+
+interface BannerState {
+  type: 'error' | 'success' | 'warning' | 'info';
+  text: string;
+}
+
+const APP_TABS: { id: AppTab; label: string }[] = [
+  { id: 'dashboard', label: 'Overview' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'rsu', label: 'RSU Grants' },
+  { id: 'planner', label: 'Withholding Planner' },
+  { id: 'settings', label: 'Settings' },
+];
+
+export default function App() {
+  const [initialRoute] = useState(() => parseAppRoute(window.location.pathname));
+  const [authChecked, setAuthChecked] = useState(false);
+  const [user, setUser] = useState<AuthenticatedUser | null>(null);
+  const [loginNotice, setLoginNotice] = useState('');
+  const [activeTab, setActiveTab] = useState<AppTab>(initialRoute.tab);
+  const [overviewSubTab, setOverviewSubTab] = useState<OverviewSubTab>(initialRoute.overviewSubTab);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(
+    initialRoute.settingsSection,
+  );
+  const [dashboardYear, setDashboardYear] = useState(2026);
+  const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
+
+  const [nextcloudConfig, setNextcloudConfig] = useState<NextcloudConfigResponse | null>(null);
+  const [householdInfo, setHouseholdInfo] = useState<HouseholdSettingsResponse | null>(null);
+  const [checkingConn, setCheckingConn] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const [hasUnassignedYear, setHasUnassignedYear] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<DocumentYearFilter>('all');
+  const [includeArchived, setIncludeArchived] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loadingDocs, setLoadingDocs] = useState(false);
+
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(initialRoute.documentId);
+  const [docDetail, setDocDetail] = useState<DocumentDetailResponse | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [revealUnmasked, setRevealUnmasked] = useState(false);
+  const [reextracting, setReextracting] = useState(false);
+  const [updatingYear, setUpdatingYear] = useState(false);
+
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showAutoFilingModal, setShowAutoFilingModal] = useState(false);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const [duplicateCount, setDuplicateCount] = useState(0);
+  const [inspectItemId, setInspectItemId] = useState<number | null>(null);
+  const [jumpPageNumber, setJumpPageNumber] = useState<number | null>(null);
+  const [parsingAll, setParsingAll] = useState(false);
+  const [actionsMenuAnchorEl, setActionsMenuAnchorEl] = useState<HTMLElement | null>(null);
+  const [banner, setBanner] = useState<BannerState | null>(null);
+
+  const selectedDocIdRef = useRef<string | null>(initialRoute.documentId);
+  const docsReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+
+  const actionsMenuOpen = Boolean(actionsMenuAnchorEl);
+
+  const applySelectedDocId = useCallback((nextId: string | null) => {
+    const normalized = nextId || null;
+    if (normalized !== selectedDocIdRef.current) {
+      selectedDocIdRef.current = normalized;
+      setRevealUnmasked(false);
+      setSelectedDocId(normalized);
+    }
+  }, []);
+
+  const syncBrowserUrl = useCallback(
+    (
+      next: {
+        tab?: AppTab;
+        overviewSubTab?: OverviewSubTab;
+        settingsSection?: SettingsSectionId;
+        documentId?: string | null;
+      },
+      mode: 'push' | 'replace' = 'push',
+    ) => {
+      const nextPath = buildAppRoutePath({
+        tab: next.tab ?? activeTab,
+        overviewSubTab: next.overviewSubTab ?? overviewSubTab,
+        settingsSection: next.settingsSection ?? settingsSection,
+        documentId: next.documentId !== undefined ? next.documentId : selectedDocIdRef.current,
+      });
+      if (window.location.pathname === nextPath) {
+        return;
+      }
+      if (mode === 'replace') {
+        window.history.replaceState(null, '', nextPath);
+      } else {
+        window.history.pushState(null, '', nextPath);
+      }
+    },
+    [activeTab, overviewSubTab, settingsSection],
+  );
+
+  const navigateToTab = useCallback(
+    (nextTab: AppTab) => {
+      setActiveTab(nextTab);
+      syncBrowserUrl({ tab: nextTab }, 'push');
+    },
+    [syncBrowserUrl],
+  );
+
+  const handleOverviewSubTabChange = useCallback(
+    (nextSubTab: OverviewSubTab) => {
+      setOverviewSubTab(nextSubTab);
+      if (activeTab !== 'dashboard') {
+        setActiveTab('dashboard');
+      }
+      syncBrowserUrl({ tab: 'dashboard', overviewSubTab: nextSubTab }, 'push');
+    },
+    [activeTab, syncBrowserUrl],
+  );
+
+  const handleSettingsSectionChange = useCallback(
+    (nextSection: SettingsSectionId) => {
+      setSettingsSection(nextSection);
+      if (activeTab !== 'settings') {
+        setActiveTab('settings');
+      }
+      syncBrowserUrl({ tab: 'settings', settingsSection: nextSection }, 'push');
+    },
+    [activeTab, syncBrowserUrl],
+  );
+
+  useEffect(() => {
+    if (!user) {
+      return undefined;
+    }
+    syncBrowserUrl({}, 'replace');
+    function handlePopState() {
+      const parsed = parseAppRoute(window.location.pathname);
+      setActiveTab(parsed.tab);
+      if (parsed.tab === 'dashboard') {
+        setOverviewSubTab(parsed.overviewSubTab);
+      } else if (parsed.tab === 'settings') {
+        setSettingsSection(parsed.settingsSection);
+      } else if (parsed.tab === 'documents' && parsed.documentId) {
+        applySelectedDocId(parsed.documentId);
+      }
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [user, syncBrowserUrl, applySelectedDocId]);
+
+  const handleUnauthorized = useCallback((notice = 'Session expired. Please sign in again.') => {
+    docsReqIdRef.current += 1;
+    detailReqIdRef.current += 1;
+    selectedDocIdRef.current = null;
+    clearAuthState();
+    setUser(null);
+    setDocuments([]);
+    setAvailableYears([]);
+    setHasUnassignedYear(false);
+    setSelectedYear('all');
+    setIncludeArchived(true);
+    setSearchQuery('');
+    setLoadingDocs(false);
+    setLoadingDetail(false);
+    setRevealUnmasked(false);
+    setSelectedDocId(null);
+    setDocDetail(null);
+    setNextcloudConfig(null);
+    setShowUploadModal(false);
+    setShowAutoFilingModal(false);
+    setShowDuplicatesModal(false);
+    setDuplicateCount(0);
+    setInspectItemId(null);
+    setJumpPageNumber(null);
+    setActionsMenuAnchorEl(null);
+    setBanner(null);
+    setLoginNotice(notice);
+  }, []);
+
+  const syncYearCatalog = useCallback((docs: DocumentRecord[]) => {
+    const yearsSet = new Set<number>();
+    let unassigned = false;
+    for (const doc of docs) {
+      if (typeof doc.tax_year === 'number') {
+        yearsSet.add(doc.tax_year);
+      } else {
+        unassigned = true;
+      }
+    }
+    setAvailableYears(Array.from(yearsSet).sort((a, b) => b - a));
+    setHasUnassignedYear(unassigned);
+  }, []);
+
+  const refreshYearCatalog = useCallback(
+    async ({ archived = includeArchived }: { archived?: boolean } = {}) => {
+      try {
+        const allRes = await listDocuments({ taxYear: 'all', includeArchived: archived });
+        const allDocs = Array.isArray(allRes?.documents) ? allRes.documents : [];
+        syncYearCatalog(allDocs);
+      } catch (err: unknown) {
+        if (isUnauthorizedError(err)) {
+          handleUnauthorized();
+          return;
+        }
+        setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to refresh tax years.') });
+      }
+    },
+    [handleUnauthorized, includeArchived, syncYearCatalog],
+  );
+
+  const loadConfig = useCallback(
+    async ({ check = true }: { check?: boolean } = {}) => {
+      setCheckingConn(true);
+      try {
+        const cfg = await fetchNextcloudConfig({ check });
+        setNextcloudConfig(cfg);
+      } catch (err: unknown) {
+        if (isUnauthorizedError(err)) {
+          handleUnauthorized();
+          return;
+        }
+        setBanner({
+          type: 'error',
+          text: getErrorMessage(err, 'Failed to load Nextcloud config.'),
+        });
+      } finally {
+        setCheckingConn(false);
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  const loadDocuments = useCallback(
+    async ({
+      year = selectedYear,
+      archived = includeArchived,
+      selectId = undefined,
+    }: {
+      year?: DocumentYearFilter;
+      archived?: boolean;
+      selectId?: string | null;
+    } = {}) => {
+      const reqId = ++docsReqIdRef.current;
+      setLoadingDocs(true);
+      try {
+        const res = await listDocuments({
+          taxYear: year,
+          includeArchived: archived,
+        });
+        if (reqId !== docsReqIdRef.current) {
+          return;
+        }
+        const docs = Array.isArray(res?.documents) ? res.documents : [];
+        setDocuments(docs);
+
+        if (year === 'all') {
+          syncYearCatalog(docs);
+        }
+
+        const currentSelected = selectedDocIdRef.current;
+        const firstDocId = docs[0]?.id ?? null;
+        const nextId =
+          selectId !== undefined
+            ? selectId
+            : currentSelected && docs.some((d) => d.id === currentSelected)
+              ? currentSelected
+              : firstDocId;
+        applySelectedDocId(nextId);
+      } catch (err: unknown) {
+        if (reqId !== docsReqIdRef.current) {
+          return;
+        }
+        if (isUnauthorizedError(err)) {
+          handleUnauthorized();
+          return;
+        }
+        setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to load documents.') });
+      } finally {
+        if (reqId === docsReqIdRef.current) {
+          setLoadingDocs(false);
+        }
+      }
+    },
+    [applySelectedDocId, handleUnauthorized, includeArchived, selectedYear, syncYearCatalog],
+  );
+
+  const loadDocumentDetail = useCallback(
+    async (docId: string | null, reveal: boolean) => {
+      const reqId = ++detailReqIdRef.current;
+      if (!docId) {
+        setDocDetail(null);
+        setLoadingDetail(false);
+        return;
+      }
+      setLoadingDetail(true);
+      try {
+        const detail = await getDocument(docId, { reveal });
+        if (reqId !== detailReqIdRef.current) {
+          return;
+        }
+        setDocDetail(detail);
+      } catch (err: unknown) {
+        if (reqId !== detailReqIdRef.current) {
+          return;
+        }
+        if (isUnauthorizedError(err)) {
+          handleUnauthorized();
+          return;
+        }
+        setDocDetail(null);
+        setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to load PDF inspection.') });
+      } finally {
+        if (reqId === detailReqIdRef.current) {
+          setLoadingDetail(false);
+        }
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await fetchMe();
+        if (!cancelled) {
+          setUser(me);
+        }
+      } catch {
+        if (!cancelled) {
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecked(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadHousehold = useCallback(async () => {
+    try {
+      const info = await getHouseholdSettings();
+      setHouseholdInfo(info);
+    } catch {
+      // keep safe defaults if endpoint unavailable
+    }
+  }, []);
+
+  const loadDuplicateCount = useCallback(async () => {
+    try {
+      const res = await listDocumentDuplicates();
+      if (typeof res?.total_duplicate_documents === 'number') {
+        setDuplicateCount(res.total_duplicate_documents);
+      } else if (Array.isArray(res?.groups)) {
+        const count = res.groups.reduce(
+          (sum, g) => sum + (Array.isArray(g?.duplicates) ? g.duplicates.length : 0),
+          0,
+        );
+        setDuplicateCount(count);
+      } else {
+        setDuplicateCount(0);
+      }
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+      }
+      // Keep previous count or 0 if duplicate scan endpoint is unavailable.
+    }
+  }, [handleUnauthorized]);
+
+  useEffect(() => {
+    if (!user) {
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadConfig({ check: true });
+        void loadHousehold();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, loadConfig, loadHousehold]);
+
+  useEffect(() => {
+    if (!user || activeTab !== 'documents') {
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadDuplicateCount();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeTab, loadDuplicateCount]);
+
+  useEffect(() => {
+    if (!user) {
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadDocuments({ year: selectedYear, archived: includeArchived });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedYear, includeArchived, loadDocuments]);
+
+  useEffect(() => {
+    if (!user) {
+      return undefined;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadDocumentDetail(selectedDocId, revealUnmasked);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedDocId, revealUnmasked, loadDocumentDetail]);
+
+  function handleAuthenticated(authenticatedUser: AuthenticatedUser) {
+    setLoginNotice('');
+    setRevealUnmasked(false);
+    setUser(authenticatedUser);
+  }
+
+  const bumpDashboard = useCallback(() => {
+    setDashboardRefreshToken((prev) => prev + 1);
+    loadHousehold();
+  }, [loadHousehold]);
+
+  function handleSelectDoc(docId: string | null) {
+    setRevealUnmasked(false);
+    setJumpPageNumber(null);
+    selectedDocIdRef.current = docId || null;
+    setSelectedDocId(docId || null);
+    if (activeTab === 'documents') {
+      syncBrowserUrl({ tab: 'documents', documentId: docId || null }, 'push');
+    }
+  }
+
+  function handleOpenDocumentAtPage(docId: string, pageNum: number | null) {
+    if (!docId) {
+      return;
+    }
+    setInspectItemId(null);
+    setRevealUnmasked(false);
+    setJumpPageNumber(pageNum || 1);
+    selectedDocIdRef.current = docId;
+    setSelectedDocId(docId);
+    setActiveTab('documents');
+    syncBrowserUrl({ tab: 'documents', documentId: docId }, 'push');
+  }
+
+  async function refreshAfterMutation() {
+    const prevDocId = selectedDocIdRef.current;
+    const tasks: Promise<void>[] = [
+      loadDocuments({ year: selectedYear, archived: includeArchived }),
+      loadConfig({ check: false }),
+      loadDuplicateCount(),
+    ];
+    if (selectedYear !== 'all') {
+      tasks.push(refreshYearCatalog({ archived: includeArchived }));
+    }
+    await Promise.all(tasks);
+    if (prevDocId && selectedDocIdRef.current === prevDocId) {
+      await loadDocumentDetail(prevDocId, revealUnmasked);
+    }
+    bumpDashboard();
+  }
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch {
+      // ignore
+    } finally {
+      handleUnauthorized('Signed out.');
+    }
+  }
+
+  async function handleParseAll() {
+    setParsingAll(true);
+    setBanner(null);
+    try {
+      const res = await parseAllDocuments({ tax_year: dashboardYear });
+      const results = Array.isArray(res?.results) ? res.results : [];
+      const errorsList = Array.isArray(res?.errors) ? res.errors : [];
+      const errCount =
+        errorsList.length > 0
+          ? errorsList.length
+          : results.filter((r) => r?.parse_result_summary?.parse_status === 'error').length;
+      const parsedCount = res?.parsed ?? results.length;
+      setBanner({
+        type: errCount > 0 ? 'warning' : 'success',
+        text: `Parsed ${parsedCount} document(s) for ${dashboardYear}${
+          errCount > 0 ? ` (${errCount} error(s))` : ''
+        }.`,
+      });
+      await refreshAfterMutation();
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Batch parse failed.') });
+    } finally {
+      setParsingAll(false);
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncing(true);
+    setBanner(null);
+    try {
+      const result = await triggerSync();
+      setBanner({
+        type: 'success',
+        text:
+          `Sync complete: ${result.discovered ?? 0} discovered, ` +
+          `${result.added ?? 0} added, ${result.updated ?? 0} updated, ` +
+          `${result.unchanged ?? 0} unchanged, ${result.archived ?? 0} archived.`,
+      });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      const errDataError =
+        err instanceof ApiError &&
+        typeof err.data === 'object' &&
+        err.data !== null &&
+        'error' in err.data &&
+        typeof (err.data as { error?: unknown }).error === 'string'
+          ? (err.data as { error: string }).error
+          : null;
+      const syncErr = errDataError || getErrorMessage(err, 'Nextcloud sync failed.');
+      setBanner({ type: 'error', text: `Sync failed: ${syncErr}` });
+    } finally {
+      setSyncing(false);
+    }
+
+    const prevDocId = selectedDocIdRef.current;
+    const refreshTasks: Promise<void>[] = [
+      loadConfig({ check: true }),
+      loadDocuments({ year: selectedYear, archived: includeArchived }),
+      loadDuplicateCount(),
+    ];
+    if (selectedYear !== 'all') {
+      refreshTasks.push(refreshYearCatalog({ archived: includeArchived }));
+    }
+    await Promise.all(refreshTasks);
+    if (prevDocId && selectedDocIdRef.current === prevDocId) {
+      await loadDocumentDetail(prevDocId, revealUnmasked);
+    }
+    bumpDashboard();
+  }
+
+  async function handleReextract(docId: string) {
+    setReextracting(true);
+    setBanner(null);
+    try {
+      const res = await reextractDocument(docId);
+      const updatedDoc = res?.document;
+      if (updatedDoc) {
+        setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
+      }
+      await loadDocumentDetail(docId, revealUnmasked);
+      bumpDashboard();
+      setBanner({ type: 'success', text: 'PDF re-extraction complete.' });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Re-extraction failed.') });
+    } finally {
+      setReextracting(false);
+    }
+  }
+
+  async function handleUpdateTaxYear(docId: string, nextYear: number | null) {
+    setUpdatingYear(true);
+    setBanner(null);
+    try {
+      const res = await updateDocumentTaxYear(docId, nextYear);
+      const updatedDoc = res?.document;
+      if (updatedDoc) {
+        setDocDetail((prev) => (prev ? { ...prev, document: updatedDoc } : prev));
+      }
+      const allRes = await listDocuments({ taxYear: 'all', includeArchived });
+      const allDocs = Array.isArray(allRes?.documents) ? allRes.documents : [];
+      syncYearCatalog(allDocs);
+      await loadDocuments({ year: selectedYear, archived: includeArchived, selectId: docId });
+      bumpDashboard();
+      setBanner({
+        type: 'success',
+        text: `Updated tax year to ${nextYear !== null ? nextYear : 'Unassigned'}.`,
+      });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to update tax year.') });
+    } finally {
+      setUpdatingYear(false);
+    }
+  }
+
+  async function handleUploaded(uploadedDoc: DocumentUploadResponse) {
+    setShowUploadModal(false);
+    const prevDocId = selectedDocIdRef.current;
+    const uploadedId = uploadedDoc?.id || null;
+
+    setRevealUnmasked(false);
+    if (uploadedId !== prevDocId) {
+      selectedDocIdRef.current = uploadedId;
+      setSelectedDocId(uploadedId);
+    }
+
+    const targetYear =
+      selectedYear !== 'all' && uploadedDoc?.tax_year !== selectedYear ? 'all' : selectedYear;
+
+    if (uploadedDoc?.duplicate) {
+      setBanner({
+        type: 'info',
+        text: `Matched existing active PDF "${uploadedDoc.original_filename}" by SHA-256.`,
+      });
+    } else if (uploadedDoc?.semantic_duplicate_of) {
+      setBanner({
+        type: 'warning',
+        text: `Uploaded "${uploadedDoc.original_filename}", which appears to be a semantic duplicate of an existing document. Open "Review Duplicates" in Documents to inspect and resolve.`,
+      });
+    } else {
+      setBanner({
+        type: 'success',
+        text: `Uploaded and inspected "${uploadedDoc?.original_filename || 'PDF'}".`,
+      });
+    }
+    loadDuplicateCount();
+
+    try {
+      if (targetYear !== selectedYear) {
+        setSelectedYear(targetYear);
+      } else {
+        if (targetYear !== 'all') {
+          const allRes = await listDocuments({ taxYear: 'all', includeArchived });
+          syncYearCatalog(Array.isArray(allRes?.documents) ? allRes.documents : []);
+        }
+        await loadDocuments({
+          year: targetYear,
+          archived: includeArchived,
+          selectId: uploadedId,
+        });
+      }
+
+      if (uploadedId && uploadedId === prevDocId) {
+        await loadDocumentDetail(uploadedId, false);
+      }
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Uploaded PDF, but failed to refresh document list.'),
+      });
+    }
+  }
+
+  if (!authChecked) {
+    return (
+      <Box
+        component="main"
+        sx={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          p: 2,
+          bgcolor: 'background.default',
+        }}
+      >
+        <Card sx={{ maxWidth: 340, width: '100%' }}>
+          <CardContent>
+            <Stack spacing={1.5} sx={{ alignItems: 'center', py: 2 }}>
+              <CircularProgress size={28} />
+              <Typography variant="body2" color="text.secondary">
+                Checking session...
+              </Typography>
+            </Stack>
+          </CardContent>
+        </Card>
+      </Box>
+    );
+  }
+
+  if (!user) {
+    return <LoginView initialNotice={loginNotice} onAuthenticated={handleAuthenticated} />;
+  }
+
+  const conn = nextcloudConfig?.connection || null;
+  const connColor: 'default' | 'success' | 'error' = checkingConn
+    ? 'default'
+    : conn?.reachable
+      ? 'success'
+      : conn
+        ? 'error'
+        : 'default';
+  const connLabel = checkingConn
+    ? 'Nextcloud: Checking...'
+    : conn?.reachable
+      ? 'Nextcloud: Connected'
+      : conn
+        ? 'Nextcloud: Unreachable'
+        : 'Nextcloud: Unknown';
+  const connTooltip =
+    conn?.error || `Click to check ${nextcloudConfig?.nextcloud_tax_path || '/Taxes'}`;
+  const yearOptions = buildTaxEngineYearOptions(dashboardYear);
+  const ownersCfg = householdInfo?.settings?.owners;
+  const ownerLabels: OwnerLabels = {
+    user: ownersCfg?.user?.display_name || 'Primary',
+    spouse: ownersCfg?.spouse?.display_name || 'Spouse',
+    joint: ownersCfg?.joint?.display_name || 'Joint',
+  };
+  const filingStatusLabel = String(householdInfo?.settings?.filing_status || 'mfj').toUpperCase();
+  const activeStatesList = Array.isArray(householdInfo?.active_states)
+    ? householdInfo.active_states
+    : [];
+  const topbarStatesLabel =
+    activeStatesList.length > 0
+      ? `${filingStatusLabel} · Federal, ${activeStatesList.join(', ')}`
+      : `${filingStatusLabel} · Federal (Auto-Detect States)`;
+
+  const latestSync = nextcloudConfig?.latest_sync_run || null;
+  const syncStats = latestSync?.stats_json || null;
+
+  return (
+    <Box
+      sx={{
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        bgcolor: 'background.default',
+        maxWidth: '100%',
+      }}
+    >
+      <AppBar
+        position="sticky"
+        color="default"
+        elevation={0}
+        sx={{
+          borderBottom: 1,
+          borderColor: 'divider',
+        }}
+      >
+        <Container maxWidth="xl" disableGutters>
+          <Toolbar
+            sx={{
+              px: { xs: 1.5, sm: 2.5 },
+              py: 1,
+              gap: 1.5,
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              minHeight: { xs: 56, sm: 64 },
+            }}
+          >
+            <Stack
+              direction="row"
+              spacing={1.5}
+              useFlexGap
+              sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+            >
+              <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
+                <Box
+                  aria-hidden="true"
+                  sx={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 1.5,
+                    bgcolor: 'primary.main',
+                    color: 'primary.contrastText',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    fontSize: '0.9rem',
+                    letterSpacing: '-0.02em',
+                    flexShrink: 0,
+                  }}
+                >
+                  w2
+                </Box>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography
+                    variant="h6"
+                    component="h1"
+                    className="topbar-title"
+                    sx={{ lineHeight: 1.15, fontSize: '1.1rem' }}
+                  >
+                    w2fu
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    color="inherit"
+                    sx={{ display: 'block', opacity: 0.72, lineHeight: 1.2 }}
+                  >
+                    {topbarStatesLabel}
+                  </Typography>
+                </Box>
+              </Stack>
+
+              <Select<number>
+                size="small"
+                value={dashboardYear}
+                onChange={(e) => setDashboardYear(Number(e.target.value))}
+                aria-label="Global tax year"
+                data-testid="topbar-year-select"
+                inputProps={{ 'aria-label': 'Global tax year' }}
+                sx={{
+                  minWidth: 92,
+                  bgcolor: 'background.paper',
+                  color: 'text.primary',
+                  fontWeight: 600,
+                }}
+              >
+                {yearOptions.map((y) => (
+                  <MenuItem key={y} value={y}>
+                    {y}
+                  </MenuItem>
+                ))}
+              </Select>
+
+              <Tooltip title={connTooltip}>
+                <span>
+                  <Chip
+                    clickable
+                    disabled={checkingConn}
+                    onClick={() => loadConfig({ check: true })}
+                    color={connColor}
+                    variant="outlined"
+                    icon={<CircleIcon sx={{ fontSize: '10px !important' }} />}
+                    label={connLabel}
+                    sx={{
+                      bgcolor: 'background.paper',
+                      fontWeight: 600,
+                    }}
+                  />
+                </span>
+              </Tooltip>
+            </Stack>
+
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              className="topbar-actions"
+              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            >
+              {revealUnmasked ? (
+                <Button
+                  type="button"
+                  className="pii-warning-btn"
+                  variant="contained"
+                  color="warning"
+                  size="small"
+                  startIcon={<VisibilityOffIcon />}
+                  onClick={() => setRevealUnmasked(false)}
+                  title="Click to re-mask SSNs and account numbers"
+                >
+                  PII Unmasked · Mask
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                variant="contained"
+                size="small"
+                startIcon={<CloudUploadIcon />}
+                onClick={() => {
+                  setActionsMenuAnchorEl(null);
+                  setShowUploadModal(true);
+                }}
+              >
+                Upload PDF
+              </Button>
+
+              <Button
+                type="button"
+                variant="outlined"
+                color="inherit"
+                size="small"
+                endIcon={<KeyboardArrowDownIcon />}
+                aria-controls={actionsMenuOpen ? 'topbar-actions-menu' : undefined}
+                aria-haspopup="menu"
+                aria-expanded={actionsMenuOpen ? 'true' : undefined}
+                onClick={(e) => setActionsMenuAnchorEl(e.currentTarget)}
+              >
+                Actions
+              </Button>
+
+              <Menu
+                id="topbar-actions-menu"
+                anchorEl={actionsMenuAnchorEl}
+                open={actionsMenuOpen}
+                onClose={() => setActionsMenuAnchorEl(null)}
+                anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+              >
+                <MenuItem
+                  disabled={syncing}
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    handleSyncNow();
+                  }}
+                >
+                  <ListItemIcon>
+                    <SyncIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>
+                    {syncing ? 'Syncing Nextcloud...' : 'Sync Nextcloud Now'}
+                  </ListItemText>
+                </MenuItem>
+                <MenuItem
+                  disabled={parsingAll}
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    handleParseAll();
+                  }}
+                >
+                  <ListItemIcon>
+                    <AutoFixHighIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>
+                    {parsingAll ? 'Parsing Docs...' : `Parse ${dashboardYear} Docs`}
+                  </ListItemText>
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    setShowAutoFilingModal(true);
+                  }}
+                >
+                  <ListItemIcon>
+                    <DriveFileMoveIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Auto-File Nextcloud</ListItemText>
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    setShowDuplicatesModal(true);
+                  }}
+                >
+                  <ListItemIcon>
+                    <ContentCopyIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>
+                    Review Duplicates{duplicateCount > 0 ? ` (${duplicateCount})` : ''}
+                  </ListItemText>
+                </MenuItem>
+                <Divider />
+                <Box sx={{ px: 2, py: 0.75 }}>
+                  <Typography variant="caption" color="text.secondary">
+                    Signed in as {user.username}
+                  </Typography>
+                </Box>
+                <MenuItem
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    handleLogout();
+                  }}
+                >
+                  <ListItemIcon>
+                    <LogoutIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Sign Out</ListItemText>
+                </MenuItem>
+              </Menu>
+            </Stack>
+          </Toolbar>
+        </Container>
+      </AppBar>
+
+      <Box
+        component="nav"
+        aria-label="Primary sections"
+        sx={{
+          bgcolor: 'background.paper',
+          borderBottom: 1,
+          borderColor: 'divider',
+        }}
+      >
+        <Container maxWidth="xl" disableGutters>
+          <Tabs
+            value={activeTab}
+            onChange={(_e, nextTab: AppTab) => navigateToTab(nextTab)}
+            variant="scrollable"
+            scrollButtons="auto"
+            aria-label="Primary sections"
+            sx={{ px: { xs: 1, sm: 2 } }}
+          >
+            {APP_TABS.map((tab) => (
+              <Tab key={tab.id} value={tab.id} label={tab.label} className="nav-tab" />
+            ))}
+          </Tabs>
+        </Container>
+      </Box>
+
+      {banner ? (
+        <Container maxWidth="xl" sx={{ pt: 2 }}>
+          <Alert severity={banner.type} onClose={() => setBanner(null)} role="status">
+            {banner.text}
+          </Alert>
+        </Container>
+      ) : null}
+
+      <Container maxWidth="xl" sx={{ py: 2.5, flex: 1, minWidth: 0 }}>
+        {activeTab === 'dashboard' ? (
+          <Box component="main">
+            <TaxDashboardView
+              taxYear={dashboardYear}
+              subTab={overviewSubTab}
+              onSubTabChange={handleOverviewSubTabChange}
+              onInspectItem={(itemId) => setInspectItemId(itemId)}
+              onOpenDocument={handleOpenDocumentAtPage}
+              refreshToken={dashboardRefreshToken}
+            />
+          </Box>
+        ) : activeTab === 'documents' ? (
+          <Stack spacing={2}>
+            <Paper
+              component="section"
+              className="documents-sync-bar"
+              aria-label="Nextcloud sync status and actions"
+              sx={{
+                p: 1.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 1.5,
+              }}
+            >
+              <Stack
+                direction="row"
+                spacing={1.25}
+                useFlexGap
+                sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+              >
+                <Chip
+                  color={connColor}
+                  variant="outlined"
+                  icon={<CircleIcon sx={{ fontSize: '10px !important' }} />}
+                  label={connLabel}
+                  sx={{ fontWeight: 600 }}
+                />
+                <Typography variant="body2" color="text.secondary">
+                  Path:{' '}
+                  <Box component="span" className="mono-value" sx={{ color: 'text.primary' }}>
+                    {nextcloudConfig?.nextcloud_tax_path || '/Taxes'}
+                  </Box>
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Last sync:{' '}
+                  {latestSync
+                    ? `${formatTimestamp(latestSync.finished_at || latestSync.started_at)} (${
+                        latestSync.trigger
+                      })`
+                    : 'Never'}
+                </Typography>
+                {latestSync?.status && latestSync.status !== 'success' ? (
+                  <Chip
+                    label={`Last run: ${latestSync.status}`}
+                    color={latestSync.status === 'error' ? 'error' : 'default'}
+                    variant="outlined"
+                  />
+                ) : null}
+                {syncStats ? (
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                    <Chip label={`Found: ${syncStats.discovered ?? 0}`} variant="outlined" />
+                    <Chip label={`Added: ${syncStats.added ?? 0}`} variant="outlined" />
+                    <Chip label={`Updated: ${syncStats.updated ?? 0}`} variant="outlined" />
+                    {(syncStats.archived ?? 0) > 0 ? (
+                      <Chip label={`Archived: ${syncStats.archived}`} variant="outlined" />
+                    ) : null}
+                    {(syncStats.errors ?? 0) > 0 ? (
+                      <Chip
+                        label={`Errors: ${syncStats.errors}`}
+                        color="error"
+                        variant="outlined"
+                      />
+                    ) : null}
+                  </Stack>
+                ) : null}
+              </Stack>
+
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+              >
+                <Button
+                  type="button"
+                  variant="outlined"
+                  size="small"
+                  data-testid="review-duplicates-btn"
+                  onClick={() => setShowDuplicatesModal(true)}
+                >
+                  <span>Review Duplicates</span>
+                  {duplicateCount > 0 ? (
+                    <Box
+                      component="span"
+                      data-testid="duplicates-count-badge"
+                      sx={{
+                        ml: 0.75,
+                        px: 0.75,
+                        py: 0.125,
+                        borderRadius: 10,
+                        bgcolor: 'warning.main',
+                        color: 'warning.contrastText',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        lineHeight: 1.4,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      {duplicateCount}
+                    </Box>
+                  ) : null}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outlined"
+                  size="small"
+                  onClick={handleSyncNow}
+                  disabled={syncing}
+                >
+                  {syncing ? 'Syncing...' : 'Sync Now'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outlined"
+                  size="small"
+                  onClick={() => setShowAutoFilingModal(true)}
+                >
+                  Auto-File
+                </Button>
+                <Button
+                  type="button"
+                  variant="contained"
+                  size="small"
+                  onClick={() => setShowUploadModal(true)}
+                >
+                  Upload PDF
+                </Button>
+              </Stack>
+            </Paper>
+
+            {latestSync?.error_message ? (
+              <Alert severity="error" role="status">
+                Last sync error: {latestSync.error_message}
+              </Alert>
+            ) : null}
+
+            <Box
+              component="main"
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: {
+                  xs: 'minmax(0, 1fr)',
+                  lg: 'minmax(300px, 380px) minmax(0, 1fr)',
+                },
+                gap: 2,
+                alignItems: 'start',
+              }}
+            >
+              <Box sx={{ minWidth: 0 }}>
+                <DocumentList
+                  documents={documents}
+                  availableYears={availableYears}
+                  hasUnassignedYear={hasUnassignedYear}
+                  selectedYear={selectedYear}
+                  onSelectYear={setSelectedYear}
+                  includeArchived={includeArchived}
+                  onToggleIncludeArchived={setIncludeArchived}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  selectedDocId={selectedDocId}
+                  onSelectDoc={handleSelectDoc}
+                  ownerLabels={ownerLabels}
+                  loading={loadingDocs}
+                />
+              </Box>
+
+              <Box sx={{ minWidth: 0 }}>
+                <PdfInspector
+                  selectedDocId={selectedDocId}
+                  detail={docDetail}
+                  loading={loadingDetail}
+                  revealUnmasked={revealUnmasked}
+                  onToggleReveal={setRevealUnmasked}
+                  onReextract={handleReextract}
+                  reextracting={reextracting}
+                  onUpdateTaxYear={handleUpdateTaxYear}
+                  updatingYear={updatingYear}
+                  initialPageNumber={jumpPageNumber}
+                  onParsed={refreshAfterMutation}
+                  onInspectItem={(itemId) => setInspectItemId(itemId)}
+                />
+              </Box>
+            </Box>
+          </Stack>
+        ) : activeTab === 'rsu' ? (
+          <Box component="main">
+            <RsuGrantsView
+              taxYear={dashboardYear}
+              ownerLabels={ownerLabels}
+              onDataChanged={bumpDashboard}
+            />
+          </Box>
+        ) : activeTab === 'planner' ? (
+          <Box component="main">
+            <WithholdingPlannerView
+              defaultTargetYear={dashboardYear + 1}
+              ownerLabels={ownerLabels}
+            />
+          </Box>
+        ) : (
+          <Box component="main">
+            <SettingsView
+              taxYear={dashboardYear}
+              section={settingsSection}
+              onSectionChange={handleSettingsSectionChange}
+              ownerLabels={ownerLabels}
+              onConfigChanged={bumpDashboard}
+            />
+          </Box>
+        )}
+      </Container>
+
+      {showUploadModal ? (
+        <UploadModal
+          defaultTaxYear={typeof selectedYear === 'number' ? selectedYear : dashboardYear}
+          onClose={() => setShowUploadModal(false)}
+          onUploaded={async (uploadedDoc) => {
+            await handleUploaded(uploadedDoc);
+            bumpDashboard();
+          }}
+          onUnauthorized={() => handleUnauthorized()}
+        />
+      ) : null}
+
+      <ProvenanceDrawer
+        itemId={inspectItemId}
+        revealPii={revealUnmasked}
+        onClose={() => setInspectItemId(null)}
+        onJumpToPdfPage={handleOpenDocumentAtPage}
+        onItemUpdated={refreshAfterMutation}
+      />
+
+      <AutoFilingModal
+        isOpen={showAutoFilingModal}
+        taxPath={nextcloudConfig?.nextcloud_tax_path || '/Taxes'}
+        ownerLabels={ownerLabels}
+        onClose={() => setShowAutoFilingModal(false)}
+        onCompleted={refreshAfterMutation}
+      />
+
+      <DuplicatesModal
+        isOpen={showDuplicatesModal}
+        ownerLabels={ownerLabels}
+        onClose={() => setShowDuplicatesModal(false)}
+        onResolved={async (result: ResolveDuplicatesResponse) => {
+          const count = Array.isArray(result?.processed_document_ids)
+            ? result.processed_document_ids.length
+            : 0;
+          const preserved = result?.preserved_overrides_count ?? 0;
+          const verb = result?.action === 'remove' ? 'Removed' : 'Archived';
+          setBanner({
+            type: 'success',
+            text: `${verb} ${count} duplicate document(s).${
+              preserved > 0 ? ` Preserved ${preserved} user override(s).` : ''
+            }`,
+          });
+          await refreshAfterMutation();
+        }}
+        onUnauthorized={() => handleUnauthorized()}
+      />
+    </Box>
+  );
+}

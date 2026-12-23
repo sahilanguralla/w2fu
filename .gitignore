@@ -5,9 +5,9 @@
 docs/superpowers/
 node_modules/
 dist/
-static/ui.js
-static/fomantic.css
-static/fonts/
+packages/*/dist/
+apps/*/dist/
+*.tsbuildinfo
 data/
 *.log
 .DS_Store

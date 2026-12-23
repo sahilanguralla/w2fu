@@ -1,0 +1,130 @@
+export type AppTab = 'dashboard' | 'documents' | 'rsu' | 'planner' | 'settings';
+export type OverviewSubTab = 'summary' | 'quarterly' | 'waterfall';
+export type SettingsSectionId = 'household' | 'accounts' | 'prior' | 'config' | 'mappings';
+
+export interface AppRouteState {
+  tab: AppTab;
+  overviewSubTab: OverviewSubTab;
+  settingsSection: SettingsSectionId;
+  documentId: string | null;
+}
+
+const VALID_OVERVIEW_SUBTABS = new Set<OverviewSubTab>(['summary', 'quarterly', 'waterfall']);
+const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
+  'household',
+  'accounts',
+  'prior',
+  'config',
+  'mappings',
+]);
+const SAFE_DOC_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export const DEFAULT_ROUTE_STATE: AppRouteState = {
+  tab: 'dashboard',
+  overviewSubTab: 'summary',
+  settingsSection: 'household',
+  documentId: null,
+};
+
+export function parseAppRoute(pathname: string): AppRouteState {
+  const cleaned =
+    String(pathname || '/')
+      .split(/[?#]/)[0]
+      ?.replace(/\/+$/, '') || '/';
+  const segments = cleaned.split('/').filter(Boolean);
+
+  if (segments.length === 0) {
+    return { ...DEFAULT_ROUTE_STATE };
+  }
+
+  const head = segments[0]!.toLowerCase();
+  const second = segments[1] ? segments[1].toLowerCase() : '';
+
+  if (head === 'overview') {
+    const subTab = VALID_OVERVIEW_SUBTABS.has(second as OverviewSubTab)
+      ? (second as OverviewSubTab)
+      : 'summary';
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'dashboard',
+      overviewSubTab: subTab,
+    };
+  }
+
+  if (head === 'documents') {
+    let docId: string | null = null;
+    if (segments[1]) {
+      try {
+        const decoded = decodeURIComponent(segments[1]);
+        if (SAFE_DOC_ID_RE.test(decoded)) {
+          docId = decoded;
+        }
+      } catch {
+        docId = null;
+      }
+    }
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'documents',
+      documentId: docId,
+    };
+  }
+
+  if (head === 'rsu') {
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'rsu',
+    };
+  }
+
+  if (head === 'planner') {
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'planner',
+    };
+  }
+
+  if (head === 'settings') {
+    const section = VALID_SETTINGS_SECTIONS.has(second as SettingsSectionId)
+      ? (second as SettingsSectionId)
+      : 'household';
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'settings',
+      settingsSection: section,
+    };
+  }
+
+  return { ...DEFAULT_ROUTE_STATE };
+}
+
+export function buildAppRoutePath(route: Partial<AppRouteState>): string {
+  const tab = route.tab ?? 'dashboard';
+  if (tab === 'dashboard') {
+    const subTab =
+      route.overviewSubTab && VALID_OVERVIEW_SUBTABS.has(route.overviewSubTab)
+        ? route.overviewSubTab
+        : 'summary';
+    return `/overview/${subTab}`;
+  }
+  if (tab === 'documents') {
+    if (route.documentId && SAFE_DOC_ID_RE.test(route.documentId)) {
+      return `/documents/${encodeURIComponent(route.documentId)}`;
+    }
+    return '/documents';
+  }
+  if (tab === 'rsu') {
+    return '/rsu';
+  }
+  if (tab === 'planner') {
+    return '/planner';
+  }
+  if (tab === 'settings') {
+    const section =
+      route.settingsSection && VALID_SETTINGS_SECTIONS.has(route.settingsSection)
+        ? route.settingsSection
+        : 'household';
+    return `/settings/${section}`;
+  }
+  return '/overview/summary';
+}

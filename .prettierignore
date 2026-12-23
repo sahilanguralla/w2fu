@@ -1,9 +1,8 @@
 node_modules
 dist
+packages/*/dist
+apps/*/dist
 package-lock.json
-static/ui.js
-static/fomantic.css
-static/fonts
 CHANGELOG.md
 .venv
 docs/superpowers

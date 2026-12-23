@@ -65,7 +65,7 @@ services:
 
   w2fu-migrate:
     image: ${W2FU_IMAGE:-ghcr.io/sahilanguralla/w2fu:latest}
-    command: ['node', 'dist/src/db-migrate.js']
+    command: ['node', 'apps/api/dist/db-migrate.js']
     restart: 'no'
     init: true
     read_only: true

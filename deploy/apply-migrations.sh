@@ -24,7 +24,7 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-/opt/migrations}"
 if [[ ! -d "${MIGRATIONS_DIR}" ]]; then
-    MIGRATIONS_DIR="${SCRIPT_DIR}/../src/migrations"
+    MIGRATIONS_DIR="${SCRIPT_DIR}/../apps/api/migrations"
 fi
 
 for migration in "${MIGRATIONS_DIR}"/*.sql; do
