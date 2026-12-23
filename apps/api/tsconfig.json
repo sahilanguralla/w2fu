@@ -8,6 +8,7 @@
     "types": ["node"],
     "rootDir": "src",
     "outDir": "dist",
+    "tsBuildInfoFile": "./dist/tsconfig.tsbuildinfo",
     "sourceMap": true
   },
   "references": [{ "path": "../../packages/shared" }],

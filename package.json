@@ -8,8 +8,8 @@
     "apps/*"
   ],
   "scripts": {
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "lint": "npm run build:shared && eslint .",
+    "lint:fix": "npm run build:shared && eslint . --fix",
     "typecheck": "npm run build --workspace=@w2fu/shared && npm run typecheck --workspace=@w2fu/shared && npm run typecheck --workspace=@w2fu/api && npm run typecheck --workspace=@w2fu/web",
     "build:shared": "npm run build --workspace=@w2fu/shared",
     "build:server": "npm run build:shared && npm run build --workspace=@w2fu/api",
