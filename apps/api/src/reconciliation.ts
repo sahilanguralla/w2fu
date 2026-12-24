@@ -990,6 +990,21 @@ export function reconcileTaxYear(
     }
 
     const meta = doc.parse_metadata_json ?? {};
+    if (meta.blocked_wash_sale_adjusted) {
+      warnings.push({
+        code: 'shareworks_wash_sale_adjusted_blocked',
+        severity: 'error',
+        title: `Blocked wash-sale-adjusted statement: ${doc.original_filename}`,
+        message: String(
+          meta.blocked_reason ||
+            'Wash-sale-adjusted Shareworks statements are blocked from tax calculations. Upload the original Shareworks statement instead.',
+        ),
+        details: {
+          document_id: String(doc.id),
+          doc_category: doc.doc_category ?? null,
+        },
+      });
+    }
     if (meta.noncovered_basis_trap) {
       warnings.push({
         code: 'noncovered_1099b_trap',

@@ -83,6 +83,100 @@ const DETAIL_TOTAL_RE = new RegExp(
   'gi',
 );
 
+const STOCK_PLAN_SUPPLEMENT_RE = /\bstock\s+plan\s+transactions?\s+supplement\b/i;
+const WASH_SALE_ADJUSTED_TEXT_RES: readonly RegExp[] = [
+  /\bwash[\s-]+sale[\s-]+adjusted\b/i,
+  /\badjusted\s+for\s+wash[\s-]+sales?\b/i,
+  /\bwash[\s-]+sale\s+adjustment\s+(?:statement|summary|report|supplement)\b/i,
+  STOCK_PLAN_SUPPLEMENT_RE,
+];
+const WASH_SALE_ADJUSTED_FILENAME_RE =
+  /(?:^|[\s._-])wash[\s._-]+sale[\s._-]+adjusted(?:$|[\s._-])/i;
+
+function detectWashSaleAdjustedMarker(fullText: string, filename: string): string | null {
+  for (const re of WASH_SALE_ADJUSTED_TEXT_RES) {
+    const m = re.exec(fullText);
+    if (m?.[0]) {
+      return m[0].replace(/\s+/g, ' ').trim();
+    }
+  }
+  const cleanName = filename.replace(/\.pdf$/i, '');
+  if (WASH_SALE_ADJUSTED_FILENAME_RE.test(cleanName)) {
+    return 'wash-sale-adjusted filename';
+  }
+  return null;
+}
+
+function hasShareworksBrandText(lowered: string): boolean {
+  return (
+    lowered.includes('www.shareworks.com') ||
+    lowered.includes('shareworks') ||
+    lowered.includes('morgan stanley capital management') ||
+    (lowered.includes('morgan stanley') &&
+      (lowered.includes('plan number:') ||
+        lowered.includes('stock plan') ||
+        lowered.includes('stock option and award activity') ||
+        lowered.includes('share units - release')))
+  );
+}
+
+function isShareworksStockPlanSupplementText(lowered: string): boolean {
+  return hasShareworksBrandText(lowered) && STOCK_PLAN_SUPPLEMENT_RE.test(lowered);
+}
+
+function buildBlockedWashSaleResult(params: {
+  parserName: string;
+  parserVersion: string;
+  docCategory: 'rsu_statement' | 'form_1099_b';
+  owner: OwnerRole;
+  taxYear: number | null;
+  accountLast4: string;
+  planNumber: string;
+  marker: string;
+}): ParsedDocumentResult {
+  const is1099b = params.docCategory === 'form_1099_b';
+  const title = is1099b
+    ? 'Wash-Sale-Adjusted Shareworks 1099-B / Supplement Blocked'
+    : 'Wash-Sale-Adjusted Shareworks RSU Statement Blocked';
+  const message = is1099b
+    ? 'Detected a wash-sale-adjusted Shareworks 1099-B or Stock Plan Transactions Supplement. Blocked from tax calculations because w2fu computes basis and wash-sale adjustments directly from the original Consolidated Form 1099-B; uploading an adjusted copy risks double-counting wash sales. Upload the original Shareworks Form 1099-B instead.'
+    : 'Detected a wash-sale-adjusted Shareworks RSU statement. Blocked from tax calculations to avoid skewed release or basis figures. Upload the original Shareworks RSU statement instead.';
+
+  return createParsedDocumentResult({
+    parserName: params.parserName,
+    parserVersion: params.parserVersion,
+    docCategory: params.docCategory,
+    docOwner: params.owner,
+    taxYear: params.taxYear,
+    institution: 'Shareworks',
+    accountLast4: params.accountLast4,
+    planNumber: params.planNumber,
+    taxWrapper: 'taxable',
+    confidence: 0.99,
+    parseStatus: 'error',
+    lineItems: [],
+    rsuReleases: [],
+    metadata: {
+      blocked_wash_sale_adjusted: true,
+      blocked_reason: message,
+      wash_sale_adjusted_marker: params.marker,
+    },
+    warnings: [
+      {
+        code: 'shareworks_wash_sale_adjusted_blocked',
+        severity: 'error',
+        title,
+        message,
+        details: {
+          doc_category: params.docCategory,
+          matched_marker: params.marker,
+        },
+      },
+    ],
+    suggestedFolderCategory: 'Needs Review',
+  });
+}
+
 function normalizedPages(pages: DocumentPageRecord[]): [number, string][] {
   return pages.map((page, idx) => [
     Number(page.page_number || idx + 1),
@@ -162,17 +256,16 @@ export class ShareworksQuarterlyParser implements BaseParser {
 
   readonly version = '1.0';
 
-  canParse(pages: DocumentPageRecord[], _filename: string): number {
+  canParse(pages: DocumentPageRecord[], filename: string): number {
     const norm = normalizedPages(pages);
-    const fullLower = norm
-      .map(([, txt]) => txt)
-      .join('\n')
-      .toLowerCase();
-    if (isShareworks1099bText(fullLower)) {
+    const fullText = norm.map(([, txt]) => txt).join('\n');
+    const fullLower = fullText.toLowerCase();
+    if (isShareworks1099bText(fullLower) || isShareworksStockPlanSupplementText(fullLower)) {
       return 0.0;
     }
+    const isWashAdjusted = detectWashSaleAdjustedMarker(fullText, filename) !== null;
     if (isShareworksAccountSummaryText(fullLower)) {
-      return 0.98;
+      return isWashAdjusted ? 0.99 : 0.98;
     }
     const hasMs = fullLower.includes('morgan stanley');
     const hasSw = fullLower.includes('www.shareworks.com') || fullLower.includes('plan number:');
@@ -181,14 +274,24 @@ export class ShareworksQuarterlyParser implements BaseParser {
       fullLower.includes('share purchase and holdings summary') ||
       fullLower.includes('share purchase and holdings');
     if (hasMs && hasSw && hasSection) {
-      return 0.98;
+      return isWashAdjusted ? 0.99 : 0.98;
+    }
+    if (
+      isWashAdjusted &&
+      hasShareworksBrandText(fullLower) &&
+      (fullLower.includes('rsu') ||
+        fullLower.includes('restricted stock') ||
+        fullLower.includes('account summary') ||
+        fullLower.includes('statement'))
+    ) {
+      return 0.99;
     }
     return 0.0;
   }
 
   parse(
     pages: DocumentPageRecord[],
-    _filename: string,
+    filename: string,
     opts?: { labelMappings?: LabelMappingRecord[] | null },
   ): ParsedDocumentResult {
     const labelMappings = opts?.labelMappings;
@@ -200,6 +303,31 @@ export class ShareworksQuarterlyParser implements BaseParser {
     const planMatch = PLAN_RE.exec(fullText);
     const planNumber = planMatch?.[1] ? planMatch[1].trim() : '';
     const accountLast4 = extractAccountLast4(fullText);
+
+    const washMarker = detectWashSaleAdjustedMarker(fullText, filename);
+    if (washMarker !== null) {
+      let blockedYear: number | null = null;
+      const sumPm = SUMMARY_PERIOD_RE.exec(fullText);
+      if (sumPm?.[2]) {
+        const endIso = parseDdMonYyyy(sumPm[2]);
+        if (endIso) {
+          blockedYear = Number(endIso.slice(0, 4));
+        }
+      }
+      if (blockedYear === null) {
+        [blockedYear] = this.extractPeriod(fullText);
+      }
+      return buildBlockedWashSaleResult({
+        parserName: this.name,
+        parserVersion: this.version,
+        docCategory: 'rsu_statement',
+        owner,
+        taxYear: blockedYear,
+        accountLast4,
+        planNumber,
+        marker: washMarker,
+      });
+    }
 
     if (isShareworksAccountSummaryText(fullText.toLowerCase())) {
       return this.parseAccountSummary(
@@ -863,18 +991,22 @@ export class Shareworks1099BParser implements BaseParser {
 
   readonly version = '1.0';
 
-  canParse(pages: DocumentPageRecord[], _filename: string): number {
+  canParse(pages: DocumentPageRecord[], filename: string): number {
     const norm = normalizedPages(pages);
-    const fullLower = norm
-      .map(([, txt]) => txt)
-      .join('\n')
-      .toLowerCase();
-    return isShareworks1099bText(fullLower) ? 0.98 : 0.0;
+    const fullText = norm.map(([, txt]) => txt).join('\n');
+    const fullLower = fullText.toLowerCase();
+    if (isShareworksStockPlanSupplementText(fullLower)) {
+      return 0.99;
+    }
+    if (isShareworks1099bText(fullLower)) {
+      return detectWashSaleAdjustedMarker(fullText, filename) !== null ? 0.99 : 0.98;
+    }
+    return 0.0;
   }
 
   parse(
     pages: DocumentPageRecord[],
-    _filename: string,
+    filename: string,
     opts?: { labelMappings?: LabelMappingRecord[] | null },
   ): ParsedDocumentResult {
     const labelMappings = opts?.labelMappings;
@@ -887,7 +1019,10 @@ export class Shareworks1099BParser implements BaseParser {
     const last4Match = ACCT_NUMBER_LAST4_RE.exec(fullText) ?? LAST4_RE.exec(fullText);
     const accountLast4 = last4Match?.[1] ?? '';
 
-    const ym = /(?:20\d{2})\s+FORM\s+1099|TAX\s+YEAR\s+(20\d{2})/i.exec(fullText);
+    const ym =
+      /(?:20\d{2})\s+(?:FORM\s+1099|STOCK\s+PLAN\s+TRANSACTIONS?\s+SUPPLEMENT)|TAX\s+YEAR\s+(20\d{2})/i.exec(
+        fullText,
+      );
     let taxYear: number | null = null;
     if (ym) {
       if (ym[1]) {
@@ -897,8 +1032,22 @@ export class Shareworks1099BParser implements BaseParser {
         taxYear = inner ? Number(inner[0]) : null;
       }
     } else {
-      const yAny = YEAR_RE.exec(fullText);
+      const yAny = /(?<!\*)\b(20\d{2})\b/.exec(fullText);
       taxYear = yAny?.[1] ? Number(yAny[1]) : null;
+    }
+
+    const washMarker = detectWashSaleAdjustedMarker(fullText, filename);
+    if (washMarker !== null) {
+      return buildBlockedWashSaleResult({
+        parserName: this.name,
+        parserVersion: this.version,
+        docCategory: 'form_1099_b',
+        owner,
+        taxYear,
+        accountLast4,
+        planNumber,
+        marker: washMarker,
+      });
     }
 
     const [summaryPage, summaryText] = this.findSummaryPage(norm);

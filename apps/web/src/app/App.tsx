@@ -718,10 +718,24 @@ export default function App() {
     const targetYear =
       selectedYear !== 'all' && uploadedDoc?.tax_year !== selectedYear ? 'all' : selectedYear;
 
+    const parseMeta =
+      uploadedDoc?.parse_metadata_json && typeof uploadedDoc.parse_metadata_json === 'object'
+        ? uploadedDoc.parse_metadata_json
+        : null;
+    const blockedReason =
+      typeof parseMeta?.blocked_reason === 'string' && parseMeta.blocked_reason.trim()
+        ? parseMeta.blocked_reason.trim()
+        : null;
+
     if (uploadedDoc?.duplicate) {
       setBanner({
         type: 'info',
         text: `Matched existing active PDF "${uploadedDoc.original_filename}" by SHA-256.`,
+      });
+    } else if (uploadedDoc?.parse_status === 'error' && blockedReason) {
+      setBanner({
+        type: 'error',
+        text: `Blocked "${uploadedDoc.original_filename}": ${blockedReason}`,
       });
     } else if (uploadedDoc?.semantic_duplicate_of) {
       setBanner({

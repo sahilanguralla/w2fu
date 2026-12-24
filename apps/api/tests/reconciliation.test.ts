@@ -1215,4 +1215,33 @@ describe('ParserBaseAndReconciliationTests', () => {
     assert.equal(report.statusUpdates.get(4)?.[0], 'active');
     assert.equal(report.statusUpdates.get(5)?.[0], 'active');
   });
+
+  it('test_blocked_wash_sale_adjusted_statement_emits_error_warning', () => {
+    const blockedDoc = makeDoc({
+      id: 'sw-blocked-1',
+      tax_year: 2026,
+      doc_owner: 'user',
+      doc_category: 'rsu_statement',
+      institution: 'Shareworks',
+      original_filename: 'Shareworks_2026_Wash_Sale_Adjusted.pdf',
+      parse_status: 'error',
+      parse_metadata_json: {
+        blocked_wash_sale_adjusted: true,
+        blocked_reason:
+          'Wash-sale-adjusted Shareworks statements are blocked. Upload the original statement instead.',
+      },
+    });
+
+    const report = reconcileTaxYear([blockedDoc], [], {});
+    const blockedWarn = report.warnings.find(
+      (w) => w.code === 'shareworks_wash_sale_adjusted_blocked',
+    );
+    assert.ok(blockedWarn, 'expected shareworks_wash_sale_adjusted_blocked warning');
+    assert.equal(blockedWarn.severity, 'error');
+    assert.ok(blockedWarn.message.includes('original statement'));
+    assert.equal(
+      report.warnings.some((w) => w.code === 'unmatched_document'),
+      false,
+    );
+  });
 });

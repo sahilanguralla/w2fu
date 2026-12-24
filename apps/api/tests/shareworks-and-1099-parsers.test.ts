@@ -282,6 +282,66 @@ describe('ShareworksQuarterlyParserTests', () => {
       79500 + 119250 + 44700 + 104300,
     );
   });
+
+  it('blocks wash-sale-adjusted Shareworks quarterly statement with error status and zero items', () => {
+    const adjustedPages = makePages(
+      [
+        'Morgan Stanley',
+        'www.shareworks.com',
+        'Plan Number: PLAN01',
+        'Account Number: CS****1001',
+        'Wash Sale Adjusted Statement',
+        'For the Period July 1 — September 30, 2026',
+      ].join('\n'),
+      [
+        'STOCK OPTION AND AWARD ACTIVITY',
+        '7/16/26 Release G1001 120.000 $6,000.00 -$3,000.00 $3,000.00',
+        '7/17/26 RST $50.0000 60.000',
+        '60.000',
+      ].join('\n'),
+    );
+
+    assert.ok(parser.canParse(adjustedPages, 'stmt.pdf') >= 0.9);
+    const res = parser.parse(adjustedPages, 'stmt.pdf');
+    assert.equal(res.parseStatus, 'error');
+    assert.equal(res.docCategory, 'rsu_statement');
+    assert.equal(res.institution, 'Shareworks');
+    assert.equal(res.taxYear, 2026);
+    assert.deepEqual(res.lineItems, []);
+    assert.deepEqual(res.rsuReleases, []);
+    assert.equal(res.metadata.blocked_wash_sale_adjusted, true);
+    assert.equal(res.suggestedFolderCategory, 'Needs Review');
+    const warn = res.warnings.find((w) => w.code === 'shareworks_wash_sale_adjusted_blocked');
+    assert.ok(warn, 'expected shareworks_wash_sale_adjusted_blocked warning');
+    assert.equal(warn.severity, 'error');
+  });
+
+  it('blocks wash-sale-adjusted Shareworks YTD Account Summary by text or filename', () => {
+    const ytdPages = makePages(
+      [
+        'Alice Example Account Summary',
+        'Summary Period: 01-Jan-2026 to 20-Dec-2026',
+        'Account Number: 12-3456-10',
+        'RSU - Activity',
+        'Share Units - Release (REF001)',
+      ].join('\n'),
+    );
+
+    assert.ok(parser.canParse(ytdPages, 'Shareworks_2026_Wash_Sale_Adjusted.pdf') >= 0.9);
+    const res = parser.parse(ytdPages, 'Shareworks_2026_Wash_Sale_Adjusted.pdf');
+    assert.equal(res.parseStatus, 'error');
+    assert.equal(res.docCategory, 'rsu_statement');
+    assert.equal(res.taxYear, 2026);
+    assert.deepEqual(res.lineItems, []);
+    assert.deepEqual(res.rsuReleases, []);
+    assert.equal(res.metadata.blocked_wash_sale_adjusted, true);
+    assert.equal(res.suggestedFolderCategory, 'Needs Review');
+    assert.ok(
+      res.warnings.some(
+        (w) => w.code === 'shareworks_wash_sale_adjusted_blocked' && w.severity === 'error',
+      ),
+    );
+  });
 });
 
 describe('Shareworks1099BParserTests', () => {
@@ -356,6 +416,47 @@ describe('Shareworks1099BParserTests', () => {
     );
     const res = parser.parse(pages, 'mismatch.pdf');
     assert.ok(res.warnings.some((w) => w.code === 'shareworks_1099b_proceeds_mismatch'));
+  });
+
+  it('blocks wash-sale-adjusted Shareworks 1099-B statement', () => {
+    const pages = makePages(
+      'STOCK PLAN ACCOUNT\n2025 FORM 1099 (Wash Sale Adjusted)\nwww.shareworks.com\nPlan Number: PLAN01\nAccount Number: ****2002',
+      'CONSOLIDATED TAX SUMMARY\nFORM 1099-B\n1d PROCEEDS $62,000.00\n1g WASH SALE LOSS DISALLOWED $450.00',
+      'Total Short Term - Noncovered Securities $40,000.00 $39,500.00 $300.00',
+    );
+    assert.ok(parser.canParse(pages, 'sw_1099_adjusted.pdf') >= 0.9);
+    const res = parser.parse(pages, 'sw_1099_adjusted.pdf');
+    assert.equal(res.parseStatus, 'error');
+    assert.equal(res.docCategory, 'form_1099_b');
+    assert.equal(res.taxYear, 2025);
+    assert.deepEqual(res.lineItems, []);
+    assert.equal(res.metadata.blocked_wash_sale_adjusted, true);
+    assert.equal(res.suggestedFolderCategory, 'Needs Review');
+    assert.ok(
+      res.warnings.some(
+        (w) => w.code === 'shareworks_wash_sale_adjusted_blocked' && w.severity === 'error',
+      ),
+    );
+  });
+
+  it('blocks standalone Shareworks Stock Plan Transactions Supplement', () => {
+    const pages = makePages(
+      'Morgan Stanley\nwww.shareworks.com\nPlan Number: PLAN01\nAccount Number: ****2002\n2025 Stock Plan Transactions Supplement\nAdjusted Cost Basis and Wash Sale Summary',
+    );
+    assert.equal(new ShareworksQuarterlyParser().canParse(pages, 'supplement.pdf'), 0.0);
+    assert.ok(parser.canParse(pages, 'supplement.pdf') >= 0.9);
+    const res = parser.parse(pages, 'supplement.pdf');
+    assert.equal(res.parseStatus, 'error');
+    assert.equal(res.docCategory, 'form_1099_b');
+    assert.equal(res.taxYear, 2025);
+    assert.deepEqual(res.lineItems, []);
+    assert.equal(res.metadata.blocked_wash_sale_adjusted, true);
+    assert.equal(res.suggestedFolderCategory, 'Needs Review');
+    assert.ok(
+      res.warnings.some(
+        (w) => w.code === 'shareworks_wash_sale_adjusted_blocked' && w.severity === 'error',
+      ),
+    );
   });
 });
 

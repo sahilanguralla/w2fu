@@ -14,6 +14,7 @@ import Accordion from '@mui/material/Accordion';
 import AccordionDetails from '@mui/material/AccordionDetails';
 import AccordionSummary from '@mui/material/AccordionSummary';
 import Alert from '@mui/material/Alert';
+import AlertTitle from '@mui/material/AlertTitle';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
@@ -189,11 +190,19 @@ export default function PdfInspector({
       const result = await parseDocument(doc.id, { use_llm: useLlm });
       const count = result?.line_items_count ?? 0;
       const rawWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
+      const hasErrorWarning =
+        result?.parse_result_summary?.parse_status === 'error' ||
+        rawWarnings.some((w) => typeof w === 'object' && w !== null && w.severity === 'error');
       const warningTexts = rawWarnings
         .map((w) => (typeof w === 'string' ? w : w?.title || w?.message || w?.code || ''))
         .filter(Boolean);
+      const noticeType = hasErrorWarning
+        ? 'error'
+        : warningTexts.length > 0
+          ? 'warning'
+          : 'success';
       setParseNotice({
-        type: warningTexts.length > 0 ? 'warning' : 'success',
+        type: noticeType,
         text: `Parsed ${count} line item(s)${
           warningTexts.length > 0 ? ` · ${warningTexts.join(' | ')}` : '.'
         }`,
@@ -293,6 +302,33 @@ export default function PdfInspector({
   const currentDocId = doc.id;
   const extBadge = getExtractionBadge(doc.extraction_status);
   const parseBadge = doc.parse_status ? getConfidenceBadge(doc.parse_status) : null;
+  const parseMeta =
+    doc.parse_metadata_json && typeof doc.parse_metadata_json === 'object'
+      ? doc.parse_metadata_json
+      : {};
+  const persistedErrorWarnings = (
+    Array.isArray(parseMeta.warnings) ? parseMeta.warnings : []
+  ).filter(
+    (
+      w,
+    ): w is {
+      code?: string;
+      severity?: string;
+      title?: string;
+      message?: string;
+    } =>
+      typeof w === 'object' &&
+      w !== null &&
+      'severity' in w &&
+      (w as { severity?: unknown }).severity === 'error',
+  );
+  const blockedReasonFallback =
+    persistedErrorWarnings.length === 0 &&
+    parseMeta.blocked_wash_sale_adjusted &&
+    typeof parseMeta.blocked_reason === 'string' &&
+    parseMeta.blocked_reason.trim()
+      ? parseMeta.blocked_reason.trim()
+      : null;
   const yearOptions = buildTaxYearOptions(doc.tax_year);
   const currentYearString =
     doc.tax_year !== null && doc.tax_year !== undefined ? String(doc.tax_year) : '';
@@ -397,6 +433,24 @@ export default function PdfInspector({
       {parseNotice ? (
         <Alert severity={parseNotice.type} role="status">
           {parseNotice.text}
+        </Alert>
+      ) : null}
+
+      {persistedErrorWarnings.map((w) => (
+        <Alert
+          key={`${w.code || 'err'}-${w.title || ''}-${w.message || ''}`}
+          severity="error"
+          role="alert"
+        >
+          {w.title ? <AlertTitle>{w.title}</AlertTitle> : null}
+          {w.message || w.title || 'This document was blocked from tax calculations.'}
+        </Alert>
+      ))}
+
+      {blockedReasonFallback ? (
+        <Alert severity="error" role="alert">
+          <AlertTitle>Statement Blocked</AlertTitle>
+          {blockedReasonFallback}
         </Alert>
       ) : null}
 
