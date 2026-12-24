@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/sahilanguralla/w2fu/compare/v0.6.0...v0.6.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **parser:** detect Shareworks wash-sale summary columns and skip blocked docs in dedup ([57d6303](https://github.com/sahilanguralla/w2fu/commit/57d630318107a17bbe8e205d31ad0eb51039b12ed06c5954fcecdccc31134646))
+
 ## [0.6.0](https://github.com/sahilanguralla/w2fu/compare/v0.5.0...v0.6.0) (2026-12-24)
 
 
