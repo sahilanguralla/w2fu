@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/sahilanguralla/w2fu/compare/v0.5.0...v0.6.0) (2026-12-24)
+
+
+### Features
+
+* **parser:** block wash-sale-adjusted Shareworks statements with error alerts ([5073bbb](https://github.com/sahilanguralla/w2fu/commit/5073bbb0c0867d7858d0ac03f173cba0a18ab07e9794ff77d9ad227c60dfc2d2))
+
 ## [0.5.0](https://github.com/sahilanguralla/w2fu/compare/v0.4.1...v0.5.0) (2026-12-23)
 
 
