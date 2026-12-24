@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sahilanguralla/w2fu/compare/v0.6.1...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* **overview:** show earner overpaid/underpaid breakdown and annual underpayment penalty risk ([b423739](https://github.com/sahilanguralla/w2fu/commit/b423739d74f99b83e8017928e989a1e52f612c2b9f9914b1a8c8648758c0e355))
+
 ## [0.6.1](https://github.com/sahilanguralla/w2fu/compare/v0.6.0...v0.6.1) (2026-12-24)
 
 
