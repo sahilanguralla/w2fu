@@ -984,22 +984,70 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   );
 
   // Verify Earner Breakdown panel supports switching Both / Primary / Spouse
+  // and displays who overpaid vs. who underpaid plus Annual Summary potential penalty panel
   const earnerCheck = await cdp.call('Runtime.evaluate', {
     expression: `(() => {
       const panel = document.querySelector('[data-testid="earner-breakdown-panel"]');
       const initialText = panel?.textContent || '';
+      const overpaymentEl = document.querySelector('[data-testid="earner-overpayment-summary"]');
+      const userStandingText = document.querySelector('[data-testid="earner-standing-user"]')?.textContent || '';
+      const spouseStandingText = document.querySelector('[data-testid="earner-standing-spouse"]')?.textContent || '';
+      const penaltyPanelText = document.querySelector('[data-testid="annual-penalty-panel"]')?.textContent || '';
       document.querySelector('[data-testid="earner-scope-user"]')?.click();
-      return { hasPanel: Boolean(panel), initialText };
+      return {
+        hasPanel: Boolean(panel),
+        initialText,
+        hasOverpaymentSummary: Boolean(overpaymentEl),
+        overpaymentText: overpaymentEl?.textContent || '',
+        userStandingText,
+        spouseStandingText,
+        penaltyPanelText,
+      };
     })()`,
     returnByValue: true,
   });
-  const earnerVal = (earnerCheck.result as { value?: { hasPanel?: boolean; initialText?: string } })
-    ?.value;
+  const earnerVal = (
+    earnerCheck.result as {
+      value?: {
+        hasPanel?: boolean;
+        initialText?: string;
+        hasOverpaymentSummary?: boolean;
+        overpaymentText?: string;
+        userStandingText?: string;
+        spouseStandingText?: string;
+        penaltyPanelText?: string;
+      };
+    }
+  )?.value;
   assert.equal(earnerVal?.hasPanel, true, 'Annual Summary should render earner breakdown panel');
   assert.ok(
     (earnerVal?.initialText || '').includes('Both (Household)') &&
       (earnerVal?.initialText || '').includes('$450,000.00'),
     `Expected Both household projected income in earner panel, got: ${earnerVal?.initialText}`,
+  );
+  assert.equal(
+    earnerVal?.hasOverpaymentSummary,
+    true,
+    'Annual Summary should render Who Overpaid vs. Underpaid comparison',
+  );
+  assert.ok(
+    (earnerVal?.userStandingText || '').includes('Overpaid') &&
+      (earnerVal?.userStandingText || '').includes('$1,870.00'),
+    `Expected Primary standing to show Overpaid $1,870.00, got: ${earnerVal?.userStandingText}`,
+  );
+  assert.ok(
+    (earnerVal?.spouseStandingText || '').includes('Underpaid') &&
+      (earnerVal?.spouseStandingText || '').includes('$4,870.00'),
+    `Expected Spouse standing to show Underpaid $4,870.00, got: ${earnerVal?.spouseStandingText}`,
+  );
+  assert.ok(
+    (earnerVal?.overpaymentText || '').includes('offsets'),
+    `Expected cross-earner offset note, got: ${earnerVal?.overpaymentText}`,
+  );
+  assert.ok(
+    (earnerVal?.penaltyPanelText || '').includes('$120.15') &&
+      (earnerVal?.penaltyPanelText || '').includes('7.0%'),
+    `Expected Annual Summary potential penalty panel to display $120.15 at 7.0% APR, got: ${earnerVal?.penaltyPanelText}`,
   );
   await new Promise((resolve) => setTimeout(resolve, 80));
   const primaryCheck = await cdp.call('Runtime.evaluate', {

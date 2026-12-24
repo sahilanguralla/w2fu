@@ -66,11 +66,13 @@ import {
 } from '../../shared/formatters';
 import EstimatedPaymentModal from './EstimatedPaymentModal';
 import {
+  buildAnnualPenaltyOverview,
   computeCoveragePercent,
   countNeedsConfirmationItems,
   countQuarterlyActionItems,
   formatBalanceBadge,
   hasActiveScenarioOverrides,
+  resolveEarnerOverpaymentSummary,
 } from './overview-helpers';
 import WaterfallSection, { type WaterfallFilterMode } from './WaterfallSection';
 
@@ -735,6 +737,15 @@ export default function TaxDashboardView({
   const quarterly = summary?.quarterly || null;
   const earnerBreakdown = summary?.earner_breakdown || null;
   const activeEarner = earnerBreakdown ? earnerBreakdown[earnerScope] : null;
+  const earnerOverpaymentSummary = useMemo(
+    () => resolveEarnerOverpaymentSummary(earnerBreakdown),
+    [earnerBreakdown],
+  );
+  const activeStandingEarners = useMemo(
+    () => (earnerOverpaymentSummary?.earners || []).filter((e) => e.is_active),
+    [earnerOverpaymentSummary],
+  );
+  const annualPenaltyOverview = useMemo(() => buildAnnualPenaltyOverview(quarterly), [quarterly]);
   const earnerJurisdictionRows: EarnerJurisdictionMetrics[] = useMemo(() => {
     if (!activeEarner || !earnerBreakdown) {
       return [];
@@ -1167,13 +1178,215 @@ export default function TaxDashboardView({
                           activeEarner.total.projected_tax_liability_cents,
                         )} · ${
                           activeEarner.total.projected_balance_due_cents > 0
-                            ? `Due ${formatCurrency(activeEarner.total.projected_balance_due_cents)}`
-                            : `Refund ${formatCurrency(
-                                Math.abs(activeEarner.total.projected_balance_due_cents),
-                              )}`
+                            ? `Underpaid ${formatCurrency(activeEarner.total.projected_balance_due_cents)}`
+                            : activeEarner.total.projected_balance_due_cents < 0
+                              ? `Overpaid ${formatCurrency(
+                                  Math.abs(activeEarner.total.projected_balance_due_cents),
+                                )}`
+                              : 'Settled ($0.00)'
                         }`}
                       />
                     </Box>
+
+                    {earnerOverpaymentSummary && activeStandingEarners.length > 0 ? (
+                      <Box data-testid="earner-overpayment-summary">
+                        <Box
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: 1,
+                            mb: 1,
+                          }}
+                        >
+                          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            Who Overpaid vs. Underpaid
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Compared against each earner&apos;s proportional share of joint tax
+                          </Typography>
+                        </Box>
+
+                        <Box
+                          sx={{
+                            display: 'grid',
+                            gridTemplateColumns: {
+                              xs: '1fr',
+                              md: activeStandingEarners.length > 1 ? 'repeat(2, 1fr)' : '1fr',
+                            },
+                            gap: 1.5,
+                          }}
+                        >
+                          {activeStandingEarners.map((standing) => {
+                            const isOverpaid = standing.status === 'overpaid';
+                            const isUnderpaid = standing.status === 'underpaid';
+                            const statusLabel = isOverpaid
+                              ? 'Overpaid'
+                              : isUnderpaid
+                                ? 'Underpaid'
+                                : 'Settled';
+                            const statusColor: ChipProps['color'] = isOverpaid
+                              ? 'success'
+                              : isUnderpaid
+                                ? 'warning'
+                                : 'default';
+                            const primaryAmountText = isOverpaid
+                              ? `Overpaid ${formatCurrency(standing.overpaid_cents)}`
+                              : isUnderpaid
+                                ? `Underpaid ${formatCurrency(standing.underpaid_cents)}`
+                                : 'Settled ($0.00)';
+                            const jurStandings = [
+                              standing.federal,
+                              ...earnerBreakdown.active_states
+                                .map((st) => standing.states[st])
+                                .filter((row): row is NonNullable<typeof row> => Boolean(row)),
+                            ];
+                            return (
+                              <Paper
+                                key={standing.scope}
+                                variant="outlined"
+                                data-testid={`earner-standing-${standing.scope}`}
+                                sx={{
+                                  p: 1.75,
+                                  borderColor: isUnderpaid
+                                    ? 'warning.main'
+                                    : isOverpaid
+                                      ? 'success.main'
+                                      : 'divider',
+                                }}
+                              >
+                                <Stack spacing={1}>
+                                  <Box
+                                    sx={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 1,
+                                    }}
+                                  >
+                                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                                      {standing.display_name}
+                                    </Typography>
+                                    <StatusChip label={statusLabel} color={statusColor} />
+                                  </Box>
+
+                                  <Typography
+                                    variant="h6"
+                                    className="mono-value"
+                                    sx={{
+                                      fontWeight: 700,
+                                      color: isOverpaid
+                                        ? 'success.main'
+                                        : isUnderpaid
+                                          ? 'warning.main'
+                                          : 'text.primary',
+                                    }}
+                                  >
+                                    {primaryAmountText}
+                                  </Typography>
+
+                                  <Typography variant="caption" color="text.secondary">
+                                    Projected payments{' '}
+                                    <Box component="span" className="mono-value">
+                                      {formatCurrency(standing.projected_tax_payments_cents)}
+                                    </Box>{' '}
+                                    vs.{' '}
+                                    <Box component="span" className="mono-value">
+                                      {formatCurrency(standing.projected_tax_liability_cents)}
+                                    </Box>{' '}
+                                    tax share ({standing.income_share_pct}%)
+                                  </Typography>
+
+                                  <Stack
+                                    direction="row"
+                                    spacing={0.75}
+                                    useFlexGap
+                                    sx={{ flexWrap: 'wrap' }}
+                                  >
+                                    {jurStandings.map((js) => {
+                                      const jsText =
+                                        js.status === 'overpaid'
+                                          ? `${js.label}: Overpaid ${formatCurrency(js.overpaid_cents)}`
+                                          : js.status === 'underpaid'
+                                            ? `${js.label}: Underpaid ${formatCurrency(js.underpaid_cents)}`
+                                            : `${js.label}: $0.00`;
+                                      const jsColor: ChipProps['color'] =
+                                        js.status === 'overpaid'
+                                          ? 'success'
+                                          : js.status === 'underpaid'
+                                            ? 'warning'
+                                            : 'default';
+                                      return (
+                                        <Chip
+                                          key={js.jurisdiction}
+                                          label={jsText}
+                                          size="small"
+                                          variant="outlined"
+                                          color={jsColor}
+                                        />
+                                      );
+                                    })}
+                                  </Stack>
+                                </Stack>
+                              </Paper>
+                            );
+                          })}
+                        </Box>
+
+                        {activeStandingEarners.length === 2 ? (
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ display: 'block', mt: 1 }}
+                          >
+                            {(() => {
+                              const overpaid = activeStandingEarners.find(
+                                (e) => e.status === 'overpaid',
+                              );
+                              const underpaid = activeStandingEarners.find(
+                                (e) => e.status === 'underpaid',
+                              );
+                              const netAbs = formatCurrency(
+                                Math.abs(earnerOverpaymentSummary.household_net_balance_due_cents),
+                              );
+                              const netLabel =
+                                earnerOverpaymentSummary.household_status === 'underpaid'
+                                  ? `net household balance due: ${netAbs}`
+                                  : earnerOverpaymentSummary.household_status === 'overpaid'
+                                    ? `net household refund: ${netAbs}`
+                                    : 'net household balance: $0.00';
+                              const directNote =
+                                earnerOverpaymentSummary.joint_direct_payments_cents > 0
+                                  ? ` Includes ${formatCurrency(
+                                      earnerOverpaymentSummary.joint_direct_payments_cents,
+                                    )} in joint direct estimated payments.`
+                                  : '';
+                              if (
+                                earnerOverpaymentSummary.cross_earner_offset_cents > 0 &&
+                                overpaid &&
+                                underpaid
+                              ) {
+                                return `${overpaid.display_name}'s ${formatCurrency(
+                                  overpaid.overpaid_cents,
+                                )} overpayment offsets ${formatCurrency(
+                                  earnerOverpaymentSummary.cross_earner_offset_cents,
+                                )} of ${underpaid.display_name}'s ${formatCurrency(
+                                  underpaid.underpaid_cents,
+                                )} underpayment on your joint return (${netLabel}).${directNote}`;
+                              }
+                              if (earnerOverpaymentSummary.overpaid_earners.length === 2) {
+                                return `Both earners overpaid relative to their income share (${netLabel}).${directNote}`;
+                              }
+                              if (earnerOverpaymentSummary.underpaid_earners.length === 2) {
+                                return `Both earners underpaid relative to their income share (${netLabel}).${directNote}`;
+                              }
+                              return `Combined joint standing (${netLabel}).${directNote}`;
+                            })()}
+                          </Typography>
+                        ) : null}
+                      </Box>
+                    ) : null}
 
                     <Box>
                       <Box
@@ -1239,9 +1452,27 @@ export default function TaxDashboardView({
                                     {formatCurrency(row.projected_tax_liability_cents)}
                                   </TableCell>
                                   <TableCell align="right" className="mono-value">
-                                    {formatCurrency(row.projected_balance_due_cents, {
-                                      showSign: true,
-                                    })}
+                                    <Box>
+                                      {formatCurrency(row.projected_balance_due_cents, {
+                                        showSign: true,
+                                      })}
+                                    </Box>
+                                    {row.projected_balance_due_cents !== 0 ? (
+                                      <Typography
+                                        variant="caption"
+                                        sx={{
+                                          display: 'block',
+                                          color:
+                                            row.projected_balance_due_cents > 0
+                                              ? 'warning.main'
+                                              : 'success.main',
+                                        }}
+                                      >
+                                        {row.projected_balance_due_cents > 0
+                                          ? 'Underpaid'
+                                          : 'Overpaid'}
+                                      </Typography>
+                                    ) : null}
                                   </TableCell>
                                 </TableRow>
                               );
@@ -1308,6 +1539,227 @@ export default function TaxDashboardView({
                 }
               />
             </Box>
+
+            {/* Potential Underpayment Penalty for Not Paying Within the Year */}
+            {annualPenaltyOverview ? (
+              <Card
+                component="section"
+                aria-label="Potential underpayment penalty for not paying within the year"
+                data-testid="annual-penalty-panel"
+              >
+                <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+                  <Stack spacing={2}>
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: { xs: 'flex-start', sm: 'center' },
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 1.5,
+                      }}
+                    >
+                      <Box>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.06em',
+                            fontWeight: 700,
+                          }}
+                        >
+                          Underpayment Penalty Risk (IRS 2210 / State)
+                        </Typography>
+                        <Typography variant="h6" sx={{ lineHeight: 1.25 }}>
+                          Potential Penalty for Not Paying Within {effectiveYear}
+                        </Typography>
+                      </Box>
+
+                      <Stack
+                        direction="row"
+                        spacing={1}
+                        useFlexGap
+                        sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                      >
+                        <StatusChip
+                          label={
+                            annualPenaltyOverview.hasPenaltyRisk
+                              ? `Est. Penalty: ${formatCurrency(
+                                  annualPenaltyOverview.totalPotentialPenaltyCents,
+                                )}`
+                              : 'No Penalty Expected ($0.00)'
+                          }
+                          color={annualPenaltyOverview.hasPenaltyRisk ? 'error' : 'success'}
+                        />
+                        <Button
+                          type="button"
+                          variant="outlined"
+                          size="small"
+                          data-testid="annual-penalty-open-quarterly"
+                          onClick={() => setOverviewSubTab('quarterly')}
+                        >
+                          View Quarterly Schedule →
+                        </Button>
+                      </Stack>
+                    </Box>
+
+                    {annualPenaltyOverview.hasPenaltyRisk ? (
+                      <>
+                        <Box
+                          sx={{
+                            display: 'grid',
+                            gridTemplateColumns: {
+                              xs: '1fr',
+                              sm: 'repeat(2, 1fr)',
+                              lg: 'repeat(4, 1fr)',
+                            },
+                            gap: 2,
+                          }}
+                        >
+                          <KpiCard
+                            label="Est. Potential Penalty"
+                            value={formatCurrency(annualPenaltyOverview.totalPotentialPenaltyCents)}
+                            highlight
+                            valueColor="error"
+                            hint={`If remaining dues wait until ${annualPenaltyOverview.filingDueDate} filing`}
+                          />
+                          <KpiCard
+                            label="Avoidable by Paying Early"
+                            value={formatCurrency(annualPenaltyOverview.totalAvoidableCents)}
+                            valueColor="success"
+                            hint="Saved by paying remaining shortfalls before deadlines"
+                          />
+                          <KpiCard
+                            label="Already Accrued (Past Due)"
+                            value={formatCurrency(annualPenaltyOverview.totalAccruedCents)}
+                            valueColor={
+                              annualPenaltyOverview.totalAccruedCents > 0 ? 'warning' : 'default'
+                            }
+                            hint={`Accrued through ${annualPenaltyOverview.asOfDate} on missed/late quarters`}
+                          />
+                          <KpiCard
+                            label="Remaining Safe Harbor Shortfall"
+                            value={formatCurrency(
+                              annualPenaltyOverview.totalRemainingShortfallCents,
+                            )}
+                            valueColor={
+                              annualPenaltyOverview.totalRemainingShortfallCents > 0
+                                ? 'warning'
+                                : 'default'
+                            }
+                            hint={`Basis: ${
+                              annualPenaltyOverview.basis === 'schedule_ai'
+                                ? 'Schedule AI'
+                                : 'Safe Harbor'
+                            }`}
+                          />
+                        </Box>
+
+                        {annualPenaltyOverview.rows.length > 0 ? (
+                          <ResponsiveTableBox>
+                            <Table size="small">
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell>Jurisdiction</TableCell>
+                                  <TableCell align="right">Rate (APR)</TableCell>
+                                  <TableCell>Status</TableCell>
+                                  <TableCell align="right">Safe Harbor Shortfall</TableCell>
+                                  <TableCell align="right">Accrued to Date</TableCell>
+                                  <TableCell align="right">Avoidable</TableCell>
+                                  <TableCell align="right">Est. Penalty If Unpaid</TableCell>
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {annualPenaltyOverview.rows.map((row) => {
+                                  const rowStatusLabel = row.isExempt
+                                    ? 'Exempt'
+                                    : row.safeHarborMet
+                                      ? 'Safe Harbor Met'
+                                      : 'Penalty Risk';
+                                  const rowStatusColor: ChipProps['color'] =
+                                    row.isExempt || row.safeHarborMet ? 'success' : 'error';
+                                  return (
+                                    <TableRow key={row.key} hover>
+                                      <TableCell sx={{ fontWeight: 600 }}>{row.label}</TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatPercent(row.annualRate, {
+                                          digits: 1,
+                                          isFraction: true,
+                                        })}
+                                      </TableCell>
+                                      <TableCell>
+                                        <StatusChip label={rowStatusLabel} color={rowStatusColor} />
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.remainingShortfallCents)}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.accruedCents)}
+                                      </TableCell>
+                                      <TableCell
+                                        align="right"
+                                        className="mono-value"
+                                        sx={{ color: 'success.main', fontWeight: 600 }}
+                                      >
+                                        {formatCurrency(row.avoidableCents)}
+                                      </TableCell>
+                                      <TableCell
+                                        align="right"
+                                        className="mono-value"
+                                        sx={{
+                                          fontWeight: 700,
+                                          color:
+                                            row.potentialPenaltyCents > 0
+                                              ? 'error.main'
+                                              : 'text.primary',
+                                        }}
+                                      >
+                                        {formatCurrency(row.potentialPenaltyCents)}
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                              </TableBody>
+                            </Table>
+                          </ResponsiveTableBox>
+                        ) : null}
+
+                        {annualPenaltyOverview.isTaxYearStillOpen ? (
+                          <Typography variant="caption" color="text.secondary">
+                            Note: Extra paycheck withholding completed by Dec 31, {effectiveYear} is
+                            treated by the IRS and states as paid evenly across all 4 quarters
+                            (which can reduce or eliminate accrued underpayment penalties), whereas
+                            direct estimated payments stop accrual from the date paid.
+                          </Typography>
+                        ) : null}
+                      </>
+                    ) : (
+                      <Stack spacing={1.25}>
+                        <Alert severity="success" role="status">
+                          No underpayment penalty expected ($0.00) if you wait until{' '}
+                          {annualPenaltyOverview.filingDueDate} to pay any remaining balance — all
+                          active jurisdictions meet Safe Harbor or fall below statutory de minimis
+                          thresholds.
+                        </Alert>
+                        {annualPenaltyOverview.rows.length > 0 ? (
+                          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                            {annualPenaltyOverview.rows.map((row) => (
+                              <StatusChip
+                                key={row.key}
+                                label={`${row.label}: ${
+                                  row.isExempt ? row.exemptReason || 'Exempt' : 'Safe Harbor Met'
+                                }`}
+                                color="success"
+                              />
+                            ))}
+                          </Stack>
+                        ) : null}
+                      </Stack>
+                    )}
+                  </Stack>
+                </CardContent>
+              </Card>
+            ) : null}
 
             {needsReviewCount > 0 ? (
               <Alert

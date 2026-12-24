@@ -847,6 +847,8 @@ export interface JurisdictionPenaltyEstimate {
   de_minimis_threshold_cents: number;
   is_exempt: boolean;
   exempt_reason: string | null;
+  safe_harbor_met?: boolean;
+  remaining_shortfall_cents?: number;
   penalty_saved_by_paying_dues_cents: number;
   penalty_accrued_to_date_cents: number;
   penalty_if_unpaid_until_filing_cents: number;
@@ -856,6 +858,8 @@ export interface JurisdictionPenaltyEstimate {
 export interface QuarterlyPenaltySummary {
   basis: 'safe_harbor' | 'schedule_ai';
   filing_due_date: string;
+  total_remaining_shortfall_cents?: number;
+  jurisdictions_at_risk?: string[];
   total_penalty_saved_cents: number;
   total_penalty_accrued_cents: number;
   total_penalty_if_unpaid_cents: number;
@@ -927,6 +931,8 @@ export interface QuarterlyPlanResult {
   penalty_summary?: QuarterlyPenaltySummary;
 }
 
+export type EarnerPaymentStatus = 'overpaid' | 'underpaid' | 'settled';
+
 export interface EarnerJurisdictionMetrics {
   jurisdiction: string;
   label: string;
@@ -937,6 +943,42 @@ export interface EarnerJurisdictionMetrics {
   projected_tax_payments_cents: number;
   projected_tax_liability_cents: number;
   projected_balance_due_cents: number;
+  payment_status?: EarnerPaymentStatus;
+}
+
+export interface EarnerJurisdictionStanding {
+  jurisdiction: string;
+  label: string;
+  status: EarnerPaymentStatus;
+  projected_balance_due_cents: number;
+  overpaid_cents: number;
+  underpaid_cents: number;
+}
+
+export interface EarnerPaymentStanding {
+  scope: 'user' | 'spouse';
+  display_name: string;
+  is_active: boolean;
+  income_share_pct: string;
+  status: EarnerPaymentStatus;
+  projected_tax_payments_cents: number;
+  projected_tax_liability_cents: number;
+  projected_balance_due_cents: number;
+  overpaid_cents: number;
+  underpaid_cents: number;
+  federal: EarnerJurisdictionStanding;
+  states: Record<string, EarnerJurisdictionStanding>;
+}
+
+export interface EarnerOverpaymentSummary {
+  earners: EarnerPaymentStanding[];
+  overpaid_earners: ('user' | 'spouse')[];
+  underpaid_earners: ('user' | 'spouse')[];
+  settled_earners: ('user' | 'spouse')[];
+  cross_earner_offset_cents: number;
+  household_status: EarnerPaymentStatus;
+  household_net_balance_due_cents: number;
+  joint_direct_payments_cents: number;
 }
 
 export interface EarnerViewSummary {
@@ -965,6 +1007,7 @@ export interface EarnerBreakdownSummary {
   both: EarnerViewSummary;
   user: EarnerViewSummary;
   spouse: EarnerViewSummary;
+  overpayment_summary?: EarnerOverpaymentSummary;
 }
 
 export interface TaxSummaryResponse {

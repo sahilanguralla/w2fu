@@ -1607,6 +1607,8 @@ export function computeQuarterlyPlan(
   let totalPenaltyAccruedCents = 0;
   let totalPenaltyIfUnpaidCents = 0;
   let totalAlreadyAvoidedCents = 0;
+  let totalRemainingShortfallCents = 0;
+  const jurisdictionsAtRisk: string[] = [];
 
   for (const spec of jurisdictionSpecs) {
     const {
@@ -1752,12 +1754,22 @@ export function computeQuarterlyPlan(
       );
     }
 
+    const rawRemainingShortfallCents = [1, 2, 3, 4].reduce(
+      (sum, q) => sum + (activeBackfill.remainingPeriodDeficits[q] ?? 0),
+      0,
+    );
+    const remainingShortfallCents = isExempt ? 0 : rawRemainingShortfallCents;
+    const safeHarborMet =
+      isExempt || (remainingShortfallCents === 0 && activePenalty.totalIfUnpaidCents === 0);
+
     const penaltyEstimate: JurisdictionPenaltyEstimate = {
       annual_rate: penRule.rateStr,
       filing_due_date: filingDueDate,
       de_minimis_threshold_cents: penRule.deMinimisCents,
       is_exempt: isExempt,
       exempt_reason: exemptReason,
+      safe_harbor_met: safeHarborMet,
+      remaining_shortfall_cents: remainingShortfallCents,
       penalty_saved_by_paying_dues_cents: activePenalty.totalSavedCents,
       penalty_accrued_to_date_cents: activePenalty.totalAccruedCents,
       penalty_if_unpaid_until_filing_cents: activePenalty.totalIfUnpaidCents,
@@ -1768,6 +1780,10 @@ export function computeQuarterlyPlan(
     totalPenaltyAccruedCents += penaltyEstimate.penalty_accrued_to_date_cents;
     totalPenaltyIfUnpaidCents += penaltyEstimate.penalty_if_unpaid_until_filing_cents;
     totalAlreadyAvoidedCents += penaltyEstimate.already_avoided_by_payments_cents;
+    totalRemainingShortfallCents += remainingShortfallCents;
+    if (!isExempt && activePenalty.totalIfUnpaidCents > 0) {
+      jurisdictionsAtRisk.push(jur);
+    }
 
     const entry: JurisdictionQuarterlyPlan = {
       jurisdiction: jur,
@@ -1793,6 +1809,8 @@ export function computeQuarterlyPlan(
   const penaltySummary: QuarterlyPenaltySummary = {
     basis: scheduleAi ? 'schedule_ai' : 'safe_harbor',
     filing_due_date: filingDueDate,
+    total_remaining_shortfall_cents: totalRemainingShortfallCents,
+    jurisdictions_at_risk: jurisdictionsAtRisk,
     total_penalty_saved_cents: totalPenaltySavedCents,
     total_penalty_accrued_cents: totalPenaltyAccruedCents,
     total_penalty_if_unpaid_cents: totalPenaltyIfUnpaidCents,

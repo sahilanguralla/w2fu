@@ -260,4 +260,45 @@ describe('QuarterlyPenaltySavingsTests', () => {
     );
     assert.ok(planAi.jurisdictions.federal!.schedule_ai!.quarters[3]!.penalty_saved_cents! > 0);
   });
+
+  it('reports remaining safe-harbor shortfall, safe_harbor_met, and jurisdictions_at_risk accurately', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const baseAnnual = computeAnnualTaxes(
+      createTaxInput({
+        tax_year: 2026,
+        user_fed_wages_cents: 30_000_000,
+        active_states: ['CA'],
+      }),
+      cfg,
+    );
+    // Federal fully meets 100% safe harbor via withholding; CA underwithholds by $6,000
+    const annual = computeAnnualTaxes(
+      createTaxInput({
+        tax_year: 2026,
+        user_fed_wages_cents: 30_000_000,
+        fed_withheld_cents: baseAnnual.federal.total_tax_cents,
+        ca_withheld_cents: Math.max(0, baseAnnual.california!.total_tax_cents - 600_000),
+        active_states: ['CA'],
+      }),
+      cfg,
+    );
+    const plan = computeQuarterlyPlan(annual, null, [], cfg, {
+      asOfDate: '2026-12-24',
+    });
+
+    const fedPen = plan.jurisdictions.federal!.penalty_estimate!;
+    const caPen = plan.jurisdictions.california!.penalty_estimate!;
+    assert.equal(fedPen.safe_harbor_met, true);
+    assert.equal(fedPen.remaining_shortfall_cents, 0);
+
+    assert.equal(caPen.safe_harbor_met, false);
+    assert.ok((caPen.remaining_shortfall_cents ?? 0) > 0);
+    assert.ok(caPen.penalty_if_unpaid_until_filing_cents > 0);
+
+    assert.deepEqual(plan.penalty_summary!.jurisdictions_at_risk, ['california']);
+    assert.equal(
+      plan.penalty_summary!.total_remaining_shortfall_cents,
+      caPen.remaining_shortfall_cents,
+    );
+  });
 });

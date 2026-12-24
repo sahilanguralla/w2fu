@@ -5,6 +5,10 @@ import type {
   EarnerBaseline,
   EarnerBreakdownSummary,
   EarnerJurisdictionMetrics,
+  EarnerJurisdictionStanding,
+  EarnerOverpaymentSummary,
+  EarnerPaymentStanding,
+  EarnerPaymentStatus,
   EarnerScope,
   EarnerViewSummary,
   EstimatedPaymentRecord,
@@ -158,6 +162,24 @@ function extractLatestPayslipExtraStateMetrics(
   return { stateWhPerCheck, stateWagesPerCheck };
 }
 
+function classifyPaymentStatus(balanceDueCents: number): EarnerPaymentStatus {
+  if (balanceDueCents < 0) return 'overpaid';
+  if (balanceDueCents > 0) return 'underpaid';
+  return 'settled';
+}
+
+function toJurisdictionStanding(metric: EarnerJurisdictionMetrics): EarnerJurisdictionStanding {
+  const due = metric.projected_balance_due_cents;
+  return {
+    jurisdiction: metric.jurisdiction,
+    label: metric.label,
+    status: classifyPaymentStatus(due),
+    projected_balance_due_cents: due,
+    overpaid_cents: Math.max(0, -due),
+    underpaid_cents: Math.max(0, due),
+  };
+}
+
 function buildJurisdictionMetric(params: {
   jurisdiction: string;
   label: string;
@@ -182,6 +204,7 @@ function buildJurisdictionMetric(params: {
     projected_tax_payments_cents: projectedTaxPayments,
     projected_tax_liability_cents: params.projectedTaxLiabilityCents,
     projected_balance_due_cents: projectedBalanceDue,
+    payment_status: classifyPaymentStatus(projectedBalanceDue),
   };
 }
 
@@ -220,6 +243,7 @@ function sumJurisdictionMetrics(
     projected_tax_payments_cents: projectedTaxPayments,
     projected_tax_liability_cents: projectedTaxLiability,
     projected_balance_due_cents: projectedBalanceDue,
+    payment_status: classifyPaymentStatus(projectedBalanceDue),
   };
 }
 
@@ -1156,6 +1180,68 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     states: spouseStatesMetrics,
   });
 
+  const buildStanding = (
+    scope: 'user' | 'spouse',
+    view: EarnerViewSummary,
+    isActive: boolean,
+  ): EarnerPaymentStanding => {
+    const due = view.total.projected_balance_due_cents;
+    const statesStandings: Record<string, EarnerJurisdictionStanding> = {};
+    for (const st of activeStates) {
+      const row = view.states[st];
+      if (row) {
+        statesStandings[st] = toJurisdictionStanding(row);
+      }
+    }
+    return {
+      scope,
+      display_name: view.display_name,
+      is_active: isActive,
+      income_share_pct: view.income_share_pct,
+      status: classifyPaymentStatus(due),
+      projected_tax_payments_cents: view.total.projected_tax_payments_cents,
+      projected_tax_liability_cents: view.total.projected_tax_liability_cents,
+      projected_balance_due_cents: due,
+      overpaid_cents: Math.max(0, -due),
+      underpaid_cents: Math.max(0, due),
+      federal: toJurisdictionStanding(view.federal),
+      states: statesStandings,
+    };
+  };
+
+  const userStandingActive =
+    userActive ||
+    userView.total.taxes_paid_ytd_cents > 0 ||
+    userView.investment_income_ytd_cents !== 0;
+  const spouseStandingActive =
+    spouseActive ||
+    spouseView.total.taxes_paid_ytd_cents > 0 ||
+    spouseView.investment_income_ytd_cents !== 0;
+
+  const userStanding = buildStanding('user', userView, userStandingActive);
+  const spouseStanding = buildStanding('spouse', spouseView, spouseStandingActive);
+  const earnersList: EarnerPaymentStanding[] = [userStanding, spouseStanding];
+  const activeEarners = earnersList.filter((e) => e.is_active);
+  const overpaidEarners = activeEarners.filter((e) => e.status === 'overpaid').map((e) => e.scope);
+  const underpaidEarners = activeEarners
+    .filter((e) => e.status === 'underpaid')
+    .map((e) => e.scope);
+  const settledEarners = activeEarners.filter((e) => e.status === 'settled').map((e) => e.scope);
+  const totalOverpaidByEarners = activeEarners.reduce((sum, e) => sum + e.overpaid_cents, 0);
+  const totalUnderpaidByEarners = activeEarners.reduce((sum, e) => sum + e.underpaid_cents, 0);
+  const crossEarnerOffsetCents = Math.min(totalOverpaidByEarners, totalUnderpaidByEarners);
+
+  const overpaymentSummary: EarnerOverpaymentSummary = {
+    earners: earnersList,
+    overpaid_earners: overpaidEarners,
+    underpaid_earners: underpaidEarners,
+    settled_earners: settledEarners,
+    cross_earner_offset_cents: crossEarnerOffsetCents,
+    household_status: classifyPaymentStatus(bothView.total.projected_balance_due_cents),
+    household_net_balance_due_cents: bothView.total.projected_balance_due_cents,
+    joint_direct_payments_cents: jointDirectPaymentsCents,
+  };
+
   return {
     as_of_date: asOfDateIso,
     active_states: activeStates,
@@ -1164,5 +1250,6 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     both: bothView,
     user: userView,
     spouse: spouseView,
+    overpayment_summary: overpaymentSummary,
   };
 }

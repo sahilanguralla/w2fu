@@ -1291,4 +1291,196 @@ describe('TaxSummaryService earner_breakdown integration', () => {
       yearEndSummary.annual.states.CA!.total_tax_cents,
     );
   });
+
+  it('identifies which earner overpaid and which earner underpaid with cross-earner offset and jurisdiction standings', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const householdSettings: HouseholdSettings = {
+      ...structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      owners: {
+        user: { display_name: 'Alice', keywords: ['Alice'] },
+        spouse: { display_name: 'Bob', keywords: ['Bob'] },
+        joint: { display_name: 'Joint', keywords: ['Joint'] },
+      },
+    };
+
+    const userW2 = makeDoc({
+      id: 'w2-user',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Acme',
+    });
+    const spouseW2 = makeDoc({
+      id: 'w2-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'w2',
+      institution: 'State CA',
+    });
+
+    // Alice earns $300k and heavily overwithholds; Bob earns $100k and heavily underwithholds
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 101,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 30_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 102,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box16_ca_wages',
+        amount_cents: 30_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 103,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 8_000_000, // $80k withheld
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 104,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 3_000_000, // $30k withheld
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 201,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box1_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 202,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box16_ca_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 203,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 500_000, // $5k withheld (severely underwithheld)
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 204,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 100_000, // $1k withheld (severely underwithheld)
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const rsuProj = projectRsuYear([], [], 2026);
+    const result = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-31',
+      docs: [userW2, spouseW2],
+      items,
+      rsuProjection: rsuProj,
+      directPayments: [],
+      householdSettings,
+      taxConfig: cfg,
+      activeStates: ['CA'],
+      residentState: 'CA',
+    });
+
+    assert.ok(result.overpayment_summary, 'overpayment_summary must be populated');
+    const summary = result.overpayment_summary;
+    assert.deepEqual(summary.overpaid_earners, ['user']);
+    assert.deepEqual(summary.underpaid_earners, ['spouse']);
+    assert.deepEqual(summary.settled_earners, []);
+
+    const alice = summary.earners.find((e) => e.scope === 'user')!;
+    const bob = summary.earners.find((e) => e.scope === 'spouse')!;
+    assert.equal(alice.display_name, 'Alice');
+    assert.equal(alice.is_active, true);
+    assert.equal(alice.status, 'overpaid');
+    assert.ok(alice.overpaid_cents > 0);
+    assert.equal(alice.underpaid_cents, 0);
+    assert.equal(alice.federal.status, 'overpaid');
+    assert.equal(alice.states.CA!.status, 'overpaid');
+
+    assert.equal(bob.display_name, 'Bob');
+    assert.equal(bob.is_active, true);
+    assert.equal(bob.status, 'underpaid');
+    assert.ok(bob.underpaid_cents > 0);
+    assert.equal(bob.overpaid_cents, 0);
+    assert.equal(bob.federal.status, 'underpaid');
+    assert.equal(bob.states.CA!.status, 'underpaid');
+
+    assert.equal(
+      summary.cross_earner_offset_cents,
+      Math.min(alice.overpaid_cents, bob.underpaid_cents),
+    );
+    assert.ok(summary.cross_earner_offset_cents > 0);
+    assert.equal(
+      summary.household_net_balance_due_cents,
+      result.both.total.projected_balance_due_cents,
+    );
+    assert.equal(result.user.total.payment_status, 'overpaid');
+    assert.equal(result.spouse.total.payment_status, 'underpaid');
+  });
+
+  it('marks inactive spouse as is_active=false and excludes them from overpaid/underpaid lists in single-earner households', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userW2 = makeDoc({
+      id: 'w2-only-user',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Acme',
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 301,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 20_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 302,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 1_000_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const result = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-31',
+      docs: [userW2],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: [],
+      residentState: null,
+    });
+
+    assert.ok(result.overpayment_summary);
+    const spouse = result.overpayment_summary.earners.find((e) => e.scope === 'spouse')!;
+    assert.equal(spouse.is_active, false);
+    assert.deepEqual(result.overpayment_summary.underpaid_earners, ['user']);
+    assert.deepEqual(result.overpayment_summary.overpaid_earners, []);
+    assert.deepEqual(result.overpayment_summary.settled_earners, []);
+    assert.equal(result.overpayment_summary.cross_earner_offset_cents, 0);
+  });
 });
