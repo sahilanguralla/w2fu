@@ -88,6 +88,8 @@ const WASH_SALE_ADJUSTED_TEXT_RES: readonly RegExp[] = [
   /\bwash[\s-]+sale[\s-]+adjusted\b/i,
   /\badjusted\s+for\s+wash[\s-]+sales?\b/i,
   /\bwash[\s-]+sale\s+adjustment\s+(?:statement|summary|report|supplement)\b/i,
+  /\bacquired\s+within\s+\d+\s+days\s+of\s+a\s+wash\s+sale\b/i,
+  /\bOriginal\s+Adjusted\b[^\n]{0,80}\bAdjusted\s+Cost\b/i,
   STOCK_PLAN_SUPPLEMENT_RE,
 ];
 const WASH_SALE_ADJUSTED_FILENAME_RE =

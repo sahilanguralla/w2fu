@@ -659,6 +659,49 @@ describe('SyncServiceTests', () => {
     assert.equal(dupReport.total_duplicate_documents, 0);
   });
 
+  it('does NOT flag an original Shareworks statement as a duplicate of a blocked wash-sale-adjusted statement', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    const commonLines = [
+      'Alice Example Account Summary',
+      'Summary Period: 01-Jan-2026 to 20-Dec-2026',
+      'Account Number: 12-3456-10',
+      'RSU - Activity',
+      'Share Units - Release (REF001)',
+      'Grant Name: RSU Grant - 03/19/2022 Settlement Date: 21-Jan-2026',
+      'Grant Date: 19-Mar-2022 Release Method: Sell enough shares to cover taxes, receive',
+      'Release Price: $80.00 USD Number of Restricted Awards Released: 16',
+      'Sale Price: $79.5000 USD Number of Restricted Awards Sold: 10',
+      'Quantity Released: 16 Number of Restricted Awards Disbursed: 6',
+      'Release Date: 16-Jan-2026 Gross Release Value: $1,280.00 USD',
+      'Total Value: $795.00 USD',
+    ];
+    // Same text PDF uploaded first with wash-sale-adjusted filename (blocked by filename),
+    // then re-saved with different SHA-256 and uploaded as original statement_2.pdf
+    const blockedPdf = makeMultilinePdfBytes(commonLines);
+    const origPdf = Buffer.concat([blockedPdf, Buffer.from('% original copy\n', 'latin1')]);
+
+    const blockedDoc = await svcWithParse.uploadFromUi(
+      'Shareworks_2026_Wash_Sale_Adjusted.pdf',
+      blockedPdf,
+      2026,
+    );
+    assert.equal(blockedDoc.parse_status, 'error');
+    assert.equal(blockedDoc.parse_metadata_json?.blocked_wash_sale_adjusted, true);
+
+    const origDoc = await svcWithParse.uploadFromUi('statement_2.pdf', origPdf, 2026);
+    assert.equal(origDoc.parse_status, 'parsed');
+    assert.equal(origDoc.semantic_duplicate_of, null);
+
+    const dupReport = await parseService.detectDuplicateDocuments({ taxYear: 2026 });
+    assert.equal(dupReport.total_groups, 0);
+    assert.equal(dupReport.total_duplicate_documents, 0);
+  });
+
   it('Nextcloud re-sync does NOT un-archive documents marked archived_duplicate', async () => {
     const parseService = new ParseService(db, new ParserRegistry());
     const svcWithParse = new SyncService(db, nc, cache, {

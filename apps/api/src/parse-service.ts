@@ -705,10 +705,13 @@ export class ParseService implements ParseServicePort {
 
     const candidates: DocCandidate[] = [];
     for (const doc of docs) {
+      const meta = doc.parse_metadata_json ?? {};
+      if (meta.blocked_wash_sale_adjusted) {
+        continue;
+      }
       const items = itemsByDoc.get(doc.id) ?? [];
       const semanticFp = computeSemanticFingerprint(doc, items);
 
-      const meta = doc.parse_metadata_json ?? {};
       let textFp: string | null = null;
       const metaTextFp = meta.text_fingerprint;
       if (typeof metaTextFp === 'string' && metaTextFp.trim().length > 0) {

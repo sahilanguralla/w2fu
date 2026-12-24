@@ -342,6 +342,76 @@ describe('ShareworksQuarterlyParserTests', () => {
       ),
     );
   });
+
+  it('blocks real Shareworks Account Summary with adjusted cost basis holdings columns or IRS wash-sale footnote while allowing original', () => {
+    const basePage1 = [
+      'Alice Example Account Summary',
+      'Summary Period: 01-Jan-2026 to 20-Dec-2026',
+      'Account Number: 12-3456-10',
+      'RSU - Activity',
+    ].join('\n');
+    const baseReleasePage = [
+      'Share Units - Release (REF001)',
+      'Grant Name: RSU Grant - 03/19/2022 Settlement Date: 21-Jan-2026',
+      'Grant Date: 19-Mar-2022 Release Method: Sell enough shares to cover taxes, receive',
+      'Release Price: $80.00 USD Number of Restricted Awards Released: 16',
+      'Sale Price: $79.5000 USD Number of Restricted Awards Sold: 10',
+      'Quantity Released: 16 Number of Restricted Awards Disbursed: 6',
+      'Release Date: 16-Jan-2026 Gross Release Value: $1,280.00 USD',
+      'Total Value: $795.00 USD',
+    ].join('\n');
+
+    // 1. Wash-sale-adjusted Account Summary (with adjusted columns + H: wash-sale legend)
+    const adjustedWithLegend = makePages(
+      basePage1,
+      baseReleasePage,
+      [
+        'Summary of Stock/Shares Holdings',
+        'Fund Original Adjusted Lot Capital Gain Adjusted Cost Adjusted Total Current Current Value',
+        'Acquisition Date Acquisition Impact Basis * Cost Basis Shares Price per',
+        'Date Per Share * You Share',
+        'H: This lot of shares was acquired within 30 days of a wash sale. Its cost basis and holding period have been adjusted as required by IRS rules.',
+        '* The cost basis displayed here may not be equal to the original purchase price and may have been adjusted after this transaction has settled.',
+      ].join('\n'),
+    );
+    const resAdjLegend = parser.parse(adjustedWithLegend, 'Shareworks - 2026-12-20 Statement.pdf');
+    assert.equal(resAdjLegend.parseStatus, 'error');
+    assert.equal(resAdjLegend.metadata.blocked_wash_sale_adjusted, true);
+    assert.deepEqual(resAdjLegend.lineItems, []);
+    assert.deepEqual(resAdjLegend.rsuReleases, []);
+
+    // 2. Wash-sale-adjusted Account Summary (with adjusted columns only, 0 wash-sale lots)
+    const adjustedColsOnly = makePages(
+      basePage1,
+      baseReleasePage,
+      [
+        'Summary of Stock/Shares Holdings',
+        'Fund Original Adjusted Lot Capital Gain Adjusted Cost Adjusted Total Current Current Value',
+        'Acquisition Date Acquisition Impact Basis * Cost Basis Shares Price per',
+        'Date Per Share * You Share',
+      ].join('\n'),
+    );
+    const resAdjCols = parser.parse(adjustedColsOnly, 'statement_1.pdf');
+    assert.equal(resAdjCols.parseStatus, 'error');
+    assert.equal(resAdjCols.metadata.blocked_wash_sale_adjusted, true);
+    assert.deepEqual(resAdjCols.lineItems, []);
+
+    // 3. Original Account Summary (standard columns + generic * cost basis footnote -> MUST parse)
+    const originalPages = makePages(
+      basePage1,
+      baseReleasePage,
+      [
+        'Summary of Stock/Shares Holdings',
+        'Fund Acquisition Date Lot Capital Gain Cost Basis * Cost Basis Per Total Current Price Current Value',
+        '* The cost basis displayed here may not be equal to the original purchase price and may have been adjusted after this transaction has settled.',
+      ].join('\n'),
+    );
+    const resOrig = parser.parse(originalPages, 'statement_2.pdf');
+    assert.equal(resOrig.parseStatus, 'parsed');
+    assert.equal(resOrig.metadata.blocked_wash_sale_adjusted, undefined);
+    assert.equal(resOrig.rsuReleases.length, 1);
+    assert.ok(resOrig.lineItems.length > 0);
+  });
 });
 
 describe('Shareworks1099BParserTests', () => {
