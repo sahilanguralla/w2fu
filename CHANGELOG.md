@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/sahilanguralla/w2fu/compare/v0.7.0...v0.8.0) (2026-12-25)
+
+
+### Features
+
+* **api:** attribute earner state tax liability by per-jurisdiction income contribution ([edf7599](https://github.com/sahilanguralla/w2fu/commit/edf75995bb5c278ca750a0952b68f342077994c706faaa40998eb7ae81566e9d))
+* **overview:** display per-jurisdiction income share and no-income state standing ([504f7e9](https://github.com/sahilanguralla/w2fu/commit/504f7e92aee1c1018409f3efc75d92257363fea01f3faffb097c67fcc85831f1))
+
+
+### Bug Fixes
+
+* **earner:** guard non-resident CA share from CEC fallback and clarify standing card label ([e6463e5](https://github.com/sahilanguralla/w2fu/commit/e6463e50611eee24fa74891d8a0109ee4a33ca7ab23b84fdf7c207acff514719))
+
 ## [0.7.0](https://github.com/sahilanguralla/w2fu/compare/v0.6.1...v0.7.0) (2026-12-24)
 
 
