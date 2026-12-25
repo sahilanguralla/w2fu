@@ -485,7 +485,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       },
       earner_breakdown: {
         as_of_date: '2026-11-30',
-        active_states: ['CA'],
+        active_states: ['CA', 'NY'],
         joint_investment_income_cents: 500000,
         joint_direct_payments_cents: 0,
         both: {
@@ -504,13 +504,14 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
           total: {
             jurisdiction: 'total',
             label: 'Total',
-            withheld_ytd_cents: 13500000,
+            withheld_ytd_cents: 14000000,
             direct_payments_cents: 0,
-            taxes_paid_ytd_cents: 13500000,
+            taxes_paid_ytd_cents: 14000000,
             projected_remaining_withholding_cents: 1200000,
-            projected_tax_payments_cents: 14700000,
-            projected_tax_liability_cents: 15000000,
+            projected_tax_payments_cents: 15200000,
+            projected_tax_liability_cents: 15500000,
             projected_balance_due_cents: 300000,
+            income_share_pct: '100.00',
           },
           federal: {
             jurisdiction: 'federal',
@@ -522,6 +523,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
             projected_tax_payments_cents: 10900000,
             projected_tax_liability_cents: 11000000,
             projected_balance_due_cents: 100000,
+            income_share_pct: '100.00',
           },
           states: {
             CA: {
@@ -534,6 +536,19 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
               projected_tax_payments_cents: 3800000,
               projected_tax_liability_cents: 4000000,
               projected_balance_due_cents: 200000,
+              income_share_pct: '100.00',
+            },
+            NY: {
+              jurisdiction: 'NY',
+              label: 'New York',
+              withheld_ytd_cents: 500000,
+              direct_payments_cents: 0,
+              taxes_paid_ytd_cents: 500000,
+              projected_remaining_withholding_cents: 0,
+              projected_tax_payments_cents: 500000,
+              projected_tax_liability_cents: 500000,
+              projected_balance_due_cents: 0,
+              income_share_pct: '100.00',
             },
           },
         },
@@ -553,13 +568,14 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
           total: {
             jurisdiction: 'total',
             label: 'Total',
-            withheld_ytd_cents: 9500000,
+            withheld_ytd_cents: 10000000,
             direct_payments_cents: 0,
-            taxes_paid_ytd_cents: 9500000,
+            taxes_paid_ytd_cents: 10000000,
             projected_remaining_withholding_cents: 800000,
-            projected_tax_payments_cents: 10300000,
-            projected_tax_liability_cents: 10113000,
+            projected_tax_payments_cents: 10800000,
+            projected_tax_liability_cents: 10613000,
             projected_balance_due_cents: -187000,
+            income_share_pct: '67.42',
           },
           federal: {
             jurisdiction: 'federal',
@@ -571,6 +587,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
             projected_tax_payments_cents: 7600000,
             projected_tax_liability_cents: 7416200,
             projected_balance_due_cents: -183800,
+            income_share_pct: '67.42',
           },
           states: {
             CA: {
@@ -583,6 +600,19 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
               projected_tax_payments_cents: 2700000,
               projected_tax_liability_cents: 2696800,
               projected_balance_due_cents: -3200,
+              income_share_pct: '67.42',
+            },
+            NY: {
+              jurisdiction: 'NY',
+              label: 'New York',
+              withheld_ytd_cents: 500000,
+              direct_payments_cents: 0,
+              taxes_paid_ytd_cents: 500000,
+              projected_remaining_withholding_cents: 0,
+              projected_tax_payments_cents: 500000,
+              projected_tax_liability_cents: 500000,
+              projected_balance_due_cents: 0,
+              income_share_pct: '100.00',
             },
           },
         },
@@ -609,6 +639,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
             projected_tax_payments_cents: 4400000,
             projected_tax_liability_cents: 4887000,
             projected_balance_due_cents: 487000,
+            income_share_pct: '32.58',
           },
           federal: {
             jurisdiction: 'federal',
@@ -620,6 +651,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
             projected_tax_payments_cents: 3300000,
             projected_tax_liability_cents: 3583800,
             projected_balance_due_cents: 283800,
+            income_share_pct: '32.58',
           },
           states: {
             CA: {
@@ -632,6 +664,19 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
               projected_tax_payments_cents: 1100000,
               projected_tax_liability_cents: 1303200,
               projected_balance_due_cents: 203200,
+              income_share_pct: '32.58',
+            },
+            NY: {
+              jurisdiction: 'NY',
+              label: 'New York',
+              withheld_ytd_cents: 0,
+              direct_payments_cents: 0,
+              taxes_paid_ytd_cents: 0,
+              projected_remaining_withholding_cents: 0,
+              projected_tax_payments_cents: 0,
+              projected_tax_liability_cents: 0,
+              projected_balance_due_cents: 0,
+              income_share_pct: '0.00',
             },
           },
         },
@@ -1041,6 +1086,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     `Expected Spouse standing to show Underpaid $4,870.00, got: ${earnerVal?.spouseStandingText}`,
   );
   assert.ok(
+    (earnerVal?.spouseStandingText || '').includes('New York: $0.00 (no income)') &&
+      !(earnerVal?.spouseStandingText || '').includes('New York: Underpaid'),
+    `Expected Spouse standing to show New York: $0.00 (no income) and never underpaid, got: ${earnerVal?.spouseStandingText}`,
+  );
+  assert.ok(
     (earnerVal?.overpaymentText || '').includes('offsets'),
     `Expected cross-earner offset note, got: ${earnerVal?.overpaymentText}`,
   );
@@ -1060,8 +1110,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   });
   const primaryText = (primaryCheck.result as { value?: string })?.value || '';
   assert.ok(
-    primaryText.includes('Primary · 2026') && primaryText.includes('$300,000.00'),
-    `Expected Primary breakdown after switching scope, got: ${primaryText}`,
+    primaryText.includes('Primary · 2026') &&
+      primaryText.includes('$300,000.00') &&
+      primaryText.includes('100.00% share') &&
+      primaryText.includes('67.42% share'),
+    `Expected Primary breakdown with per-jurisdiction shares after switching scope, got: ${primaryText}`,
   );
   await new Promise((resolve) => setTimeout(resolve, 80));
   const spouseCheck = await cdp.call('Runtime.evaluate', {
@@ -1074,8 +1127,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   });
   const spouseText = (spouseCheck.result as { value?: string })?.value || '';
   assert.ok(
-    spouseText.includes('Spouse · 2026') && spouseText.includes('$145,000.00'),
-    `Expected Spouse breakdown after switching scope, got: ${spouseText}`,
+    spouseText.includes('Spouse · 2026') &&
+      spouseText.includes('$145,000.00') &&
+      spouseText.includes('0.00% share') &&
+      spouseText.includes('32.58% share'),
+    `Expected Spouse breakdown with 0.00% NY share and 32.58% Federal/CA share, got: ${spouseText}`,
   );
 
   // Verify MUI Select components render with aligned dropdown icons (topbar + Scenario Controls)

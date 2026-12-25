@@ -1204,7 +1204,8 @@ export default function TaxDashboardView({
                             Who Overpaid vs. Underpaid
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            Compared against each earner&apos;s proportional share of joint tax
+                            Based on each earner&apos;s income contribution in each jurisdiction to
+                            guide withholding adjustments
                           </Typography>
                         </Box>
 
@@ -1305,12 +1306,16 @@ export default function TaxDashboardView({
                                     sx={{ flexWrap: 'wrap' }}
                                   >
                                     {jurStandings.map((js) => {
+                                      const isNoIncomeSettled =
+                                        js.status === 'settled' && js.income_share_pct === '0.00';
                                       const jsText =
                                         js.status === 'overpaid'
                                           ? `${js.label}: Overpaid ${formatCurrency(js.overpaid_cents)}`
                                           : js.status === 'underpaid'
                                             ? `${js.label}: Underpaid ${formatCurrency(js.underpaid_cents)}`
-                                            : `${js.label}: $0.00`;
+                                            : isNoIncomeSettled
+                                              ? `${js.label}: $0.00 (no income)`
+                                              : `${js.label}: $0.00`;
                                       const jsColor: ChipProps['color'] =
                                         js.status === 'overpaid'
                                           ? 'success'
@@ -1438,7 +1443,21 @@ export default function TaxDashboardView({
                                       : undefined
                                   }
                                 >
-                                  <TableCell>{row.label}</TableCell>
+                                  <TableCell>
+                                    <Box>{row.label}</Box>
+                                    {earnerScope !== 'both' &&
+                                    !isTotal &&
+                                    row.income_share_pct !== undefined ? (
+                                      <Typography
+                                        variant="caption"
+                                        color="text.secondary"
+                                        className="mono-value"
+                                        sx={{ display: 'block' }}
+                                      >
+                                        {row.income_share_pct}% share
+                                      </Typography>
+                                    ) : null}
+                                  </TableCell>
                                   <TableCell align="right" className="mono-value">
                                     {formatCurrency(row.taxes_paid_ytd_cents)}
                                   </TableCell>

@@ -138,6 +138,7 @@ function toJurisdictionStanding(metric: EarnerJurisdictionMetrics): EarnerJurisd
     projected_balance_due_cents: due,
     overpaid_cents: Math.max(0, -due),
     underpaid_cents: Math.max(0, due),
+    ...(metric.income_share_pct !== undefined ? { income_share_pct: metric.income_share_pct } : {}),
   };
 }
 
