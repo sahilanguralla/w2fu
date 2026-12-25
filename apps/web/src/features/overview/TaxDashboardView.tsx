@@ -1296,7 +1296,7 @@ export default function TaxDashboardView({
                                     <Box component="span" className="mono-value">
                                       {formatCurrency(standing.projected_tax_liability_cents)}
                                     </Box>{' '}
-                                    tax share ({standing.income_share_pct}%)
+                                    tax share · {standing.income_share_pct}% of household income
                                   </Typography>
 
                                   <Stack

@@ -1852,4 +1852,120 @@ describe('TaxSummaryService earner_breakdown integration', () => {
     assert.equal(res.spouse.states.NY!.projected_tax_liability_cents, 0);
     assert.equal(res.spouse.states.NY!.payment_status, 'settled');
   });
+
+  it('does not leak non-CA mid-year spouse payslip wages into non-resident CA tax liability', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userDoc = makeDoc({
+      id: 'pay-tx-user',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+    const spouseDoc = makeDoc({
+      id: 'pay-tx-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Acme TX',
+    });
+
+    const items: LineItemRecord[] = [
+      // Primary has CA non-resident wages + CA withholding
+      makeItem({
+        id: 701,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 702,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 80_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 703,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_fed',
+        amount_cents: 12_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 704,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ca',
+        amount_cents: 12_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 705,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 960_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      // Spouse works solely in TX (mid-year payslip, no W-2 yet, $0 CA wages, $0 CA withholding)
+      makeItem({
+        id: 706,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 800_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 707,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'taxable_wages_fed',
+        amount_cents: 4_800_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [userDoc, spouseDoc],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['TX', 'CA'],
+      residentState: 'TX',
+    });
+
+    assert.ok(res.both.states.CA!.projected_tax_liability_cents > 0);
+    assert.equal(res.user.states.CA!.income_share_pct, '100.00');
+    assert.equal(
+      res.user.states.CA!.projected_tax_liability_cents,
+      res.both.states.CA!.projected_tax_liability_cents,
+    );
+    assert.equal(res.spouse.states.CA!.income_share_pct, '0.00');
+    assert.equal(res.spouse.states.CA!.projected_tax_liability_cents, 0);
+    assert.equal(res.spouse.states.CA!.projected_balance_due_cents, 0);
+    assert.equal(res.spouse.states.CA!.payment_status, 'settled');
+  });
 });

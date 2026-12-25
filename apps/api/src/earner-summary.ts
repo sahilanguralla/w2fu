@@ -583,6 +583,9 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     }
   }
 
+  // Preserve explicit CA wages before the CEC fallback so non-CA payslips don't pollute non-resident CA shares
+  const explicitSpouseCaWagesYtd = spouseCaWagesYtd;
+
   // Spouse CEC payslips without explicit CA/OASDI/Medicare wage lines (mirrors TaxSummaryService)
   if (!spouseHasW2 && spouseCaWagesYtd === 0 && spouseWagesYtd > 0) {
     spouseCaWagesYtd = spouseWagesYtd;
@@ -1120,13 +1123,13 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
         const userCaRem =
           userCaWagesYtd > 0 || baselines.user.withholding_ca_cents > 0 ? userProjectedRemWages : 0;
         const spouseCaRem =
-          spouseCaWagesYtd > 0 || baselines.spouse.withholding_ca_cents > 0
+          explicitSpouseCaWagesYtd > 0 || baselines.spouse.withholding_ca_cents > 0
             ? spouseProjectedRemWages
             : 0;
         userStIncome =
           Math.max(userCaWagesYtd, userVestedRsuCaSourced) + userCaRem + userProjectedRsuCaSourced;
         spouseStIncome =
-          Math.max(spouseCaWagesYtd, spouseVestedRsuCaSourced) +
+          Math.max(explicitSpouseCaWagesYtd, spouseVestedRsuCaSourced) +
           spouseCaRem +
           spouseProjectedRsuCaSourced;
       } else {

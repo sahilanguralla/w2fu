@@ -1077,13 +1077,15 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   );
   assert.ok(
     (earnerVal?.userStandingText || '').includes('Overpaid') &&
-      (earnerVal?.userStandingText || '').includes('$1,870.00'),
-    `Expected Primary standing to show Overpaid $1,870.00, got: ${earnerVal?.userStandingText}`,
+      (earnerVal?.userStandingText || '').includes('$1,870.00') &&
+      (earnerVal?.userStandingText || '').includes('67.42% of household income'),
+    `Expected Primary standing to show Overpaid $1,870.00 and 67.42% of household income, got: ${earnerVal?.userStandingText}`,
   );
   assert.ok(
     (earnerVal?.spouseStandingText || '').includes('Underpaid') &&
-      (earnerVal?.spouseStandingText || '').includes('$4,870.00'),
-    `Expected Spouse standing to show Underpaid $4,870.00, got: ${earnerVal?.spouseStandingText}`,
+      (earnerVal?.spouseStandingText || '').includes('$4,870.00') &&
+      (earnerVal?.spouseStandingText || '').includes('32.58% of household income'),
+    `Expected Spouse standing to show Underpaid $4,870.00 and 32.58% of household income, got: ${earnerVal?.spouseStandingText}`,
   );
   assert.ok(
     (earnerVal?.spouseStandingText || '').includes('New York: $0.00 (no income)') &&
