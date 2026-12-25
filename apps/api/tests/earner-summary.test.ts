@@ -642,11 +642,25 @@ describe('computeEarnerBreakdown', () => {
 
     // Income shares and projected tax liability allocation
     assert.equal(res.both.income_share_pct, '100.00');
+    assert.equal(res.both.federal.income_share_pct, '100.00');
+    assert.equal(res.user.federal.income_share_pct, res.user.income_share_pct);
+    assert.equal(res.spouse.federal.income_share_pct, res.spouse.income_share_pct);
     const shareSum = Number(res.user.income_share_pct) + Number(res.spouse.income_share_pct);
     assert.equal(shareSum.toFixed(2), '100.00');
     assert.ok(res.both.federal.projected_tax_liability_cents > 0);
     assert.ok(res.both.states.CA!.projected_tax_liability_cents > 0);
     assert.ok(res.both.states.NY!.projected_tax_liability_cents > 0);
+
+    // Only Alice earned NY-sourced income; Bob has $0 NY income and $0 NY withholding -> Settled, not underpaid
+    assert.equal(res.user.states.NY!.income_share_pct, '100.00');
+    assert.equal(res.spouse.states.NY!.income_share_pct, '0.00');
+    assert.equal(
+      res.user.states.NY!.projected_tax_liability_cents,
+      res.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(res.spouse.states.NY!.projected_tax_liability_cents, 0);
+    assert.equal(res.spouse.states.NY!.projected_balance_due_cents, 0);
+    assert.equal(res.spouse.states.NY!.payment_status, 'settled');
 
     // User + spouse liability equals both liability for every jurisdiction
     assert.equal(
@@ -1482,5 +1496,360 @@ describe('TaxSummaryService earner_breakdown integration', () => {
     assert.deepEqual(result.overpayment_summary.overpaid_earners, []);
     assert.deepEqual(result.overpayment_summary.settled_earners, []);
     assert.equal(result.overpayment_summary.cross_earner_offset_cents, 0);
+  });
+
+  it('assigns $0 non-resident state liability (never underpaid) to earner with no income in that state, and marks stray withholding as overpaid', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const householdSettings: HouseholdSettings = {
+      ...structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      owners: {
+        user: { display_name: 'Alice', keywords: ['Alice'] },
+        spouse: { display_name: 'Bob', keywords: ['Bob'] },
+        joint: { display_name: 'Joint', keywords: ['Joint'] },
+      },
+    };
+    const userW2 = makeDoc({
+      id: 'w2-nr-user',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Acme',
+    });
+    const spouseW2 = makeDoc({
+      id: 'w2-nr-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'w2',
+      institution: 'State CA',
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 401,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 30_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 402,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box16_ca_wages',
+        amount_cents: 30_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 403,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box16_ny_wages',
+        amount_cents: 5_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 404,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box16_state_wages',
+        jurisdiction: 'NJ',
+        state_code: 'NJ',
+        amount_cents: 2_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 405,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 7_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 406,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 2_500_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 407,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_ny',
+        amount_cents: 300_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 408,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box1_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 409,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box16_ca_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 410,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'withholding_fed',
+        amount_cents: 2_500_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 411,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 1_000_000,
+        amount_scope: 'annual',
+      }),
+      // Stray NJ withholding for Bob despite $0 NJ income
+      makeItem({
+        id: 412,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'withholding_state',
+        jurisdiction: 'NJ',
+        state_code: 'NJ',
+        amount_cents: 50_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-31',
+      docs: [userW2, spouseW2],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings,
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY', 'NJ'],
+      residentState: 'CA',
+    });
+
+    assert.ok(res.both.states.NY!.projected_tax_liability_cents > 0);
+    assert.ok(res.both.states.NJ!.projected_tax_liability_cents > 0);
+
+    // Bob earned $0 in NY and $0 in NJ
+    assert.equal(res.spouse.states.NY!.income_share_pct, '0.00');
+    assert.equal(res.spouse.states.NY!.projected_tax_liability_cents, 0);
+    assert.equal(res.spouse.states.NY!.projected_balance_due_cents, 0);
+    assert.equal(res.spouse.states.NY!.payment_status, 'settled');
+
+    assert.equal(res.spouse.states.NJ!.income_share_pct, '0.00');
+    assert.equal(res.spouse.states.NJ!.projected_tax_liability_cents, 0);
+    assert.equal(res.spouse.states.NJ!.projected_balance_due_cents, -50_000);
+    assert.equal(res.spouse.states.NJ!.payment_status, 'overpaid');
+
+    const bobStanding = res.overpayment_summary!.earners.find((e) => e.scope === 'spouse')!;
+    assert.equal(bobStanding.states.NY!.income_share_pct, '0.00');
+    assert.equal(bobStanding.states.NY!.status, 'settled');
+    assert.equal(bobStanding.states.NY!.underpaid_cents, 0);
+    assert.equal(bobStanding.states.NJ!.income_share_pct, '0.00');
+    assert.equal(bobStanding.states.NJ!.status, 'overpaid');
+    assert.equal(bobStanding.states.NJ!.overpaid_cents, 50_000);
+
+    // Alice earned 100% of NY and NJ
+    assert.equal(res.user.states.NY!.income_share_pct, '100.00');
+    assert.equal(
+      res.user.states.NY!.projected_tax_liability_cents,
+      res.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(res.user.states.NJ!.income_share_pct, '100.00');
+    assert.equal(
+      res.user.states.NJ!.projected_tax_liability_cents,
+      res.both.states.NJ!.projected_tax_liability_cents,
+    );
+
+    // Sum invariants hold across all active states
+    assert.equal(
+      res.user.total.projected_tax_liability_cents + res.spouse.total.projected_tax_liability_cents,
+      res.both.total.projected_tax_liability_cents,
+    );
+    assertTotalEqualsSumOfJurisdictions(res.both.total, res.both.federal, res.both.states, [
+      'CA',
+      'NY',
+      'NJ',
+    ]);
+    assertTotalEqualsSumOfJurisdictions(res.user.total, res.user.federal, res.user.states, [
+      'CA',
+      'NY',
+      'NJ',
+    ]);
+    assertTotalEqualsSumOfJurisdictions(res.spouse.total, res.spouse.federal, res.spouse.states, [
+      'CA',
+      'NY',
+      'NJ',
+    ]);
+  });
+
+  it('splits non-resident state liability by state-specific income ratio when both earners earn in that state', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userW2 = makeDoc({
+      id: 'w2-both-ny-user',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Acme',
+    });
+    const spouseW2 = makeDoc({
+      id: 'w2-both-ny-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'w2',
+      institution: 'NY Co',
+    });
+
+    // Federal/CA: Alice $300k (75%), Bob $100k (25%)
+    // NY: Alice $20k (25%), Bob $60k (75%)
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 501,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 30_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 502,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box16_ny_wages',
+        amount_cents: 2_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 503,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box1_wages',
+        amount_cents: 10_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 504,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box16_ny_wages',
+        amount_cents: 6_000_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-31',
+      docs: [userW2, spouseW2],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY'],
+      residentState: 'CA',
+    });
+
+    assert.equal(res.user.federal.income_share_pct, '75.00');
+    assert.equal(res.spouse.federal.income_share_pct, '25.00');
+    assert.equal(res.user.states.CA!.income_share_pct, '75.00');
+    assert.equal(res.spouse.states.CA!.income_share_pct, '25.00');
+    assert.equal(res.user.states.NY!.income_share_pct, '25.00');
+    assert.equal(res.spouse.states.NY!.income_share_pct, '75.00');
+    assert.ok(
+      res.spouse.states.NY!.projected_tax_liability_cents >
+        res.user.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(
+      res.user.states.NY!.projected_tax_liability_cents +
+        res.spouse.states.NY!.projected_tax_liability_cents,
+      res.both.states.NY!.projected_tax_liability_cents,
+    );
+  });
+
+  it('falls back to state withholding share when non-resident state has tax but no per-earner state wages', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userW2 = makeDoc({
+      id: 'w2-fb-user',
+      doc_owner: 'user',
+      doc_category: 'w2',
+      institution: 'Acme',
+    });
+    const spouseW2 = makeDoc({
+      id: 'w2-fb-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'w2',
+      institution: 'State CA',
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 601,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'w2_box1_wages',
+        amount_cents: 20_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 602,
+        document_id: userW2.id,
+        owner: 'user',
+        category: 'withholding_ny',
+        amount_cents: 300_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 603,
+        document_id: spouseW2.id,
+        owner: 'spouse',
+        category: 'w2_box1_wages',
+        amount_cents: 20_000_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-31',
+      docs: [userW2, spouseW2],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY'],
+      residentState: 'CA',
+      baseTaxInput: {
+        tax_year: 2026,
+        user_fed_wages_cents: 20_000_000,
+        spouse_fed_wages_cents: 20_000_000,
+        user_ca_wages_cents: 20_000_000,
+        spouse_ca_wages_cents: 20_000_000,
+        ny_sourced_wages_cents: 5_000_000,
+        ny_withheld_cents: 300_000,
+        active_states: ['CA', 'NY'],
+        resident_state: 'CA',
+      },
+    });
+
+    assert.ok(res.both.states.NY!.projected_tax_liability_cents > 0);
+    assert.equal(res.user.states.NY!.income_share_pct, '100.00');
+    assert.equal(
+      res.user.states.NY!.projected_tax_liability_cents,
+      res.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(res.spouse.states.NY!.income_share_pct, '0.00');
+    assert.equal(res.spouse.states.NY!.projected_tax_liability_cents, 0);
+    assert.equal(res.spouse.states.NY!.payment_status, 'settled');
   });
 });

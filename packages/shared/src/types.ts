@@ -944,6 +944,7 @@ export interface EarnerJurisdictionMetrics {
   projected_tax_liability_cents: number;
   projected_balance_due_cents: number;
   payment_status?: EarnerPaymentStatus;
+  income_share_pct?: string;
 }
 
 export interface EarnerJurisdictionStanding {
@@ -953,6 +954,7 @@ export interface EarnerJurisdictionStanding {
   projected_balance_due_cents: number;
   overpaid_cents: number;
   underpaid_cents: number;
+  income_share_pct?: string;
 }
 
 export interface EarnerPaymentStanding {

@@ -168,6 +168,42 @@ function classifyPaymentStatus(balanceDueCents: number): EarnerPaymentStatus {
   return 'settled';
 }
 
+interface EarnerShareSplit {
+  userRatio: DecimalValue | null;
+  userSharePct: string;
+  spouseSharePct: string;
+}
+
+function computeShareSplit(userWeight: number, spouseWeight: number): EarnerShareSplit {
+  const uWeight = Math.max(0, userWeight);
+  const sWeight = Math.max(0, spouseWeight);
+  const denom = uWeight + sWeight;
+  if (denom <= 0) {
+    return { userRatio: null, userSharePct: '0.00', spouseSharePct: '0.00' };
+  }
+  if (sWeight === 0) {
+    return { userRatio: ONE, userSharePct: '100.00', spouseSharePct: '0.00' };
+  }
+  if (uWeight === 0) {
+    return { userRatio: ZERO, userSharePct: '0.00', spouseSharePct: '100.00' };
+  }
+  const userRatio = new Decimal(uWeight).div(new Decimal(denom));
+  const userPctDec = userRatio.times(HUNDRED).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return {
+    userRatio,
+    userSharePct: userPctDec.toFixed(2),
+    spouseSharePct: HUNDRED.minus(userPctDec).toFixed(2),
+  };
+}
+
+function splitAmountByRatio(totalCents: number, userRatio: DecimalValue | null): [number, number] {
+  if (userRatio === null) return [0, 0];
+  if (userRatio.equals(ONE)) return [totalCents, 0];
+  if (userRatio.equals(ZERO)) return [0, totalCents];
+  const uPart = roundCents(new Decimal(totalCents).times(userRatio));
+  return [uPart, totalCents - uPart];
+}
+
 function toJurisdictionStanding(metric: EarnerJurisdictionMetrics): EarnerJurisdictionStanding {
   const due = metric.projected_balance_due_cents;
   return {
@@ -177,6 +213,7 @@ function toJurisdictionStanding(metric: EarnerJurisdictionMetrics): EarnerJurisd
     projected_balance_due_cents: due,
     overpaid_cents: Math.max(0, -due),
     underpaid_cents: Math.max(0, due),
+    ...(metric.income_share_pct !== undefined ? { income_share_pct: metric.income_share_pct } : {}),
   };
 }
 
@@ -188,6 +225,7 @@ function buildJurisdictionMetric(params: {
   excessOasdiCreditCents?: number;
   projectedRemainingWithholdingCents: number;
   projectedTaxLiabilityCents: number;
+  incomeSharePct?: string;
 }): EarnerJurisdictionMetrics {
   const excessCredit = params.excessOasdiCreditCents ?? 0;
   const taxesPaidYtd = params.withheldYtdCents + params.directPaymentsCents + excessCredit;
@@ -205,6 +243,7 @@ function buildJurisdictionMetric(params: {
     projected_tax_liability_cents: params.projectedTaxLiabilityCents,
     projected_balance_due_cents: projectedBalanceDue,
     payment_status: classifyPaymentStatus(projectedBalanceDue),
+    ...(params.incomeSharePct !== undefined ? { income_share_pct: params.incomeSharePct } : {}),
   };
 }
 
@@ -212,6 +251,7 @@ function sumJurisdictionMetrics(
   federal: EarnerJurisdictionMetrics,
   states: Record<string, EarnerJurisdictionMetrics>,
   activeStates: readonly string[],
+  incomeSharePct?: string,
 ): EarnerJurisdictionMetrics {
   let withheldYtd = federal.withheld_ytd_cents;
   let directPayments = federal.direct_payments_cents;
@@ -244,6 +284,7 @@ function sumJurisdictionMetrics(
     projected_tax_liability_cents: projectedTaxLiability,
     projected_balance_due_cents: projectedBalanceDue,
     payment_status: classifyPaymentStatus(projectedBalanceDue),
+    ...(incomeSharePct !== undefined ? { income_share_pct: incomeSharePct } : {}),
   };
 }
 
@@ -370,6 +411,12 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   let userCaWagesYtd = 0;
   let spouseCaWagesYtd = 0;
   let nySourcedWagesYtd = 0;
+  const nyWagesYtdByOwner: Record<OwnerBucket, number> = { user: 0, spouse: 0, joint: 0 };
+  const stateWagesYtdByOwner: Record<OwnerBucket, Record<string, number>> = {
+    user: {},
+    spouse: {},
+    joint: {},
+  };
   let userOasdiWagesYtd = 0;
   let spouseOasdiWagesYtd = 0;
   let userMedicareWagesYtd = 0;
@@ -440,10 +487,12 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
       else userCaWagesYtd += amt;
     } else if (cat === 'w2_box16_ny_wages' || cat === 'taxable_wages_ny') {
       nySourcedWagesYtd += amt;
+      nyWagesYtdByOwner[bucket] += amt;
     } else if (cat === 'w2_box16_state_wages' || cat === 'taxable_wages_state') {
       const stNorm = normalizeStateCode(item.state_code) ?? normalizeStateCode(item.jurisdiction);
       if (stNorm) {
         stateWagesMapYtd[stNorm] = (stateWagesMapYtd[stNorm] ?? 0) + amt;
+        stateWagesYtdByOwner[bucket][stNorm] = (stateWagesYtdByOwner[bucket][stNorm] ?? 0) + amt;
       }
     } else if (
       cat === 'w2_box3_oasdi_wages' ||
@@ -608,13 +657,28 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   let spouseProjectedRsuCaWh = 0;
   let userProjectedRsuNyWh = 0;
   let spouseProjectedRsuNyWh = 0;
+  let userRsuNySourced = 0;
+  let spouseRsuNySourced = 0;
+  let userVestedRsuCaSourced = 0;
+  let spouseVestedRsuCaSourced = 0;
+  let userProjectedRsuCaSourced = 0;
+  let spouseProjectedRsuCaSourced = 0;
 
   for (const ev of rsuProjection.vest_events) {
     const gross = Number(ev.gross_cents || 0);
+    const evNy = Number(ev.ny_sourced_cents || 0);
+    const evCa = Number(ev.ca_sourced_cents || 0);
     const isSpouse = String(ev.owner || 'user').toLowerCase() === 'spouse';
     if (ev.status === 'vested') {
-      if (isSpouse) spouseRsuVested += gross;
-      else userRsuVested += gross;
+      if (isSpouse) {
+        spouseRsuVested += gross;
+        spouseRsuNySourced += evNy;
+        spouseVestedRsuCaSourced += evCa;
+      } else {
+        userRsuVested += gross;
+        userRsuNySourced += evNy;
+        userVestedRsuCaSourced += evCa;
+      }
     } else if (includeProjectedRsus) {
       const fWh = Number(ev.projected_fed_wh_cents || 0);
       const cWh = caActive ? Number(ev.projected_ca_wh_cents || 0) : 0;
@@ -624,11 +688,15 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
         spouseProjectedRsuFedWh += fWh;
         spouseProjectedRsuCaWh += cWh;
         spouseProjectedRsuNyWh += nWh;
+        spouseRsuNySourced += evNy;
+        spouseProjectedRsuCaSourced += evCa;
       } else {
         userProjectedRsuGross += gross;
         userProjectedRsuFedWh += fWh;
         userProjectedRsuCaWh += cWh;
         userProjectedRsuNyWh += nWh;
+        userRsuNySourced += evNy;
+        userProjectedRsuCaSourced += evCa;
       }
     }
   }
@@ -977,41 +1045,14 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   }
 
   // Income share percentages & proportional liability allocation
-  const userIncForShare = Math.max(0, userProjectedIncome);
-  const spouseIncForShare = Math.max(0, spouseProjectedIncome);
-  const shareDenom = userIncForShare + spouseIncForShare;
-
-  let userSharePct = '0.00';
-  let spouseSharePct = '0.00';
-  let userRatio: DecimalValue | null = null;
-
-  if (shareDenom > 0) {
-    if (spouseIncForShare === 0) {
-      userSharePct = '100.00';
-      spouseSharePct = '0.00';
-      userRatio = ONE;
-    } else if (userIncForShare === 0) {
-      userSharePct = '0.00';
-      spouseSharePct = '100.00';
-      userRatio = ZERO;
-    } else {
-      userRatio = new Decimal(userIncForShare).div(new Decimal(shareDenom));
-      const userPctDec = userRatio.times(HUNDRED).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      userSharePct = userPctDec.toFixed(2);
-      spouseSharePct = HUNDRED.minus(userPctDec).toFixed(2);
-    }
-  }
-
-  const splitLiability = (bothTax: number): [number, number] => {
-    if (userRatio === null) return [0, 0];
-    if (userRatio.equals(ONE)) return [bothTax, 0];
-    if (userRatio.equals(ZERO)) return [0, bothTax];
-    const uPart = roundCents(new Decimal(bothTax).times(userRatio));
-    return [uPart, bothTax - uPart];
-  };
+  const globalSplit = computeShareSplit(userProjectedIncome, spouseProjectedIncome);
+  const { userSharePct, spouseSharePct } = globalSplit;
 
   const bothFedLiability = projectedAnnual.federal.total_tax_cents;
-  const [userFedLiability, spouseFedLiability] = splitLiability(bothFedLiability);
+  const [userFedLiability, spouseFedLiability] = splitAmountByRatio(
+    bothFedLiability,
+    globalSplit.userRatio,
+  );
 
   const bothFedMetric = buildJurisdictionMetric({
     jurisdiction: 'federal',
@@ -1021,6 +1062,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     excessOasdiCreditCents: bothExcessOasdi,
     projectedRemainingWithholdingCents: userRemFedWh + spouseRemFedWh,
     projectedTaxLiabilityCents: bothFedLiability,
+    incomeSharePct: '100.00',
   });
 
   const userFedMetric = buildJurisdictionMetric({
@@ -1031,6 +1073,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     excessOasdiCreditCents: userExcessOasdi,
     projectedRemainingWithholdingCents: userRemFedWh,
     projectedTaxLiabilityCents: userFedLiability,
+    incomeSharePct: globalSplit.userSharePct,
   });
 
   const spouseFedMetric = buildJurisdictionMetric({
@@ -1041,8 +1084,10 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     excessOasdiCreditCents: spouseExcessOasdi,
     projectedRemainingWithholdingCents: spouseRemFedWh,
     projectedTaxLiabilityCents: spouseFedLiability,
+    incomeSharePct: globalSplit.spouseSharePct,
   });
 
+  const normalizedResidentState = normalizeStateCode(residentState);
   const bothStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
   const userStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
   const spouseStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
@@ -1050,13 +1095,68 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   for (const st of activeStates) {
     const label = stateName(st);
     const bothStLiability = projectedAnnual.states[st]?.total_tax_cents ?? 0;
-    const [userStLiability, spouseStLiability] = splitLiability(bothStLiability);
 
     const uWhYtd = stateWithheldYtd.user[st] ?? 0;
     const sWhYtd = stateWithheldYtd.spouse[st] ?? 0;
     const jWhYtd = stateWithheldYtd.joint[st] ?? 0;
     const uRemWh = userRemStateWh[st] ?? 0;
     const sRemWh = spouseRemStateWh[st] ?? 0;
+
+    let stateSplit: EarnerShareSplit;
+    const isResidentState = normalizedResidentState !== null && st === normalizedResidentState;
+    if (isResidentState) {
+      stateSplit = globalSplit;
+    } else {
+      let userStIncome = 0;
+      let spouseStIncome = 0;
+      if (st === 'NY') {
+        userStIncome =
+          Math.max(nyWagesYtdByOwner.user, userRsuNySourced) +
+          userRemPaychecks * (userExtraState.stateWagesPerCheck.NY ?? 0);
+        spouseStIncome =
+          Math.max(nyWagesYtdByOwner.spouse, spouseRsuNySourced) +
+          spouseRemPaychecks * (spouseExtraState.stateWagesPerCheck.NY ?? 0);
+      } else if (st === 'CA') {
+        const userCaRem =
+          userCaWagesYtd > 0 || baselines.user.withholding_ca_cents > 0 ? userProjectedRemWages : 0;
+        const spouseCaRem =
+          spouseCaWagesYtd > 0 || baselines.spouse.withholding_ca_cents > 0
+            ? spouseProjectedRemWages
+            : 0;
+        userStIncome =
+          Math.max(userCaWagesYtd, userVestedRsuCaSourced) + userCaRem + userProjectedRsuCaSourced;
+        spouseStIncome =
+          Math.max(spouseCaWagesYtd, spouseVestedRsuCaSourced) +
+          spouseCaRem +
+          spouseProjectedRsuCaSourced;
+      } else {
+        userStIncome =
+          (stateWagesYtdByOwner.user[st] ?? 0) +
+          userRemPaychecks * (userExtraState.stateWagesPerCheck[st] ?? 0);
+        spouseStIncome =
+          (stateWagesYtdByOwner.spouse[st] ?? 0) +
+          spouseRemPaychecks * (spouseExtraState.stateWagesPerCheck[st] ?? 0);
+      }
+
+      if (Math.max(0, userStIncome) + Math.max(0, spouseStIncome) > 0) {
+        stateSplit = computeShareSplit(userStIncome, spouseStIncome);
+      } else if (bothStLiability > 0) {
+        const uWhTotal = uWhYtd + uRemWh;
+        const sWhTotal = sWhYtd + sRemWh;
+        if (Math.max(0, uWhTotal) + Math.max(0, sWhTotal) > 0) {
+          stateSplit = computeShareSplit(uWhTotal, sWhTotal);
+        } else {
+          stateSplit = globalSplit;
+        }
+      } else {
+        stateSplit = { userRatio: null, userSharePct: '0.00', spouseSharePct: '0.00' };
+      }
+    }
+
+    const [userStLiability, spouseStLiability] = splitAmountByRatio(
+      bothStLiability,
+      stateSplit.userRatio,
+    );
 
     bothStatesMetrics[st] = buildJurisdictionMetric({
       jurisdiction: st,
@@ -1065,6 +1165,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
       directPaymentsCents: directStates[st] ?? 0,
       projectedRemainingWithholdingCents: uRemWh + sRemWh,
       projectedTaxLiabilityCents: bothStLiability,
+      incomeSharePct: '100.00',
     });
     userStatesMetrics[st] = buildJurisdictionMetric({
       jurisdiction: st,
@@ -1073,6 +1174,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
       directPaymentsCents: 0,
       projectedRemainingWithholdingCents: uRemWh,
       projectedTaxLiabilityCents: userStLiability,
+      incomeSharePct: stateSplit.userSharePct,
     });
     spouseStatesMetrics[st] = buildJurisdictionMetric({
       jurisdiction: st,
@@ -1081,6 +1183,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
       directPaymentsCents: 0,
       projectedRemainingWithholdingCents: sRemWh,
       projectedTaxLiabilityCents: spouseStLiability,
+      incomeSharePct: stateSplit.spouseSharePct,
     });
   }
 
@@ -1130,7 +1233,12 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     remaining_paychecks: params.remainingPaychecks,
     has_w2: params.hasW2,
     income_share_pct: params.incomeSharePct,
-    total: sumJurisdictionMetrics(params.federal, params.states, activeStates),
+    total: sumJurisdictionMetrics(
+      params.federal,
+      params.states,
+      activeStates,
+      params.incomeSharePct,
+    ),
     federal: params.federal,
     states: params.states,
   });
