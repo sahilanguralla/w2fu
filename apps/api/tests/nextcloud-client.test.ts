@@ -157,6 +157,18 @@ class MockWebDavServer {
         return;
       }
 
+      if (method === 'DELETE') {
+        if (!this.pdfBlobs.has(reqPath)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        this.pdfBlobs.delete(reqPath);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
       res.writeHead(405);
       res.end();
     });
@@ -625,5 +637,47 @@ describe('Nextcloud Client Tests', () => {
     assert.ok(!sanitized.includes(b64Secret.slice(0, 6)));
     assert.ok(sanitized.includes('[REDACTED]'));
     assert.equal(sanitized, `${prefix}[REDACTED] tail`.slice(0, 400));
+  });
+
+  it('deletePdf sends WebDAV DELETE, handles 204/404, redacts 500 errors, and enforces taxPath boundary', async () => {
+    const server = new MockWebDavServer();
+    const targetHref = '/remote.php/dav/files/alice/Taxes/2026/payslips/p1.pdf';
+    server.pdfBlobs.set(targetHref, Buffer.from('%PDF-1.4\n%test\n'));
+    await server.start();
+    try {
+      const secret = 'super-secret-delete-pw-777';
+      const client = new NextcloudWebDavClient(server.baseUrl, 'alice', secret, '/Taxes');
+
+      const res204 = await client.deletePdf('/Taxes/2026/payslips/p1.pdf');
+      assert.deepEqual(res204, { deleted: true, alreadyMissing: false });
+      assert.equal(server.pdfBlobs.has(targetHref), false);
+      const delReq = server.requests.find((r) => r[0] === 'DELETE');
+      assert.ok(delReq);
+      assert.equal(delReq[1], targetHref);
+
+      // Deleting again returns 404 -> alreadyMissing: true
+      const res404 = await client.deletePdf('/Taxes/2026/payslips/p1.pdf');
+      assert.deepEqual(res404, { deleted: false, alreadyMissing: true });
+
+      // Server 500 throws sanitized NextcloudError
+      server.forceStatus = 500;
+      server.forceBody = Buffer.from(`boom ${secret}`);
+      await assert.rejects(
+        () => client.deletePdf('/Taxes/2026/payslips/p1.pdf'),
+        (err: unknown) => {
+          assert.ok(err instanceof NextcloudError);
+          assert.ok(!err.message.includes(secret));
+          return true;
+        },
+      );
+      server.forceStatus = null;
+
+      // Path traversal / outside taxPath / non-pdf rejected before sending request
+      await assert.rejects(() => client.deletePdf('/Other/2026/p1.pdf'), Error);
+      await assert.rejects(() => client.deletePdf('/Taxes/../secret.pdf'), Error);
+      await assert.rejects(() => client.deletePdf('/Taxes/2026/notes.txt'), Error);
+    } finally {
+      await server.stop();
+    }
   });
 });

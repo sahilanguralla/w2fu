@@ -97,6 +97,12 @@ describe('PDF Inspector Tests', () => {
 
       assert.deepEqual(await cache.read(cacheFilename), payload);
       await assert.rejects(() => cache.read(`${'b'.repeat(32)}.pdf`), { code: 'ENOENT' });
+
+      // Remove deletes cached file, ignores ENOENT, and rejects invalid names
+      await cache.remove(cacheFilename);
+      await assert.rejects(() => cache.read(cacheFilename), { code: 'ENOENT' });
+      await cache.remove(cacheFilename); // idempotent on missing file
+      await assert.rejects(() => cache.remove('../outside.pdf'), Error);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

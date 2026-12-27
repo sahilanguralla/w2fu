@@ -802,4 +802,35 @@ export class NextcloudWebDavClient implements NextcloudClientPort {
       folderPath,
     };
   }
+
+  /**
+   * Delete a PDF strictly within tax_path via WebDAV DELETE.
+   * Treats HTTP 404 as already missing so callers can safely clean up local state.
+   */
+  async deletePdf(fullPath: string): Promise<{ deleted: boolean; alreadyMissing: boolean }> {
+    const normTarget = this.validateFullPath(fullPath);
+    if (!normTarget.toLowerCase().endsWith('.pdf')) {
+      throw new Error(`fullPath must reference a .pdf file: ${JSON.stringify(fullPath)}`);
+    }
+
+    const fileUrl = this.buildDavUrl(normTarget);
+    try {
+      const resp = await this.request('DELETE', fileUrl);
+      await resp.arrayBuffer().catch(() => {});
+      if (resp.status === 404) {
+        return { deleted: false, alreadyMissing: true };
+      }
+      if ([200, 204].includes(resp.status)) {
+        return { deleted: true, alreadyMissing: false };
+      }
+      throw new NextcloudError(this.sanitize(`Nextcloud DELETE failed with HTTP ${resp.status}`));
+    } catch (err) {
+      if (err instanceof NextcloudError) {
+        throw err;
+      }
+      const name = err instanceof Error ? err.name : 'Error';
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new NextcloudError(this.sanitize(`Nextcloud DELETE request failed: ${name}: ${msg}`));
+    }
+  }
 }
