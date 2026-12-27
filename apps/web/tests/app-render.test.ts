@@ -303,10 +303,201 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         },
       ],
     },
+    '/api/documents/groups': {
+      groups: [
+        {
+          series_key: 'payslip|user|workday',
+          doc_category: 'payslip',
+          category_label: 'Payslips',
+          doc_owner: 'user',
+          institution: 'Workday',
+          tax_years: [2026],
+          has_unassigned_year: false,
+          cadence: 'semi_monthly',
+          active_count: 1,
+          archived_count: 0,
+          needs_confirmation_count: 0,
+          error_count: 0,
+          missing_count: 1,
+          ignored_missing_count: 0,
+          earliest_period: 'Feb 1–15, 2026',
+          latest_period: 'Feb 1–15, 2026',
+          totals: {
+            gross_income_cents: 1200000,
+            federal_withheld_cents: 300000,
+            state_withheld_cents: 110000,
+            payroll_tax_withheld_cents: 75000,
+            investment_income_cents: 0,
+            latest_balance_cents: null,
+            period_activity_cents: null,
+            period_activity_label: null,
+            superseded_by: null,
+            is_non_taxable_wrapper: false,
+            active_line_items_count: 4,
+            superseded_line_items_count: 0,
+          },
+          year_coverages: [
+            {
+              tax_year: 2026,
+              cadence: 'semi_monthly',
+              superseded_by_w2: false,
+              superseded_by_1099: false,
+              present_count: 1,
+              missing_count: 1,
+              ignored_count: 0,
+              slots: [
+                {
+                  period_key: '2026-02-H1',
+                  label: 'Feb 1–15, 2026',
+                  status: 'present',
+                  document_ids: ['doc-1'],
+                  ignore_reason: null,
+                },
+                {
+                  period_key: '2026-02-H2',
+                  label: 'Feb 16–28, 2026',
+                  status: 'missing',
+                  document_ids: [],
+                  ignore_reason: null,
+                },
+              ],
+              totals: {
+                gross_income_cents: 1200000,
+                federal_withheld_cents: 300000,
+                state_withheld_cents: 110000,
+                payroll_tax_withheld_cents: 75000,
+                investment_income_cents: 0,
+                latest_balance_cents: null,
+                period_activity_cents: null,
+                period_activity_label: null,
+                superseded_by: null,
+                is_non_taxable_wrapper: false,
+                active_line_items_count: 4,
+                superseded_line_items_count: 0,
+              },
+            },
+          ],
+          documents: [
+            {
+              document: {
+                id: 'doc-1',
+                original_filename: 'W2_2026.pdf',
+                nextcloud_path: '/Taxes/2026/W2_2026.pdf',
+                tax_year: 2026,
+                extraction_status: 'extracted',
+                parse_status: 'confirmed',
+                status: 'active',
+                source: 'nextcloud',
+                page_count: 1,
+                size_bytes: 24576,
+                folder_path: '/2026',
+                doc_owner: 'user',
+                doc_category: 'payslip',
+                institution: 'Workday',
+              },
+              period_label: 'Feb 1–15, 2026',
+              period_sort_key: '2026-02-15',
+              period_keys: ['2026-02-H1'],
+              line_items_count: 4,
+              needs_confirmation_count: 0,
+            },
+          ],
+        },
+        {
+          series_key: 'payslip|spouse|cal employee connect',
+          doc_category: 'payslip',
+          category_label: 'Payslips',
+          doc_owner: 'spouse',
+          institution: 'Cal Employee Connect',
+          tax_years: [2026],
+          has_unassigned_year: false,
+          cadence: 'monthly',
+          active_count: 1,
+          archived_count: 0,
+          needs_confirmation_count: 0,
+          error_count: 0,
+          missing_count: 0,
+          ignored_missing_count: 0,
+          earliest_period: 'Jan 2026',
+          latest_period: 'Jan 2026',
+          totals: {
+            gross_income_cents: 600000,
+            federal_withheld_cents: 120000,
+            state_withheld_cents: 40000,
+            payroll_tax_withheld_cents: 30000,
+            investment_income_cents: 0,
+            latest_balance_cents: null,
+            period_activity_cents: null,
+            period_activity_label: null,
+            superseded_by: null,
+            is_non_taxable_wrapper: false,
+            active_line_items_count: 3,
+            superseded_line_items_count: 0,
+          },
+          year_coverages: [],
+          documents: [
+            {
+              document: {
+                id: 'doc-spouse-1',
+                original_filename: 'CEC_Jan_2026.pdf',
+                nextcloud_path: '/Taxes/2026/CEC_Jan_2026.pdf',
+                tax_year: 2026,
+                extraction_status: 'extracted',
+                parse_status: 'parsed',
+                status: 'active',
+                source: 'nextcloud',
+                page_count: 1,
+                size_bytes: 12288,
+                folder_path: '/2026',
+                doc_owner: 'spouse',
+                doc_category: 'payslip',
+                institution: 'Cal Employee Connect',
+              },
+              period_label: 'Jan 2026',
+              period_sort_key: '2026-01-28',
+              period_keys: ['2026-01'],
+              line_items_count: 3,
+              needs_confirmation_count: 0,
+            },
+          ],
+        },
+      ],
+      available_years: [2026],
+      has_unassigned_year: false,
+      available_owners: ['user', 'spouse'],
+      total_documents: 2,
+      total_missing_periods: 1,
+    },
+    '/api/documents/missing-periods/ignore': {
+      ignored_period: {
+        id: 1,
+        series_key: 'payslip|user|workday',
+        tax_year: 2026,
+        period_key: '2026-02-H2',
+        reason: null,
+        created_by: 1,
+        created_at: '2026-03-01T00:00:00Z',
+      },
+    },
+    '/api/documents/doc-1/archive': {
+      document: {
+        id: 'doc-1',
+        original_filename: 'W2_2026.pdf',
+        status: 'archived_user',
+      },
+      reconciled_years: [2026],
+    },
+    '/api/documents/doc-1/delete': {
+      deleted_document_id: 'doc-1',
+      nextcloud_deleted: true,
+      nextcloud_already_missing: false,
+      reconciled_years: [2026],
+    },
     '/api/documents/doc-1': {
       document: {
         id: 'doc-1',
         original_filename: 'W2_2026.pdf',
+        nextcloud_path: '/Taxes/2026/W2_2026.pdf',
         tax_year: 2026,
         extraction_status: 'extracted',
         parse_status: 'confirmed',
@@ -790,9 +981,13 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     '/api/auto-filing/history': { moves: [] },
   };
 
+  const recordedApiCalls: string[] = [];
   const server = createServer((request, response) => {
     const reqUrl = new URL(request.url || '/', 'http://127.0.0.1');
     const path = reqUrl.pathname;
+    if (path.startsWith('/api/')) {
+      recordedApiCalls.push(`${request.method || 'GET'} ${path}${reqUrl.search}`);
+    }
 
     if (
       path === '/' ||
@@ -842,6 +1037,32 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         Connection: 'close',
       });
       response.end(uiJs);
+      return;
+    }
+    if (path === '/api/documents/groups') {
+      const base = apiStubs['/api/documents/groups'] as {
+        groups: { doc_owner: string | null }[];
+        available_years: number[];
+        has_unassigned_year: boolean;
+        available_owners: string[];
+        total_documents: number;
+        total_missing_periods: number;
+      };
+      const ownerFilter = reqUrl.searchParams.get('owner');
+      const groups = ownerFilter
+        ? base.groups.filter((g) => g.doc_owner === ownerFilter)
+        : base.groups;
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        Connection: 'close',
+      });
+      response.end(
+        JSON.stringify({
+          ...base,
+          groups,
+          total_documents: groups.length,
+        }),
+      );
       return;
     }
     if (Object.hasOwn(apiStubs, path)) {
@@ -1430,16 +1651,20 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   assert.equal(topbarVal?.tabLabels?.[0], 'Overview', 'First tab should be labeled Overview');
   assert.equal(topbarVal?.tabLabels?.[4], 'Settings', 'Fifth tab should be labeled Settings');
 
-  // Open Documents tab: slim sync bar above .workspace, no .sidebar .sync-summary
+  // Open Documents tab: slim sync bar, grouped series list, owner filter, Aggregated Overview, missing-period ignore, sub-list -> PdfInspector, archive & delete confirmation dialog
   await cdp.call('Runtime.evaluate', {
     expression: `document.querySelectorAll('.nav-tab')[1].click()`,
   });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await new Promise((resolve) => setTimeout(resolve, 250));
   const docsCheck = await cdp.call('Runtime.evaluate', {
     expression: `(() => ({
       hasSlimSyncBar: Boolean(document.querySelector('.documents-sync-bar')),
       hasSidebarSyncSummary: Boolean(document.querySelector('.sidebar .sync-summary')),
-      hasRevealBtn: Array.from(document.querySelectorAll('button')).some((b) => (b.textContent || '').includes('Reveal Unmasked')),
+      hasOwnerFilter: Boolean(document.querySelector('[data-testid="owner-filter-tabs"]')),
+      seriesCount: document.querySelectorAll('[data-testid^="series-row-"]').length,
+      hasGroupOverview: Boolean(document.querySelector('[data-testid="document-group-overview"]')),
+      overviewText: document.querySelector('[data-testid="document-group-overview"]')?.textContent || '',
+      hasIgnorePeriodBtn: Boolean(document.querySelector('[data-testid="ignore-period-btn-2026-02-H2"]')),
       syncBarText: document.querySelector('.documents-sync-bar')?.textContent || '',
     }))()`,
     returnByValue: true,
@@ -1449,7 +1674,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       value?: {
         hasSlimSyncBar?: boolean;
         hasSidebarSyncSummary?: boolean;
-        hasRevealBtn?: boolean;
+        hasOwnerFilter?: boolean;
+        seriesCount?: number;
+        hasGroupOverview?: boolean;
+        overviewText?: string;
+        hasIgnorePeriodBtn?: boolean;
         syncBarText?: string;
       };
     }
@@ -1464,11 +1693,116 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     false,
     'DocumentList sidebar must not render legacy .sync-summary',
   );
-  assert.equal(docsVal?.hasRevealBtn, true, 'PdfInspector should expose Reveal Unmasked toggle');
+  assert.equal(docsVal?.hasOwnerFilter, true, 'DocumentList should render individual owner filter');
+  assert.equal(docsVal?.seriesCount, 2, 'Grouped sidebar should render 2 series rows');
+  assert.equal(
+    docsVal?.hasGroupOverview,
+    true,
+    'Documents tab should show DocumentGroupOverview by default',
+  );
+  assert.ok(
+    (docsVal?.overviewText || '').includes('Payslips · Workday') &&
+      (docsVal?.overviewText || '').includes('$12,000.00'),
+    `DocumentGroupOverview should display aggregated title and totals, got: ${docsVal?.overviewText}`,
+  );
+  assert.equal(
+    docsVal?.hasIgnorePeriodBtn,
+    true,
+    'DocumentGroupOverview should expose Ignore button for missing period',
+  );
   assert.ok(
     (docsVal?.syncBarText || '').includes('Errors: 2'),
     `Documents sync bar must display partial sync Errors count, got: ${docsVal?.syncBarText}`,
   );
+
+  // Click Ignore missing period button -> triggers POST /api/documents/missing-periods/ignore
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="ignore-period-btn-2026-02-H2"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.ok(
+    recordedApiCalls.some((c) => c.startsWith('POST /api/documents/missing-periods/ignore')),
+    `Expected POST /api/documents/missing-periods/ignore, saw: ${JSON.stringify(recordedApiCalls)}`,
+  );
+
+  // Filter to Primary individual -> shows only 1 series row (owner=user)
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="owner-filter-user"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const ownerFilterCheck = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelectorAll('[data-testid^="series-row-"]').length`,
+    returnByValue: true,
+  });
+  assert.equal(
+    (ownerFilterCheck.result as { value?: number })?.value,
+    1,
+    'Selecting Primary individual filter should show only Primary series',
+  );
+
+  // Expand series sub-list and open doc-1 in PdfInspector
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="series-toggle-payslip|user|workday"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="series-doc-doc-1"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  const inspectorCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasRevealBtn: Array.from(document.querySelectorAll('button')).some((b) => (b.textContent || '').includes('Reveal Unmasked')),
+      hasArchiveBtn: Boolean(document.querySelector('[data-testid="inspector-archive-btn"]')),
+      hasDeleteBtn: Boolean(document.querySelector('[data-testid="inspector-delete-btn"]')),
+      hasBackBtn: Boolean(document.querySelector('[data-testid="back-to-series-btn"]')),
+    }))()`,
+    returnByValue: true,
+  });
+  const inspVal = (
+    inspectorCheck.result as {
+      value?: {
+        hasRevealBtn?: boolean;
+        hasArchiveBtn?: boolean;
+        hasDeleteBtn?: boolean;
+        hasBackBtn?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(inspVal?.hasRevealBtn, true, 'PdfInspector should expose Reveal Unmasked toggle');
+  assert.equal(inspVal?.hasArchiveBtn, true, 'PdfInspector should expose Archive button');
+  assert.equal(inspVal?.hasDeleteBtn, true, 'PdfInspector should expose Delete button');
+  assert.equal(inspVal?.hasBackBtn, true, 'PdfInspector should expose Back to series button');
+
+  // Clicking Archive sends POST /api/documents/doc-1/archive; clicking Delete opens MUI Dialog
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="inspector-archive-btn"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.ok(
+    recordedApiCalls.some((c) => c.startsWith('POST /api/documents/doc-1/archive')),
+    'Archive button should call POST /api/documents/doc-1/archive',
+  );
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="inspector-delete-btn"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const delDialogCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const dlg = document.querySelector('[data-testid="delete-document-dialog"]');
+      const text = dlg?.textContent || '';
+      const cancelBtn = Array.from(dlg?.querySelectorAll('button') || []).find((b) => (b.textContent || '').trim() === 'Cancel');
+      cancelBtn?.click();
+      return { open: Boolean(dlg), text };
+    })()`,
+    returnByValue: true,
+  });
+  const delDlgVal = (delDialogCheck.result as { value?: { open?: boolean; text?: string } })?.value;
+  assert.equal(delDlgVal?.open, true, 'Delete button must open MUI confirmation dialog');
+  assert.ok(
+    (delDlgVal?.text || '').includes('Nextcloud'),
+    `Delete dialog must warn about Nextcloud deletion, got: ${delDlgVal?.text}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 120));
 
   // Open Duplicate Review modal from Documents sync toolbar and verify stubbed duplicate group renders
   const dupBtnCheck = await cdp.call('Runtime.evaluate', {
