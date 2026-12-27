@@ -665,8 +665,12 @@ export class ParseService implements ParseServicePort {
     });
     const accounts = await this.db.listAccounts({ activeOnly: false });
     const accountsById = new Map(accounts.map((a) => [Number(a.id), a]));
+    const ignoredMissingPeriods =
+      typeof this.db.listIgnoredMissingPeriods === 'function'
+        ? await this.db.listIgnoredMissingPeriods({ taxYear })
+        : [];
 
-    const report = reconcileTaxYear(docs, items, accountsById);
+    const report = reconcileTaxYear(docs, items, accountsById, { ignoredMissingPeriods });
     if (report.statusUpdates.size > 0) {
       await this.db.updateLineItemReconciliation(report.statusUpdates);
     }

@@ -1244,4 +1244,111 @@ describe('ParserBaseAndReconciliationTests', () => {
       false,
     );
   });
+
+  it('test_missing_monthly_payslips_respects_ignored_missing_periods', () => {
+    const jan = makeDoc({
+      id: 'cec-ig-jan',
+      tax_year: 2026,
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: {
+        ytd_taxes_available: false,
+        pay_period_label: '01/26',
+        gross_cents: 600_000,
+        ytd_gross_cents: 600_000,
+      },
+    });
+    const apr = makeDoc({
+      id: 'cec-ig-apr',
+      tax_year: 2026,
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: {
+        ytd_taxes_available: false,
+        pay_period_label: '04/26',
+        gross_cents: 600_000,
+        ytd_gross_cents: 1_200_000,
+      },
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 501,
+        document_id: jan.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        amount_cents: 600_000,
+      }),
+      makeItem({
+        id: 502,
+        document_id: apr.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        amount_cents: 600_000,
+      }),
+    ];
+
+    // Without ignores, 02/26 and 03/26 are both missing
+    const reportAll = reconcileTaxYear([jan, apr], items, {});
+    const warnAll = reportAll.warnings.find((w) => w.code === 'missing_monthly_payslips');
+    assert.ok(warnAll);
+    assert.deepEqual(warnAll.details?.missing_periods, ['02/26', '03/26']);
+
+    // Ignoring 2026-02 leaves only 03/26
+    const reportPartial = reconcileTaxYear(
+      [jan, apr],
+      items,
+      {},
+      {
+        ignoredMissingPeriods: [
+          {
+            id: 1,
+            series_key: 'payslip|spouse|cal employee connect',
+            tax_year: 2026,
+            period_key: '2026-02',
+            reason: 'Leave',
+            created_by: 1,
+            created_at: '2026-04-01T00:00:00Z',
+          },
+        ],
+      },
+    );
+    const warnPartial = reportPartial.warnings.find((w) => w.code === 'missing_monthly_payslips');
+    assert.ok(warnPartial);
+    assert.deepEqual(warnPartial.details?.missing_periods, ['03/26']);
+
+    // Ignoring both 2026-02 and 2026-03 suppresses the warning completely
+    const reportNone = reconcileTaxYear(
+      [jan, apr],
+      items,
+      {},
+      {
+        ignoredMissingPeriods: [
+          {
+            id: 1,
+            series_key: 'payslip|spouse|cal employee connect',
+            tax_year: 2026,
+            period_key: '2026-02',
+            reason: 'Leave',
+            created_by: 1,
+            created_at: '2026-04-01T00:00:00Z',
+          },
+          {
+            id: 2,
+            series_key: 'payslip|spouse|cal employee connect',
+            tax_year: 2026,
+            period_key: '2026-03',
+            reason: 'Leave',
+            created_by: 1,
+            created_at: '2026-04-01T00:00:00Z',
+          },
+        ],
+      },
+    );
+    assert.equal(
+      reportNone.warnings.some((w) => w.code === 'missing_monthly_payslips'),
+      false,
+    );
+  });
 });

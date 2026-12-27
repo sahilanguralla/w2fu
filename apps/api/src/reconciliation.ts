@@ -3,9 +3,12 @@ import type {
   AccountRecord,
   DocumentRecord,
   DomainWarning,
+  IgnoredMissingPeriodRecord,
   LineItemRecord,
+  OwnerRole,
   ReconciliationStatus,
 } from '@w2fu/shared';
+import { buildDocumentSeriesKey } from './document-groups.js';
 
 export type { ReconciliationReport };
 
@@ -254,10 +257,15 @@ export function reconcileTaxYear(
   documents: DocumentRecord[],
   lineItems: LineItemRecord[],
   accountsById: Map<number, AccountRecord> | Record<number, AccountRecord>,
+  opts?: { ignoredMissingPeriods?: IgnoredMissingPeriodRecord[] },
 ): ReconciliationReport {
   const statusUpdates = new Map<number, [ReconciliationStatus, string]>();
   const warnings: DomainWarning[] = [];
   const metrics: Record<string, unknown> = {};
+  const ignoredPeriodKeys = new Set<string>();
+  for (const ig of opts?.ignoredMissingPeriods ?? []) {
+    ignoredPeriodKeys.add(`${ig.series_key}\0${ig.tax_year}\0${ig.period_key}`);
+  }
 
   const activeDocs = documents.filter((d) => (d.status ?? 'active') === 'active');
   const docsById = new Map<string, DocumentRecord>();
@@ -757,12 +765,26 @@ export function reconcileTaxYear(
           if (janYtd > janMaxYtd) janMaxYtd = janYtd;
         }
       }
-      if (janMaxYtd > janTotalGross && !observedMonths.has(`${targetYear - 1}-12`)) {
+      const ownerRole: OwnerRole | null =
+        owner === 'user' || owner === 'spouse' || owner === 'joint' ? owner : null;
+      const seriesKey = buildDocumentSeriesKey('payslip', ownerRole, inst);
+      const isPeriodIgnored = (targetPeriodKey: string): boolean =>
+        ignoredPeriodKeys.has(`${seriesKey}\0${targetYear}\0${targetPeriodKey}`) ||
+        ignoredPeriodKeys.has(
+          `${seriesKey}\0${Number(targetPeriodKey.slice(0, 4))}\0${targetPeriodKey}`,
+        );
+
+      const priorDecKey = `${targetYear - 1}-12`;
+      if (
+        janMaxYtd > janTotalGross &&
+        !observedMonths.has(priorDecKey) &&
+        !isPeriodIgnored(priorDecKey)
+      ) {
         missing.push(`12/${String(targetYear - 1).slice(-2)}`);
       }
-      for (let m = 1; m <= maxM; m++) {
+      for (let m = 1; m <= maxM; m += 1) {
         const key = `${targetYear}-${String(m).padStart(2, '0')}`;
-        if (!observedMonths.has(key)) {
+        if (!observedMonths.has(key) && !isPeriodIgnored(key)) {
           missing.push(`${String(m).padStart(2, '0')}/${String(targetYear).slice(-2)}`);
         }
       }
