@@ -6,7 +6,11 @@ export type TaxWrapper =
   'taxable' | 'hsa' | 'tax_deferred_401k_ira' | 'roth' | '529' | 'credit_card';
 export type FilingStatus = 'mfj' | 'single' | 'mfs' | 'hoh';
 export type DocumentSource = 'nextcloud' | 'ui_upload';
-export type DocumentStatus = 'active' | 'archived_missing_in_nextcloud' | 'archived_duplicate';
+export type DocumentStatus =
+  'active' | 'archived_missing_in_nextcloud' | 'archived_duplicate' | 'archived_user';
+export type DocumentOwnerFilter = 'all' | 'user' | 'spouse' | 'joint' | 'unassigned';
+export type PeriodCadence = 'semi_monthly' | 'biweekly' | 'monthly' | 'quarterly' | 'none';
+export type PeriodSlotStatus = 'present' | 'missing' | 'ignored';
 export type UiTheme = 'light' | 'dark' | 'classic';
 export type ExtractionStatus =
   'pending' | 'extracted' | 'scanned_no_text' | 'encrypted_pdf' | 'error';
@@ -216,6 +220,121 @@ export interface DocumentDetailResponse {
   document: DocumentRecord;
   pages: DocumentPageRecord[];
   masked: boolean;
+}
+
+export interface IgnoredMissingPeriodRecord {
+  id: number;
+  series_key: string;
+  tax_year: number;
+  period_key: string;
+  reason: string | null;
+  created_by: number | null;
+  created_at: string;
+}
+
+export interface SeriesPeriodSlot {
+  period_key: string;
+  label: string;
+  status: PeriodSlotStatus;
+  document_ids: string[];
+  ignore_reason: string | null;
+}
+
+export interface SeriesTotals {
+  gross_income_cents: number;
+  federal_withheld_cents: number;
+  state_withheld_cents: number;
+  payroll_tax_withheld_cents: number;
+  investment_income_cents: number;
+  latest_balance_cents: number | null;
+  period_activity_cents: number | null;
+  period_activity_label: string | null;
+  superseded_by: 'w2' | '1099' | null;
+  is_non_taxable_wrapper: boolean;
+  active_line_items_count: number;
+  superseded_line_items_count: number;
+}
+
+export interface SeriesYearCoverage {
+  tax_year: number;
+  cadence: PeriodCadence;
+  superseded_by_w2: boolean;
+  superseded_by_1099: boolean;
+  present_count: number;
+  missing_count: number;
+  ignored_count: number;
+  slots: SeriesPeriodSlot[];
+  totals: SeriesTotals;
+}
+
+export interface DocumentGroupMember {
+  document: DocumentRecord;
+  period_label: string | null;
+  period_sort_key: string | null;
+  period_keys: string[];
+  line_items_count: number;
+  needs_confirmation_count: number;
+}
+
+export interface DocumentSeriesGroup {
+  series_key: string;
+  doc_category: string;
+  category_label: string;
+  doc_owner: OwnerRole | null;
+  institution: string | null;
+  tax_years: number[];
+  has_unassigned_year: boolean;
+  cadence: PeriodCadence;
+  active_count: number;
+  archived_count: number;
+  needs_confirmation_count: number;
+  error_count: number;
+  missing_count: number;
+  ignored_missing_count: number;
+  earliest_period: string | null;
+  latest_period: string | null;
+  totals: SeriesTotals;
+  year_coverages: SeriesYearCoverage[];
+  documents: DocumentGroupMember[];
+}
+
+export interface DocumentGroupsResponse {
+  groups: DocumentSeriesGroup[];
+  available_years: number[];
+  has_unassigned_year: boolean;
+  available_owners: ('user' | 'spouse' | 'joint' | 'unassigned')[];
+  total_documents: number;
+  total_missing_periods: number;
+}
+
+export interface DocumentArchiveResponse {
+  document: DocumentRecord;
+  reconciled_years: number[];
+}
+
+export interface DocumentRestoreResponse {
+  document: DocumentRecord;
+  reconciled_years: number[];
+}
+
+export interface DocumentDeleteResponse {
+  deleted_document_id: string;
+  nextcloud_deleted: boolean;
+  nextcloud_already_missing: boolean;
+  reconciled_years: number[];
+}
+
+export interface IgnoreMissingPeriodRequest {
+  series_key: string;
+  tax_year: number;
+  period_key: string;
+  reason?: string;
+}
+
+export interface UnignoreMissingPeriodRequest {
+  series_key: string;
+  tax_year: number;
+  period_key: string;
 }
 
 // --- Parsing & Line Items ---

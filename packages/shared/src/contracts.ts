@@ -97,6 +97,7 @@ export interface NextcloudClientPort {
     opts?: { ifNoneMatch?: boolean },
   ): Promise<RemotePdfEntry>;
   movePdf(sourceFullPath: string, destRelativeSubpath: string): Promise<RemotePdfEntry>;
+  deletePdf?(fullPath: string): Promise<{ deleted: boolean; alreadyMissing: boolean }>;
 }
 
 export interface PdfInspectionResult {
@@ -117,6 +118,7 @@ export interface SafePdfCachePort {
   resolvePath(cacheFilename: string): string;
   store(data: Buffer | Uint8Array): Promise<string>;
   read(cacheFilename: string): Promise<Buffer>;
+  remove?(cacheFilename: string): Promise<void>;
 }
 
 export interface ParsedLineItem {

@@ -11,6 +11,7 @@ import type {
   EstimatedPaymentRecord,
   ExtractionStatus,
   HouseholdSettings,
+  IgnoredMissingPeriodRecord,
   LabelMappingRecord,
   LineItemAuditRecord,
   LineItemRecord,
@@ -393,7 +394,7 @@ export class PostgresDatabase implements DatabasePort {
           UPDATE documents
           SET nextcloud_path = NULL,
               status = CASE
-                WHEN status = 'archived_duplicate' THEN 'archived_duplicate'
+                WHEN status IN ('archived_duplicate', 'archived_user') THEN status
                 ELSE 'archived_missing_in_nextcloud'
               END,
               updated_at = NOW()
@@ -2213,6 +2214,156 @@ export class PostgresDatabase implements DatabasePort {
       normalized as unknown as Record<string, unknown>,
     );
     return normalizeHouseholdSettings(saved);
+  }
+
+  async archiveDocument(docId: string, opts?: { reason?: string }): Promise<DocumentRecord | null> {
+    const parsedId = parseUuid(docId);
+    if (parsedId === null) {
+      return null;
+    }
+    const nowIso = new Date().toISOString();
+    const metaPatch: Record<string, unknown> = {
+      archived_at: nowIso,
+    };
+    if (opts?.reason !== undefined && opts.reason.trim().length > 0) {
+      metaPatch.archived_reason = stripNul(opts.reason.trim());
+    }
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        UPDATE documents
+        SET status = 'archived_user',
+            parse_metadata_json = COALESCE(parse_metadata_json, '{}'::jsonb) || $1::jsonb,
+            updated_at = NOW()
+        WHERE id = $2::uuid
+        RETURNING *
+        `,
+        [jsonParam(metaPatch), parsedId],
+      );
+      return normalizeDocRow(res.rows[0]);
+    });
+  }
+
+  async restoreDocument(docId: string): Promise<DocumentRecord | null> {
+    const parsedId = parseUuid(docId);
+    if (parsedId === null) {
+      return null;
+    }
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        UPDATE documents
+        SET status = 'active',
+            duplicate_of_document_id = NULL,
+            updated_at = NOW()
+        WHERE id = $1::uuid
+        RETURNING *
+        `,
+        [parsedId],
+      );
+      return normalizeDocRow(res.rows[0]);
+    });
+  }
+
+  async deleteDocument(
+    docId: string,
+  ): Promise<{ deleted: boolean; taxYear: number | null; cacheFilename: string | null }> {
+    const parsedId = parseUuid(docId);
+    if (parsedId === null) {
+      return { deleted: false, taxYear: null, cacheFilename: null };
+    }
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        DELETE FROM documents
+        WHERE id = $1::uuid
+        RETURNING tax_year, cache_filename
+        `,
+        [parsedId],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        return { deleted: false, taxYear: null, cacheFilename: null };
+      }
+      const taxYear =
+        typeof row.tax_year === 'number' && Number.isInteger(row.tax_year) ? row.tax_year : null;
+      const cacheFilename = typeof row.cache_filename === 'string' ? row.cache_filename : null;
+      return { deleted: true, taxYear, cacheFilename };
+    });
+  }
+
+  async listIgnoredMissingPeriods(opts?: {
+    taxYear?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord[]> {
+    const taxYear = opts?.taxYear ?? null;
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        SELECT id, series_key, tax_year, period_key, reason, created_by, created_at
+        FROM ignored_missing_periods
+        WHERE ($1::integer IS NULL OR tax_year = $2::integer)
+        ORDER BY tax_year DESC, series_key ASC, period_key ASC
+        `,
+        [taxYear, taxYear],
+      );
+      return res.rows.map((row) => normalizeRow(row) as unknown as IgnoredMissingPeriodRecord);
+    });
+  }
+
+  async upsertIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+    reason?: string | null;
+    userId?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        INSERT INTO ignored_missing_periods (series_key, tax_year, period_key, reason, created_by)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (series_key, tax_year, period_key) DO UPDATE SET
+            reason = EXCLUDED.reason,
+            created_by = COALESCE(EXCLUDED.created_by, ignored_missing_periods.created_by)
+        RETURNING id, series_key, tax_year, period_key, reason, created_by, created_at
+        `,
+        [
+          stripNul(input.seriesKey.trim()),
+          Math.trunc(input.taxYear),
+          stripNul(input.periodKey.trim()),
+          stripNulNullable(input.reason ?? null),
+          input.userId ?? null,
+        ],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new Error('Failed to save ignored missing period');
+      }
+      return normalizeRow(row) as unknown as IgnoredMissingPeriodRecord;
+    });
+  }
+
+  async deleteIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+  }): Promise<boolean> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        DELETE FROM ignored_missing_periods
+        WHERE series_key = $1
+          AND tax_year = $2
+          AND period_key = $3
+        `,
+        [
+          stripNul(input.seriesKey.trim()),
+          Math.trunc(input.taxYear),
+          stripNul(input.periodKey.trim()),
+        ],
+      );
+      return (res.rowCount ?? 0) > 0;
+    });
   }
 }
 
