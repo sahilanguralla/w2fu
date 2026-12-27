@@ -2,10 +2,15 @@ import Busboy from 'busboy';
 import type { Request } from 'express';
 import { Router } from 'express';
 import type {
+  DocumentArchiveResponse,
+  DocumentDeleteResponse,
+  DocumentOwnerFilter,
+  DocumentRestoreResponse,
   DocumentStatus,
   DuplicateResolveAction,
   ResolveDuplicatesResponse,
 } from '@w2fu/shared';
+import { buildDocumentGroups } from '../document-groups.js';
 import { NextcloudConflictError, NextcloudError } from '../nextcloud-client.js';
 import { MAX_PDF_BYTES, PdfValidationError } from '../pdf-inspector.js';
 import { maskPii, maskPiiInTables } from '../security.js';
@@ -25,7 +30,12 @@ const ALLOWED_DOC_STATUSES = new Set<string>([
   'active',
   'archived_missing_in_nextcloud',
   'archived_duplicate',
+  'archived_user',
 ]);
+
+const ALLOWED_OWNER_FILTERS = new Set<string>(['all', 'user', 'spouse', 'joint', 'unassigned']);
+const VALID_PERIOD_KEY_RE =
+  /^\d{4}-(?:0[1-9]|1[0-2])(?:-H[12]|-(?:0[1-9]|[12]\d|3[01]))?$|^\d{4}-Q[1-4]$/;
 
 interface MultipartUploadResult {
   filename: string;
@@ -314,6 +324,156 @@ export function createDocumentsRouter(ctx: AppContext): Router {
         includeArchived,
       });
       sendJson(res, { documents: docs });
+    }),
+  );
+
+  router.get(
+    '/api/documents/groups',
+    wrapAsync(async (req, res) => {
+      const rawYear = typeof req.query.tax_year === 'string' ? req.query.tax_year.trim() : '';
+      let taxYearFilter: number | 'unassigned' | null = null;
+      if (rawYear) {
+        if (rawYear.toLowerCase() === 'unassigned') {
+          taxYearFilter = 'unassigned';
+        } else if (/^-?\d+$/.test(rawYear)) {
+          const parsedYear = Number(rawYear);
+          if (parsedYear < 2000 || parsedYear > 2099) {
+            sendJson(res, { error: 'tax_year must be between 2000 and 2099' }, 400);
+            return;
+          }
+          taxYearFilter = parsedYear;
+        } else {
+          sendJson(res, { error: 'Invalid tax_year parameter' }, 400);
+          return;
+        }
+      }
+
+      const rawOwner =
+        typeof req.query.owner === 'string' ? req.query.owner.trim().toLowerCase() : '';
+      let ownerFilter: DocumentOwnerFilter | null = null;
+      if (rawOwner) {
+        if (!ALLOWED_OWNER_FILTERS.has(rawOwner)) {
+          sendJson(res, { error: 'Invalid owner parameter' }, 400);
+          return;
+        }
+        ownerFilter = rawOwner as DocumentOwnerFilter;
+      }
+
+      const rawArchived =
+        typeof req.query.include_archived === 'string'
+          ? req.query.include_archived.trim().toLowerCase()
+          : '';
+      let includeArchived = false;
+      if (rawArchived) {
+        if (rawArchived === '1' || rawArchived === 'true' || rawArchived === 'yes') {
+          includeArchived = true;
+        } else if (rawArchived === '0' || rawArchived === 'false' || rawArchived === 'no') {
+          includeArchived = false;
+        } else {
+          sendJson(res, { error: 'Invalid include_archived parameter' }, 400);
+          return;
+        }
+      }
+
+      const [allDocs, allItems, accounts, ignoredPeriods] = await Promise.all([
+        ctx.db.listDocuments({ includeArchived: true }),
+        ctx.db.listLineItems({ activeDocsOnly: false }),
+        ctx.db.listAccounts({ activeOnly: false }),
+        ctx.db.listIgnoredMissingPeriods(),
+      ]);
+
+      const accountsById = new Map(accounts.map((a) => [Number(a.id), a]));
+      const grouped = buildDocumentGroups({
+        documents: allDocs,
+        lineItems: allItems,
+        accountsById,
+        ignoredPeriods,
+        taxYearFilter,
+        ownerFilter,
+        includeArchived,
+      });
+      sendJson(res, grouped);
+    }),
+  );
+
+  router.post(
+    '/api/documents/missing-periods/ignore',
+    wrapAsync(async (req, res) => {
+      const payload = await readJsonBody(req, res);
+      if (payload === null) return;
+
+      const seriesKey = typeof payload.series_key === 'string' ? payload.series_key.trim() : '';
+      if (!seriesKey || seriesKey.length > 200 || seriesKey.includes('\x00')) {
+        sendJson(res, { error: 'series_key must be a non-empty string (max 200 chars)' }, 400);
+        return;
+      }
+
+      const rawYear = payload.tax_year;
+      if (!isInt(rawYear) || rawYear < 2000 || rawYear > 2099) {
+        sendJson(res, { error: 'tax_year must be an integer between 2000 and 2099' }, 400);
+        return;
+      }
+
+      const periodKey = typeof payload.period_key === 'string' ? payload.period_key.trim() : '';
+      if (!VALID_PERIOD_KEY_RE.test(periodKey)) {
+        sendJson(res, { error: 'Invalid period_key format' }, 400);
+        return;
+      }
+
+      let reason: string | null = null;
+      if (payload.reason !== undefined && payload.reason !== null) {
+        if (typeof payload.reason !== 'string') {
+          sendJson(res, { error: 'reason must be a string' }, 400);
+          return;
+        }
+        if (payload.reason.length > 500) {
+          sendJson(res, { error: 'reason must be at most 500 characters' }, 400);
+          return;
+        }
+        reason = payload.reason.trim() || null;
+      }
+
+      const saved = await ctx.db.upsertIgnoredMissingPeriod({
+        seriesKey,
+        taxYear: rawYear,
+        periodKey,
+        reason,
+        userId: req.session?.user_id ?? null,
+      });
+      sendJson(res, { ignored_period: saved });
+    }),
+  );
+
+  router.post(
+    '/api/documents/missing-periods/unignore',
+    wrapAsync(async (req, res) => {
+      const payload = await readJsonBody(req, res);
+      if (payload === null) return;
+
+      const seriesKey = typeof payload.series_key === 'string' ? payload.series_key.trim() : '';
+      if (!seriesKey || seriesKey.length > 200 || seriesKey.includes('\x00')) {
+        sendJson(res, { error: 'series_key must be a non-empty string (max 200 chars)' }, 400);
+        return;
+      }
+
+      const rawYear = payload.tax_year;
+      if (!isInt(rawYear) || rawYear < 2000 || rawYear > 2099) {
+        sendJson(res, { error: 'tax_year must be an integer between 2000 and 2099' }, 400);
+        return;
+      }
+
+      const periodKey = typeof payload.period_key === 'string' ? payload.period_key.trim() : '';
+      if (!VALID_PERIOD_KEY_RE.test(periodKey)) {
+        sendJson(res, { error: 'Invalid period_key format' }, 400);
+        return;
+      }
+
+      const removed = await ctx.db.deleteIgnoredMissingPeriod({
+        seriesKey,
+        taxYear: rawYear,
+        periodKey,
+      });
+      sendJson(res, { removed });
     }),
   );
 
@@ -645,6 +805,149 @@ export function createDocumentsRouter(ctx: AppContext): Router {
         raw_line: masked ? maskPii(String(item.raw_line || '')) : String(item.raw_line || ''),
       }));
       sendJson(res, { document: doc, line_items: rendered, masked });
+    }),
+  );
+
+  router.post(
+    '/api/documents/:doc_id/archive',
+    wrapAsync(async (req, res) => {
+      const docId = parseUuid(req.params.doc_id);
+      if (!docId) {
+        sendJson(res, { error: 'Invalid document ID' }, 400);
+        return;
+      }
+      const payload = await readJsonBody(req, res, { allowEmpty: true });
+      if (payload === null) return;
+
+      let reason: string | undefined;
+      if (payload.reason !== undefined && payload.reason !== null) {
+        if (typeof payload.reason !== 'string') {
+          sendJson(res, { error: 'reason must be a string' }, 400);
+          return;
+        }
+        if (payload.reason.length > 500) {
+          sendJson(res, { error: 'reason must be at most 500 characters' }, 400);
+          return;
+        }
+        reason = payload.reason;
+      }
+
+      const updated = await ctx.db.archiveDocument(docId, { reason });
+      if (!updated) {
+        sendJson(res, { error: 'Document not found' }, 404);
+        return;
+      }
+
+      const reconciledYears: number[] = [];
+      if (typeof updated.tax_year === 'number') {
+        await ctx.parseService.reconcileYear(updated.tax_year);
+        reconciledYears.push(updated.tax_year);
+      }
+
+      const response: DocumentArchiveResponse = {
+        document: updated,
+        reconciled_years: reconciledYears,
+      };
+      sendJson(res, response);
+    }),
+  );
+
+  router.post(
+    '/api/documents/:doc_id/restore',
+    wrapAsync(async (req, res) => {
+      const docId = parseUuid(req.params.doc_id);
+      if (!docId) {
+        sendJson(res, { error: 'Invalid document ID' }, 400);
+        return;
+      }
+      const payload = await readJsonBody(req, res, { allowEmpty: true });
+      if (payload === null) return;
+
+      const updated = await ctx.db.restoreDocument(docId);
+      if (!updated) {
+        sendJson(res, { error: 'Document not found' }, 404);
+        return;
+      }
+
+      const reconciledYears: number[] = [];
+      if (typeof updated.tax_year === 'number') {
+        await ctx.parseService.reconcileYear(updated.tax_year);
+        reconciledYears.push(updated.tax_year);
+      }
+
+      const response: DocumentRestoreResponse = {
+        document: updated,
+        reconciled_years: reconciledYears,
+      };
+      sendJson(res, response);
+    }),
+  );
+
+  router.post(
+    '/api/documents/:doc_id/delete',
+    wrapAsync(async (req, res) => {
+      const docId = parseUuid(req.params.doc_id);
+      if (!docId) {
+        sendJson(res, { error: 'Invalid document ID' }, 400);
+        return;
+      }
+      const payload = await readJsonBody(req, res, { allowEmpty: true });
+      if (payload === null) return;
+
+      const existing = await ctx.db.getDocument(docId);
+      if (!existing) {
+        sendJson(res, { error: 'Document not found' }, 404);
+        return;
+      }
+
+      let nextcloudDeleted = false;
+      let nextcloudAlreadyMissing = false;
+      if (existing.nextcloud_path) {
+        if (typeof ctx.nextcloudClient.deletePdf !== 'function') {
+          sendJson(res, { error: 'Nextcloud deletion is not configured' }, 502);
+          return;
+        }
+        try {
+          const ncRes = await ctx.nextcloudClient.deletePdf(existing.nextcloud_path);
+          nextcloudDeleted = ncRes.deleted;
+          nextcloudAlreadyMissing = ncRes.alreadyMissing;
+        } catch (err) {
+          if (err instanceof NextcloudError) {
+            sendJson(res, { error: err.message }, 502);
+            return;
+          }
+          sendJson(res, { error: 'Failed to delete document from Nextcloud' }, 502);
+          return;
+        }
+      }
+
+      const delResult = await ctx.db.deleteDocument(docId);
+      if (!delResult.deleted) {
+        sendJson(res, { error: 'Document not found' }, 404);
+        return;
+      }
+
+      if (delResult.cacheFilename && typeof ctx.pdfCache.remove === 'function') {
+        try {
+          await ctx.pdfCache.remove(delResult.cacheFilename);
+        } catch {
+          ctx.logError(`Failed removing cached PDF for deleted document ${docId}`);
+        }
+      }
+
+      const reconciledYears: number[] = [];
+      if (delResult.taxYear !== null) {
+        await ctx.parseService.reconcileYear(delResult.taxYear);
+        reconciledYears.push(delResult.taxYear);
+      }
+
+      const response: DocumentDeleteResponse = {
+        deleted_document_id: docId,
+        nextcloud_deleted: nextcloudDeleted,
+        nextcloud_already_missing: nextcloudAlreadyMissing,
+        reconciled_years: reconciledYears,
+      };
+      sendJson(res, response);
     }),
   );
 
