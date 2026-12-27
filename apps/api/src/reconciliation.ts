@@ -769,10 +769,7 @@ export function reconcileTaxYear(
         owner === 'user' || owner === 'spouse' || owner === 'joint' ? owner : null;
       const seriesKey = buildDocumentSeriesKey('payslip', ownerRole, inst);
       const isPeriodIgnored = (targetPeriodKey: string): boolean =>
-        ignoredPeriodKeys.has(`${seriesKey}\0${targetYear}\0${targetPeriodKey}`) ||
-        ignoredPeriodKeys.has(
-          `${seriesKey}\0${Number(targetPeriodKey.slice(0, 4))}\0${targetPeriodKey}`,
-        );
+        ignoredPeriodKeys.has(`${seriesKey}\0${targetYear}\0${targetPeriodKey}`);
 
       const priorDecKey = `${targetYear - 1}-12`;
       if (

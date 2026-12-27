@@ -1039,6 +1039,14 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       response.end(uiJs);
       return;
     }
+    if (path === '/api/documents/doc-1/delete') {
+      response.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        Connection: 'close',
+      });
+      response.end(JSON.stringify({ error: 'Nextcloud DELETE failed with HTTP 500' }));
+      return;
+    }
     if (path === '/api/documents/groups') {
       const base = apiStubs['/api/documents/groups'] as {
         groups: { doc_owner: string | null }[];
@@ -1790,8 +1798,8 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     expression: `(() => {
       const dlg = document.querySelector('[data-testid="delete-document-dialog"]');
       const text = dlg?.textContent || '';
-      const cancelBtn = Array.from(dlg?.querySelectorAll('button') || []).find((b) => (b.textContent || '').trim() === 'Cancel');
-      cancelBtn?.click();
+      const confirmBtn = dlg?.querySelector('[data-testid="confirm-delete-document-btn"]');
+      confirmBtn?.click();
       return { open: Boolean(dlg), text };
     })()`,
     returnByValue: true,
@@ -1801,6 +1809,30 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   assert.ok(
     (delDlgVal?.text || '').includes('Nextcloud'),
     `Delete dialog must warn about Nextcloud deletion, got: ${delDlgVal?.text}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  // Failed 502 delete must display error alert INSIDE DeleteDocumentDialog so it isn't hidden behind the modal backdrop
+  const delErrCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const errEl = document.querySelector('[data-testid="delete-document-error"]');
+      const errText = errEl?.textContent || '';
+      const dlg = document.querySelector('[data-testid="delete-document-dialog"]');
+      const cancelBtn = Array.from(dlg?.querySelectorAll('button') || []).find((b) => (b.textContent || '').trim() === 'Cancel');
+      cancelBtn?.click();
+      return { hasError: Boolean(errEl), errText };
+    })()`,
+    returnByValue: true,
+  });
+  const delErrVal = (delErrCheck.result as { value?: { hasError?: boolean; errText?: string } })
+    ?.value;
+  assert.equal(
+    delErrVal?.hasError,
+    true,
+    'Failed 502 delete must surface an inline error alert inside DeleteDocumentDialog',
+  );
+  assert.ok(
+    (delErrVal?.errText || '').includes('Nextcloud DELETE failed with HTTP 500'),
+    `Expected inline error text in DeleteDocumentDialog, got: ${delErrVal?.errText}`,
   );
   await new Promise((resolve) => setTimeout(resolve, 120));
 

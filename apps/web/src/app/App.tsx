@@ -145,6 +145,7 @@ export default function App() {
   const [mutatingDocId, setMutatingDocId] = useState<string | null>(null);
   const [mutatingPeriodKey, setMutatingPeriodKey] = useState<string | null>(null);
   const [deleteTargetDoc, setDeleteTargetDoc] = useState<DocumentRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
 
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -280,6 +281,7 @@ export default function App() {
     setSelectedDocId(null);
     setDocDetail(null);
     setDeleteTargetDoc(null);
+    setDeleteError(null);
     setMutatingDocId(null);
     setMutatingPeriodKey(null);
     setNextcloudConfig(null);
@@ -722,13 +724,20 @@ export default function App() {
     }
   }
 
+  function handleRequestDeleteDoc(doc: DocumentRecord) {
+    setDeleteError(null);
+    setDeleteTargetDoc(doc);
+  }
+
   async function handleConfirmDeleteDoc(doc: DocumentRecord) {
     setDeletingDoc(true);
     setMutatingDocId(doc.id);
+    setDeleteError(null);
     setBanner(null);
     try {
       const res = await deleteDocument(doc.id);
       setDeleteTargetDoc(null);
+      setDeleteError(null);
       const nextDocId = selectedDocIdRef.current === doc.id ? null : selectedDocIdRef.current;
       if (selectedDocIdRef.current === doc.id) {
         selectedDocIdRef.current = null;
@@ -751,9 +760,11 @@ export default function App() {
         handleUnauthorized();
         return;
       }
+      const msg = getErrorMessage(err, 'Failed to delete document.');
+      setDeleteError(msg);
       setBanner({
         type: 'error',
-        text: getErrorMessage(err, 'Failed to delete document.'),
+        text: msg,
       });
     } finally {
       setDeletingDoc(false);
@@ -796,14 +807,16 @@ export default function App() {
     setMutatingPeriodKey(busyKey);
     setBanner(null);
     try {
-      await unignoreMissingPeriod({
+      const res = await unignoreMissingPeriod({
         series_key: seriesKey,
         tax_year: taxYear,
         period_key: periodKey,
       });
       setBanner({
         type: 'info',
-        text: `Restored missing-period tracking for ${periodKey}.`,
+        text: res.removed
+          ? `Restored missing-period tracking for ${periodKey}.`
+          : `No ignored entry found for ${periodKey} in ${taxYear}.`,
       });
       await refreshAfterMutation();
     } catch (err: unknown) {
@@ -1508,7 +1521,7 @@ export default function App() {
                     }
                     onArchiveDoc={handleArchiveDoc}
                     onRestoreDoc={handleRestoreDoc}
-                    onRequestDeleteDoc={setDeleteTargetDoc}
+                    onRequestDeleteDoc={handleRequestDeleteDoc}
                     mutatingDocId={mutatingDocId}
                   />
                 ) : (
@@ -1524,7 +1537,7 @@ export default function App() {
                     onSelectDoc={handleSelectDoc}
                     onArchiveDoc={handleArchiveDoc}
                     onRestoreDoc={handleRestoreDoc}
-                    onRequestDeleteDoc={setDeleteTargetDoc}
+                    onRequestDeleteDoc={handleRequestDeleteDoc}
                     onIgnoreMissingPeriod={handleIgnoreMissingPeriod}
                     onUnignoreMissingPeriod={handleUnignoreMissingPeriod}
                     onOpenUpload={() => setShowUploadModal(true)}
@@ -1613,7 +1626,11 @@ export default function App() {
       <DeleteDocumentDialog
         document={deleteTargetDoc}
         deleting={deletingDoc}
-        onCancel={() => setDeleteTargetDoc(null)}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTargetDoc(null);
+        }}
         onConfirm={handleConfirmDeleteDoc}
       />
     </Box>

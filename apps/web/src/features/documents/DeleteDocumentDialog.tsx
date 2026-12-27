@@ -14,6 +14,7 @@ import type { DocumentRecord } from '@w2fu/shared';
 export interface DeleteDocumentDialogProps {
   document: DocumentRecord | null;
   deleting: boolean;
+  error?: string | null;
   onCancel: () => void;
   onConfirm: (doc: DocumentRecord) => void | Promise<void>;
 }
@@ -21,6 +22,7 @@ export interface DeleteDocumentDialogProps {
 export default function DeleteDocumentDialog({
   document,
   deleting,
+  error = null,
   onCancel,
   onConfirm,
 }: DeleteDocumentDialogProps) {
@@ -70,6 +72,11 @@ export default function DeleteDocumentDialog({
               >
                 Nextcloud path: {document.nextcloud_path}
               </Typography>
+            ) : null}
+            {error ? (
+              <Alert severity="error" role="alert" data-testid="delete-document-error">
+                {error}
+              </Alert>
             ) : null}
           </Stack>
         ) : null}

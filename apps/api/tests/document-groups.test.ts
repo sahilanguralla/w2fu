@@ -712,4 +712,284 @@ describe('Document Series Grouping & Missing-Period Detection', () => {
     assert.equal(resIncluded.groups[0]!.missing_count, 1); // still missing from active coverage!
     assert.equal(resIncluded.groups[0]!.totals.investment_income_cents, 50_000);
   });
+
+  it('uses real parser investment categories (interest_income, cap_gain_distrib) and does not double-count dividend_qualified', () => {
+    const f1099 = makeDoc({
+      id: 'f1099-cons-2026',
+      tax_year: 2026,
+      doc_owner: 'joint',
+      doc_category: 'form_1099_consolidated',
+      institution: 'Fidelity',
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 100,
+        document_id: f1099.id,
+        category: 'interest_income',
+        label: '1099-INT Interest Income (Box 1)',
+        amount_cents: 150_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 101,
+        document_id: f1099.id,
+        category: 'dividend_ordinary',
+        label: '1099-DIV Ordinary Dividends (Box 1a)',
+        amount_cents: 1_000_000,
+        amount_scope: 'annual',
+      }),
+      makeItem({
+        id: 102,
+        document_id: f1099.id,
+        category: 'dividend_qualified',
+        label: '1099-DIV Qualified Dividends (Box 1b)',
+        amount_cents: 800_000,
+        amount_scope: 'informational',
+      }),
+      makeItem({
+        id: 103,
+        document_id: f1099.id,
+        category: 'cap_gain_distrib',
+        label: '1099-DIV Capital Gain Distributions (Box 2a)',
+        amount_cents: 250_000,
+        amount_scope: 'annual',
+      }),
+    ];
+
+    const res = buildDocumentGroups({
+      documents: [f1099],
+      lineItems: items,
+      accountsById: new Map(),
+      ignoredPeriods: [],
+      asOfDate: '2026-04-01',
+    });
+    // 150k + 1000k + 250k = 1,400,000 (NOT 2,200,000 from double-counting qualified dividends)
+    assert.equal(res.groups[0]!.totals.investment_income_cents, 1_400_000);
+  });
+
+  it('excludes 401(k) Change in Market Value from Total Contributions', () => {
+    const q1 = makeDoc({
+      id: 'k401-mv-q1',
+      tax_year: 2026,
+      doc_owner: 'user',
+      doc_category: 'retirement_401k',
+      institution: 'Fidelity NetBenefits',
+      account_id: 10,
+      parse_metadata_json: { quarter: 1 },
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 110,
+        document_id: q1.id,
+        category: 'retirement_contribution',
+        label: '401(k) Your Contributions',
+        amount_cents: 400_000,
+        reconciliation_status: 'excluded_wrapper',
+      }),
+      makeItem({
+        id: 111,
+        document_id: q1.id,
+        category: 'retirement_contribution',
+        label: '401(k) Employer Contributions',
+        amount_cents: 200_000,
+        reconciliation_status: 'excluded_wrapper',
+      }),
+      makeItem({
+        id: 112,
+        document_id: q1.id,
+        category: 'retirement_contribution',
+        label: '401(k) Change in Market Value',
+        amount_cents: -1_000_000,
+        reconciliation_status: 'excluded_wrapper',
+      }),
+      makeItem({
+        id: 113,
+        document_id: q1.id,
+        category: 'retirement_balance',
+        label: '401(k) Ending Balance',
+        amount_cents: 15_000_000,
+        reconciliation_status: 'excluded_wrapper',
+      }),
+    ];
+
+    const res = buildDocumentGroups({
+      documents: [q1],
+      lineItems: items,
+      accountsById: new Map([[10, makeAccount({ id: 10, tax_wrapper: 'tax_deferred_401k_ira' })]]),
+      ignoredPeriods: [],
+      asOfDate: '2026-04-15',
+    });
+    assert.equal(res.groups[0]!.totals.latest_balance_cents, 15_000_000);
+    assert.equal(res.groups[0]!.totals.period_activity_cents, 600_000);
+    assert.equal(res.groups[0]!.totals.period_activity_label, 'Total Contributions');
+  });
+
+  it('handles superseded multi-account brokerage YTD totals and deterministic same-date tie-breaks', () => {
+    const acct1Dec = makeDoc({
+      id: 'fid-acct1-dec',
+      tax_year: 2025,
+      doc_owner: 'joint',
+      doc_category: 'brokerage_statement',
+      institution: 'Fidelity',
+      account_id: 21,
+      parse_metadata_json: { statement_date: '2025-12-31' },
+    });
+    const acct2Dec = makeDoc({
+      id: 'fid-acct2-dec',
+      tax_year: 2025,
+      doc_owner: 'joint',
+      doc_category: 'brokerage_statement',
+      institution: 'Fidelity',
+      account_id: 22,
+      parse_metadata_json: { statement_date: '2025-12-31' },
+    });
+    const acct1Nov = makeDoc({
+      id: 'fid-acct1-nov',
+      tax_year: 2025,
+      doc_owner: 'joint',
+      doc_category: 'brokerage_statement',
+      institution: 'Fidelity',
+      account_id: 21,
+      parse_metadata_json: { statement_date: '2025-11-30' },
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 120,
+        document_id: acct1Nov.id,
+        account_id: 21,
+        tax_year: 2025,
+        category: 'dividend_ordinary',
+        amount_cents: 100_000,
+        amount_scope: 'ytd',
+        statement_date: '2025-11-30',
+        reconciliation_status: 'superseded_by_1099',
+      }),
+      makeItem({
+        id: 121,
+        document_id: acct1Dec.id,
+        account_id: 21,
+        tax_year: 2025,
+        category: 'dividend_ordinary',
+        amount_cents: 150_000,
+        amount_scope: 'ytd',
+        statement_date: '2025-12-31',
+        reconciliation_status: 'superseded_by_1099',
+      }),
+      makeItem({
+        id: 122,
+        document_id: acct2Dec.id,
+        account_id: 22,
+        tax_year: 2025,
+        category: 'dividend_ordinary',
+        amount_cents: 200_000,
+        amount_scope: 'ytd',
+        statement_date: '2025-12-31',
+        reconciliation_status: 'superseded_by_1099',
+      }),
+    ];
+
+    const res = buildDocumentGroups({
+      documents: [acct1Nov, acct1Dec, acct2Dec],
+      lineItems: items,
+      accountsById: new Map([
+        [21, makeAccount({ id: 21, account_last4: '1111', tax_wrapper: 'taxable' })],
+        [22, makeAccount({ id: 22, account_last4: '2222', tax_wrapper: 'taxable' })],
+      ]),
+      ignoredPeriods: [],
+      asOfDate: '2026-04-01',
+    });
+
+    // Both accounts' Dec YTD must be kept (150k + 200k = 350k), while acct1 Nov YTD is deduplicated
+    assert.equal(res.groups[0]!.totals.superseded_by, '1099');
+    assert.equal(res.groups[0]!.totals.investment_income_cents, 350_000);
+  });
+
+  it('scopes prior-year Dec ignore keys strictly by tax_year and avoids misleading superseded_by across mixed active/superseded years', () => {
+    const cec2025Nov = makeDoc({
+      id: 'cec-2025-nov',
+      tax_year: 2025,
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: {
+        ytd_taxes_available: false,
+        pay_period_label: '11/25',
+        gross_cents: 500_000,
+        ytd_gross_cents: 5_500_000,
+      },
+    });
+    const cec2026Jan = makeDoc({
+      id: 'cec-2026-jan',
+      tax_year: 2026,
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: {
+        ytd_taxes_available: false,
+        pay_period_label: '01/26',
+        gross_cents: 500_000,
+        ytd_gross_cents: 1_000_000,
+      },
+    });
+    const w2Spouse2025 = makeDoc({
+      id: 'w2-2025-sp',
+      tax_year: 2025,
+      doc_owner: 'spouse',
+      doc_category: 'w2',
+      institution: 'Cal Employee Connect',
+    });
+
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 130,
+        document_id: cec2025Nov.id,
+        owner: 'spouse',
+        tax_year: 2025,
+        category: 'wage_regular',
+        amount_cents: 500_000,
+        reconciliation_status: 'superseded_by_w2',
+      }),
+      makeItem({
+        id: 131,
+        document_id: cec2026Jan.id,
+        owner: 'spouse',
+        tax_year: 2026,
+        category: 'wage_regular',
+        amount_cents: 500_000,
+        reconciliation_status: 'active',
+      }),
+    ];
+
+    const seriesKey = buildDocumentSeriesKey('payslip', 'spouse', 'Cal Employee Connect');
+    // Ignored under tax_year 2025 ONLY — must NOT silently mark 2026's prior-Dec slot as ignored
+    const res = buildDocumentGroups({
+      documents: [cec2025Nov, cec2026Jan, w2Spouse2025],
+      lineItems: items,
+      accountsById: new Map(),
+      ignoredPeriods: [
+        {
+          id: 9,
+          series_key: seriesKey,
+          tax_year: 2025,
+          period_key: '2025-12',
+          reason: '2025 only',
+          created_by: 1,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      asOfDate: '2026-02-05',
+    });
+
+    const payslipGroup = res.groups.find((g) => g.doc_category === 'payslip')!;
+    const cov2026 = payslipGroup.year_coverages.find((c) => c.tax_year === 2026)!;
+    const cov2025 = payslipGroup.year_coverages.find((c) => c.tax_year === 2025)!;
+
+    assert.equal(cov2025.slots.find((s) => s.period_key === '2025-12')?.status, 'ignored');
+    assert.equal(cov2026.slots.find((s) => s.period_key === '2025-12')?.status, 'missing');
+
+    // Mixed years (2025 superseded by W-2, 2026 active): merged group.totals must NOT claim superseded_by: 'w2'
+    assert.equal(cov2025.superseded_by_w2, true);
+    assert.equal(cov2026.superseded_by_w2, false);
+    assert.equal(payslipGroup.totals.superseded_by, null);
+  });
 });

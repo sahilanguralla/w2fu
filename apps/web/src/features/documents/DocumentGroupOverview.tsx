@@ -275,6 +275,7 @@ export default function DocumentGroupOverview({
           {group.year_coverages.map((cov) => {
             const missingSlots = cov.slots.filter((s) => s.status === 'missing');
             const ignoredSlots = cov.slots.filter((s) => s.status === 'ignored');
+            const yearCards = group.year_coverages.length > 1 ? buildTotalsCards(cov.totals) : [];
 
             return (
               <Paper key={cov.tax_year} variant="outlined" sx={{ p: 1.5 }}>
@@ -308,6 +309,18 @@ export default function DocumentGroupOverview({
                       ) : null}
                     </Stack>
                   </Box>
+
+                  {yearCards.length > 0 ? (
+                    <Typography variant="caption" color="text.secondary">
+                      {cov.tax_year} totals:{' '}
+                      {yearCards.map((c) => `${c.label} ${c.value}`).join(' · ')}
+                      {cov.totals.superseded_by === 'w2'
+                        ? ' (superseded by W-2)'
+                        : cov.totals.superseded_by === '1099'
+                          ? ' (superseded by 1099)'
+                          : ''}
+                    </Typography>
+                  ) : null}
 
                   {cov.slots.length > 0 ? (
                     <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>

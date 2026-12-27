@@ -87,45 +87,29 @@ const GROSS_INCOME_CATEGORIES = new Set([
   'supplemental_wages',
 ]);
 
-const FED_WITHHELD_CATEGORIES = new Set([
-  'withholding_fed',
-  'withholding_fed_extra',
-  'w2_box2_fed_withheld',
-  'rsu_withholding_fed',
-]);
+const FED_WITHHELD_CATEGORIES = new Set(['withholding_fed', 'withholding_fed_extra']);
 
 const STATE_WITHHELD_CATEGORIES = new Set([
   'withholding_ca',
   'withholding_ny',
   'withholding_state',
-  'w2_box17_ca_withheld',
-  'w2_box17_ny_withheld',
-  'w2_box17_state_withheld',
-  'rsu_withholding_ca',
-  'rsu_withholding_ny',
-  'rsu_withholding_state',
 ]);
 
 const PAYROLL_TAX_CATEGORIES = new Set([
   'withholding_oasdi',
   'withholding_medicare',
   'withholding_casdi',
-  'w2_box4_oasdi_withheld',
-  'w2_box6_medicare_withheld',
-  'w2_box14_casdi',
 ]);
 
 const INVESTMENT_INCOME_CATEGORIES = new Set([
+  'interest_income',
   'interest_taxable',
   'interest_us_treasury',
   'dividend_ordinary',
-  'dividend_qualified',
   'cap_gain_short_term',
   'cap_gain_long_term',
-  '1099_int_interest',
-  '1099_div_ordinary',
-  '1099_b_st_gain',
-  '1099_b_lt_gain',
+  'cap_gain_distrib',
+  'cap_gain_dist',
 ]);
 
 const MONTH_SHORT_NAMES = [
@@ -714,10 +698,7 @@ function buildExpectedSlotsForYear(opts: {
         ignore_reason: null,
       };
     }
-    const ignored =
-      ignoredMap.get(`${seriesKey}\0${taxYear}\0${key}`) ??
-      ignoredMap.get(`${seriesKey}\0${Number(key.slice(0, 4))}\0${key}`) ??
-      null;
+    const ignored = ignoredMap.get(`${seriesKey}\0${taxYear}\0${key}`) ?? null;
     if (ignored) {
       return {
         period_key: key,
@@ -826,7 +807,10 @@ function computeSeriesTotalsForDocs(opts: {
             latestBalanceSort = itemSort;
             latestBalance = amt;
           }
-        } else if (cat === 'retirement_contribution') {
+        } else if (
+          cat === 'retirement_contribution' &&
+          !/market\s+value/i.test(String(item.label || ''))
+        ) {
           activitySum += amt;
           hasActivity = true;
           activityLabel = 'Total Contributions';
@@ -868,28 +852,49 @@ function computeSeriesTotalsForDocs(opts: {
   }
 
   for (const yearDocs of docsByYear.values()) {
-    // Identify latest YTD document per tax year (needed when superseded_by_w2/1099 overwrote superseded_by_newer_ytd)
-    let latestYtdDocId: string | null = null;
-    let latestYtdSort = '';
+    // Identify latest YTD document per (tax_year, account stream) when cross-series superseded,
+    // using a deterministic comparator (periodSortKey, totalYtdAmountCents, doc.id)
+    const latestYtdDocByStream = new Map<
+      string,
+      { docId: string; sortKey: string; ytdTotal: number }
+    >();
     if (totals.superseded_by !== null) {
       for (const doc of yearDocs) {
         const docItems = itemsByDoc.get(doc.id) ?? [];
-        const hasYtd = docItems.some(
+        const ytdItems = docItems.filter(
           (it) =>
             it.amount_scope === 'ytd' &&
             it.reconciliation_status !== 'excluded_user' &&
             it.reconciliation_status !== 'superseded_by_newer_ytd',
         );
-        if (!hasYtd) continue;
+        if (ytdItems.length === 0) continue;
+        const streamKey =
+          doc.account_id !== null && doc.account_id !== undefined
+            ? `acct:${doc.account_id}`
+            : 'default';
         const sortKey = periodInfoByDoc.get(doc.id)?.periodSortKey ?? doc.created_at ?? '';
-        if (latestYtdDocId === null || sortKey >= latestYtdSort) {
-          latestYtdSort = sortKey;
-          latestYtdDocId = doc.id;
+        const ytdTotal = ytdItems.reduce(
+          (sum, it) => sum + Math.abs(Number(it.amount_cents || 0)),
+          0,
+        );
+        const current = latestYtdDocByStream.get(streamKey);
+        const isBetter =
+          !current ||
+          sortKey > current.sortKey ||
+          (sortKey === current.sortKey && ytdTotal > current.ytdTotal) ||
+          (sortKey === current.sortKey && ytdTotal === current.ytdTotal && doc.id > current.docId);
+        if (isBetter) {
+          latestYtdDocByStream.set(streamKey, { docId: doc.id, sortKey, ytdTotal });
         }
       }
     }
 
     for (const doc of yearDocs) {
+      const streamKey =
+        doc.account_id !== null && doc.account_id !== undefined
+          ? `acct:${doc.account_id}`
+          : 'default';
+      const streamWinnerDocId = latestYtdDocByStream.get(streamKey)?.docId ?? null;
       const docItems = itemsByDoc.get(doc.id) ?? [];
       for (const item of docItems) {
         const recon = item.reconciliation_status ?? 'active';
@@ -911,14 +916,16 @@ function computeSeriesTotalsForDocs(opts: {
             continue;
           }
         } else {
-          // Cross-series superseded: include 'active' and 'superseded_by_w2'/'superseded_by_1099',
-          // but for YTD-scoped items only keep the latest YTD document in the year
-          if (item.amount_scope === 'ytd' && latestYtdDocId !== null && doc.id !== latestYtdDocId) {
+          // Cross-series superseded: keep the winning YTD document per account stream
+          if (
+            item.amount_scope === 'ytd' &&
+            streamWinnerDocId !== null &&
+            doc.id !== streamWinnerDocId
+          ) {
             totals.superseded_line_items_count += 1;
             continue;
           }
-          if (item.amount_scope === 'period' && latestYtdDocId !== null) {
-            // Do not add period rows on top of a YTD snapshot in the same year
+          if (item.amount_scope === 'period' && streamWinnerDocId !== null) {
             totals.superseded_line_items_count += 1;
             continue;
           }
@@ -957,8 +964,8 @@ function mergeYearTotals(
   const newest = yearCoverages[0]!.totals;
   merged.is_non_taxable_wrapper = yearCoverages.every((c) => c.totals.is_non_taxable_wrapper);
 
-  let anyW2 = false;
-  let any1099 = false;
+  const allW2 = yearCoverages.every((c) => c.totals.superseded_by === 'w2');
+  const all1099 = yearCoverages.every((c) => c.totals.superseded_by === '1099');
   let activitySum = 0;
   let hasActivity = false;
   let activityLabel: string | null = null;
@@ -972,8 +979,6 @@ function mergeYearTotals(
     merged.investment_income_cents += t.investment_income_cents;
     merged.active_line_items_count += t.active_line_items_count;
     merged.superseded_line_items_count += t.superseded_line_items_count;
-    if (t.superseded_by === 'w2') anyW2 = true;
-    if (t.superseded_by === '1099') any1099 = true;
     if (t.period_activity_cents !== null) {
       activitySum += t.period_activity_cents;
       hasActivity = true;
@@ -988,7 +993,7 @@ function mergeYearTotals(
     merged.period_activity_cents = hasActivity ? activitySum : null;
     merged.period_activity_label = hasActivity ? activityLabel : null;
   }
-  merged.superseded_by = anyW2 ? 'w2' : any1099 ? '1099' : null;
+  merged.superseded_by = allW2 ? 'w2' : all1099 ? '1099' : null;
   return merged;
 }
 
