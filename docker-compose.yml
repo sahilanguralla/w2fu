@@ -1,3 +1,12 @@
+# Database migrations support two modes:
+# 1. Default (recommended, strongest credential isolation): the one-shot `w2fu-migrate` service
+#    applies pending SQL migrations before `w2fu` starts, so the runtime `w2fu` container never
+#    receives `POSTGRES_SUPERUSER_PASSWORD`.
+# 2. Opt-in single-container startup migrations (for stacks that update `w2fu` without running
+#    `w2fu-migrate`): pass `POSTGRES_SUPERUSER_PASSWORD` (and optionally `POSTGRES_SUPERUSER`)
+#    to the `w2fu` service with `AUTO_MIGRATE_ON_STARTUP=true` (the default). `w2fu` runs
+#    idempotent migrations under an advisory lock on startup, closes superuser connections, and
+#    continues serving all runtime queries with only the least-privilege `DATABASE_USER` pool.
 services:
   w2fu:
     image: ${W2FU_IMAGE:-ghcr.io/sahilanguralla/w2fu:latest}
@@ -27,6 +36,7 @@ services:
       DATABASE_NAME: ${DATABASE_NAME:-w2fu}
       DATABASE_USER: ${DATABASE_USER:-w2fu_app}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env or Komodo Stack environment}
+      AUTO_MIGRATE_ON_STARTUP: ${AUTO_MIGRATE_ON_STARTUP:-true}
       NEXTCLOUD_URL: ${NEXTCLOUD_URL:?Set NEXTCLOUD_URL in .env or Komodo Stack environment}
       NEXTCLOUD_USERNAME: ${NEXTCLOUD_USERNAME:?Set NEXTCLOUD_USERNAME in .env or Komodo Stack environment}
       NEXTCLOUD_APP_PASSWORD: ${NEXTCLOUD_APP_PASSWORD:?Set NEXTCLOUD_APP_PASSWORD in .env or Komodo Stack environment}
@@ -86,6 +96,7 @@ services:
       DATABASE_NAME: ${DATABASE_NAME:-w2fu}
       DATABASE_USER: ${DATABASE_USER:-w2fu_app}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env or Komodo Stack environment}
+      AUTO_MIGRATE_ON_STARTUP: ${AUTO_MIGRATE_ON_STARTUP:-true}
       POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_SUPERUSER_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env or Komodo Stack environment}
     logging:

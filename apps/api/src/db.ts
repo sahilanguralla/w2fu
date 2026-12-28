@@ -35,6 +35,7 @@ import type {
   OverrideLineItemDbInput,
   RecordMoveLogInput,
   SaveDocumentParseInput,
+  SchemaReadinessResult,
   SessionRecord,
   TaxConfigRow,
   UpdateAccountInput,
@@ -69,6 +70,26 @@ export const MIGRATIONS_DIR = existsSync(localMigrationsDir)
   ? localMigrationsDir
   : sourceMigrationsDir;
 export const PHASE1_SCHEMA_PATH = path.join(MIGRATIONS_DIR, '001_phase1_schema.sql');
+
+export const REQUIRED_SCHEMA_TABLES: readonly string[] = Object.freeze([
+  'users',
+  'sessions',
+  'accounts',
+  'documents',
+  'document_pages',
+  'sync_runs',
+  'line_items',
+  'tax_configs',
+  'rsu_grants',
+  'rsu_vests',
+  'estimated_payments',
+  'label_mappings',
+  'line_item_overrides_audit',
+  'nextcloud_move_log',
+  'prior_year_returns',
+  'app_settings',
+  'ignored_missing_periods',
+]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -261,6 +282,33 @@ export class PostgresDatabase implements DatabasePort {
         await client.query(sql);
       }
     });
+  }
+
+  async checkSchemaReadiness(
+    requiredTables: readonly string[] = REQUIRED_SCHEMA_TABLES,
+  ): Promise<SchemaReadinessResult> {
+    const tables = [...requiredTables];
+    if (tables.length === 0) {
+      return { ready: true, missingTables: [] };
+    }
+    const existing = await this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_type = 'BASE TABLE'
+          AND table_name = ANY($1::text[])
+        `,
+        [tables],
+      );
+      return new Set(res.rows.map((row) => String(row.table_name)));
+    });
+    const missingTables = tables.filter((tableName) => !existing.has(tableName));
+    return {
+      ready: missingTables.length === 0,
+      missingTables,
+    };
   }
 
   async ensureAdminUser(username: string, passwordHash: string): Promise<UserRecord> {

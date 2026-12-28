@@ -31,6 +31,7 @@ import type {
   OverrideLineItemDbInput,
   RecordMoveLogInput,
   SaveDocumentParseInput,
+  SchemaReadinessResult,
   SessionRecord,
   TaxConfigRow,
   UpdateAccountInput,
@@ -145,6 +146,10 @@ export class FakeDatabase implements DatabasePort {
 
   public raiseOnList: Error | null = null;
 
+  public missingSchemaTables: string[] = [];
+
+  public raiseOnSchemaReadiness: Error | null = null;
+
   public closed = false;
 
   public events: string[] = [];
@@ -184,6 +189,20 @@ export class FakeDatabase implements DatabasePort {
 
   async initSchema(): Promise<void> {
     // No-op for in-memory fake
+  }
+
+  async checkSchemaReadiness(requiredTables?: readonly string[]): Promise<SchemaReadinessResult> {
+    this.events.push('check_schema_readiness');
+    if (this.raiseOnSchemaReadiness) {
+      throw this.raiseOnSchemaReadiness;
+    }
+    const missing = requiredTables
+      ? this.missingSchemaTables.filter((t) => requiredTables.includes(t))
+      : [...this.missingSchemaTables];
+    return {
+      ready: missing.length === 0,
+      missingTables: missing,
+    };
   }
 
   async ensureAdminUser(username: string, passwordHash: string): Promise<UserRecord> {
