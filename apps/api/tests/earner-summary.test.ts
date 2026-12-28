@@ -1968,4 +1968,348 @@ describe('TaxSummaryService earner_breakdown integration', () => {
     assert.equal(res.spouse.states.CA!.projected_balance_due_cents, 0);
     assert.equal(res.spouse.states.CA!.payment_status, 'settled');
   });
+
+  it('uses resident worldwide share for CA in auto mode when both CA and NY are detected without explicit resident_state', async () => {
+    const db = new FakeDatabase();
+
+    // Default household settings: mode='auto', resident_state=null
+    const userDoc = await db.upsertDocument({
+      source: 'nextcloud',
+      nextcloud_path: '/Taxes/2026/Primary/uber_2026_12_15.pdf',
+      folder_path: '/Taxes/2026/Primary',
+      original_filename: 'uber_2026_12_15.pdf',
+      cache_filename: 'u-auto-ca-ny.pdf',
+      sha256: 'c'.repeat(64),
+      size_bytes: 1000,
+      tax_year: 2026,
+    });
+    await db.saveDocumentParse(userDoc.id, {
+      docOwner: 'user',
+      docCategory: 'payslip',
+      institution: 'Uber Technologies',
+      parserName: 'uber',
+      parserVersion: '1.0',
+      parseStatus: 'parsed',
+      parseMetadataJson: { ytd_taxes_available: true, detected_states: ['CA', 'NY'] },
+    });
+    await db.replaceDocumentLineItems(userDoc.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 800_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 150_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding',
+        amount_cents: 65_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Fed Taxable Wages YTD',
+        amount_cents: 40_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_ca',
+        label: 'CA Taxable Wages YTD',
+        amount_cents: 40_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_ny',
+        label: 'NY Taxable Wages YTD',
+        amount_cents: 2_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed Withholding YTD',
+        amount_cents: 11_500_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding YTD',
+        amount_cents: 3_600_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ny',
+        label: 'NY Withholding YTD',
+        amount_cents: 70_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+    ]);
+
+    // Spouse on Cal Employee Connect: no explicit taxable_wages_ca line, only taxable_wages_fed + withholding_ca
+    const spouseDoc = await db.upsertDocument({
+      source: 'nextcloud',
+      nextcloud_path: '/Taxes/2026/Spouse/cec_11_2026.pdf',
+      folder_path: '/Taxes/2026/Spouse',
+      original_filename: 'cec_11_2026.pdf',
+      cache_filename: 's-auto-ca-ny.pdf',
+      sha256: 'd'.repeat(64),
+      size_bytes: 1000,
+      tax_year: 2026,
+    });
+    await db.saveDocumentParse(spouseDoc.id, {
+      docOwner: 'spouse',
+      docCategory: 'payslip',
+      institution: 'Cal Employee Connect',
+      parserName: 'cec',
+      parserVersion: '1.0',
+      parseStatus: 'parsed',
+      parseMetadataJson: {
+        ytd_taxes_available: true,
+        pay_period_label: '11/26',
+        detected_states: ['CA'],
+      },
+    });
+    await db.replaceDocumentLineItems(spouseDoc.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_300_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-11-30',
+        statement_date: '2026-12-01',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Federal Withholding',
+        amount_cents: 250_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-11-30',
+        statement_date: '2026-12-01',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding',
+        amount_cents: 62_000,
+        owner: 'spouse',
+        amount_scope: 'period',
+        pay_period_end: '2026-11-30',
+        statement_date: '2026-12-01',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Fed Taxable Wages YTD',
+        amount_cents: 17_200_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-11-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed Withholding YTD',
+        amount_cents: 2_460_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-11-30',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA Withholding YTD',
+        amount_cents: 825_000,
+        owner: 'spouse',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-11-30',
+      },
+    ]);
+
+    const svc = new TaxSummaryService(db);
+    const summary = await svc.getYearSummary(2026, { asOfDate: '2026-12-28' });
+
+    assert.equal(summary.annual.resident_state, 'CA');
+    assert.ok(summary.earner_breakdown);
+    const eb = summary.earner_breakdown;
+    assert.deepEqual(eb.active_states, ['CA', 'NY']);
+
+    // CA is the effective resident state, so CA income share matches worldwide income share (~68.8% / ~31.2%)
+    assert.equal(eb.user.states.CA!.income_share_pct, eb.user.income_share_pct);
+    assert.equal(eb.spouse.states.CA!.income_share_pct, eb.spouse.income_share_pct);
+    assert.equal(eb.spouse.states.CA!.payment_status, 'underpaid');
+    assert.equal(eb.user.states.CA!.payment_status, 'overpaid');
+
+    // NY remains non-resident sourced strictly to Primary
+    assert.equal(eb.user.states.NY!.income_share_pct, '100.00');
+    assert.equal(eb.spouse.states.NY!.income_share_pct, '0.00');
+    assert.equal(eb.spouse.states.NY!.projected_tax_liability_cents, 0);
+  });
+
+  it('includes spouse YTD wages in non-resident CA share when spouse has CA withholding without explicit CA wage lines', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userDoc = makeDoc({
+      id: 'pay-nr-ca-user',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+    const spouseDoc = makeDoc({
+      id: 'pay-nr-ca-spouse',
+      doc_owner: 'spouse',
+      doc_category: 'payslip',
+      institution: 'Cal Employee Connect',
+      parse_metadata_json: { pay_period_label: '06/26' },
+    });
+
+    const items: LineItemRecord[] = [
+      // Primary: $200k projected CA ($100k YTD + 12 * $8,333.33 -> use clean $100k YTD + 12 * $10k = $220k)
+      makeItem({
+        id: 801,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 802,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 80_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 803,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_fed',
+        amount_cents: 12_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 804,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ca',
+        amount_cents: 12_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 805,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 960_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      // Spouse: CEC payslip with CA withholding YTD + period, no explicit taxable_wages_ca
+      // $60k YTD + 6 * $10k = $120k projected -> exact 1/3 of ($240k + $120k) = 33.33%
+      makeItem({
+        id: 806,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_000_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 807,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 50_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-06-30',
+        statement_date: '2026-06-30',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 808,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'taxable_wages_fed',
+        amount_cents: 6_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+      makeItem({
+        id: 809,
+        document_id: spouseDoc.id,
+        owner: 'spouse',
+        category: 'withholding_ca',
+        amount_cents: 300_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-06-30',
+      }),
+    ];
+
+    const res = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-07-05',
+      docs: [userDoc, spouseDoc],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments: [],
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['TX', 'CA'],
+      residentState: 'TX',
+    });
+
+    assert.equal(res.user.states.CA!.income_share_pct, '66.67');
+    assert.equal(res.spouse.states.CA!.income_share_pct, '33.33');
+  });
 });
