@@ -1,5 +1,8 @@
+import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
+import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DownloadIcon from '@mui/icons-material/Download';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
@@ -8,6 +11,7 @@ import NavigateNextIcon from '@mui/icons-material/NavigateNext';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ReplayIcon from '@mui/icons-material/Replay';
+import RestoreFromTrashOutlinedIcon from '@mui/icons-material/RestoreFromTrashOutlined';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import Accordion from '@mui/material/Accordion';
@@ -38,7 +42,7 @@ import Tabs from '@mui/material/Tabs';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
-import type { DocumentDetailResponse, LineItemRecord } from '@w2fu/shared';
+import type { DocumentDetailResponse, DocumentRecord, LineItemRecord } from '@w2fu/shared';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   confirmLineItem,
@@ -57,6 +61,7 @@ import {
   getExtractionBadge,
   getReconciliationBadge,
 } from '../../shared/formatters';
+import { formatDocumentStatusBadge } from './document-list-helpers';
 
 const OWNER_LABELS: Record<string, string> = {
   user: 'Primary',
@@ -94,6 +99,12 @@ export interface PdfInspectorProps {
   initialPageNumber?: number | null;
   onParsed?: () => void | Promise<void>;
   onInspectItem?: (itemId: number) => void;
+  seriesTitle?: string | null;
+  onBackToSeries?: () => void;
+  onArchiveDoc?: (doc: DocumentRecord) => void | Promise<void>;
+  onRestoreDoc?: (doc: DocumentRecord) => void | Promise<void>;
+  onRequestDeleteDoc?: (doc: DocumentRecord) => void;
+  mutatingDocId?: string | null;
 }
 
 export default function PdfInspector({
@@ -109,6 +120,12 @@ export default function PdfInspector({
   initialPageNumber = null,
   onParsed,
   onInspectItem,
+  seriesTitle = null,
+  onBackToSeries,
+  onArchiveDoc,
+  onRestoreDoc,
+  onRequestDeleteDoc,
+  mutatingDocId = null,
 }: PdfInspectorProps) {
   const [selectedPageIdx, setSelectedPageIdx] = useState(0);
   const [draftYear, setDraftYear] = useState('');
@@ -343,12 +360,31 @@ export default function PdfInspector({
     onUpdateTaxYear(currentDocId, nextYear);
   }
 
+  const docStatusBadge = formatDocumentStatusBadge(doc.status);
+  const isArchived = doc.status !== 'active';
+  const isMutatingThisDoc = mutatingDocId === doc.id;
+
   return (
     <Paper
       component="section"
       aria-label="PDF structure inspector"
       sx={{ p: { xs: 2, sm: 2.5 }, display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}
     >
+      {onBackToSeries ? (
+        <Box>
+          <Button
+            type="button"
+            size="small"
+            variant="text"
+            startIcon={<ArrowBackIcon fontSize="small" />}
+            onClick={onBackToSeries}
+            data-testid="back-to-series-btn"
+          >
+            {seriesTitle ? `Back to ${seriesTitle}` : 'Back to Group Overview'}
+          </Button>
+        </Box>
+      ) : null}
+
       <Box
         sx={{
           display: 'flex',
@@ -383,9 +419,7 @@ export default function PdfInspector({
                 color={mapBadgeClassToColor(parseBadge.className)}
               />
             ) : null}
-            <StatusChip
-              label={doc.status === 'archived_missing_in_nextcloud' ? 'Archived' : 'Active'}
-            />
+            <StatusChip label={docStatusBadge.label} color={docStatusBadge.color} />
             <StatusChip label={doc.source} />
           </Stack>
         </Box>
@@ -418,6 +452,43 @@ export default function PdfInspector({
           >
             {reextracting ? 'Re-extracting...' : 'Re-extract'}
           </Button>
+          {isArchived && onRestoreDoc ? (
+            <Button
+              size="small"
+              variant="outlined"
+              color="success"
+              startIcon={<RestoreFromTrashOutlinedIcon />}
+              onClick={() => onRestoreDoc(doc)}
+              disabled={mutatingDocId !== null || loading}
+              data-testid="inspector-restore-btn"
+            >
+              {isMutatingThisDoc ? 'Restoring...' : 'Restore'}
+            </Button>
+          ) : !isArchived && onArchiveDoc ? (
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<ArchiveOutlinedIcon />}
+              onClick={() => onArchiveDoc(doc)}
+              disabled={mutatingDocId !== null || loading}
+              data-testid="inspector-archive-btn"
+            >
+              {isMutatingThisDoc ? 'Archiving...' : 'Archive'}
+            </Button>
+          ) : null}
+          {onRequestDeleteDoc ? (
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              startIcon={<DeleteOutlinedIcon />}
+              onClick={() => onRequestDeleteDoc(doc)}
+              disabled={mutatingDocId !== null || loading}
+              data-testid="inspector-delete-btn"
+            >
+              Delete
+            </Button>
+          ) : null}
           <Button
             size="small"
             variant="contained"

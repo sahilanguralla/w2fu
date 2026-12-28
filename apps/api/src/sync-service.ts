@@ -229,7 +229,9 @@ export class SyncService implements SyncServicePort {
     const existingByPath = await this.db.getDocumentByNextcloudPath(entry.fullPath);
     if (
       existingByPath !== null &&
-      (existingByPath.status === 'active' || existingByPath.status === 'archived_duplicate') &&
+      (existingByPath.status === 'active' ||
+        existingByPath.status === 'archived_duplicate' ||
+        existingByPath.status === 'archived_user') &&
       Boolean(entry.etag) &&
       existingByPath.nextcloud_etag === entry.etag
     ) {
@@ -243,7 +245,10 @@ export class SyncService implements SyncServicePort {
     const existingBySha = await this.db.getDocumentBySha256(sha256);
     const cacheFilename = await this.resolveCacheFilename(existingBySha, rawBytes);
 
-    if (existingBySha !== null && existingBySha.status === 'archived_duplicate') {
+    if (
+      existingBySha !== null &&
+      (existingBySha.status === 'archived_duplicate' || existingBySha.status === 'archived_user')
+    ) {
       await this.db.upsertDocument({
         sha256,
         nextcloud_path: entry.fullPath,
@@ -254,7 +259,7 @@ export class SyncService implements SyncServicePort {
         tax_year: entry.taxYear,
         folder_path: entry.folderPath,
         source: existingBySha.source ?? 'nextcloud',
-        status: 'archived_duplicate',
+        status: existingBySha.status,
         extraction_status: existingBySha.extraction_status ?? 'pending',
         page_count: existingBySha.page_count ?? 0,
         text_char_count: existingBySha.text_char_count ?? 0,

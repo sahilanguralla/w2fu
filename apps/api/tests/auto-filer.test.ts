@@ -264,7 +264,6 @@ describe('NextcloudMoveTests', () => {
 
     const secretPw = 'secret-move-password-999';
     const client = new NextcloudWebDavClient(server.baseUrl, 'alice', secretPw, '/Taxes');
-    assert.equal('deletePdf' in client, false);
 
     for (const badSrc of [
       '/Taxes-evil/x.pdf',

@@ -4,16 +4,23 @@ import type {
   AutoFilingApplyResponse,
   AutoFilingPreviewItem,
   AutoFilingUndoResponse,
+  DocumentArchiveResponse,
+  DocumentDeleteResponse,
   DocumentDetailResponse,
   DocumentDuplicatesResponse,
+  DocumentGroupsResponse,
   DocumentLineItemsResponse,
+  DocumentOwnerFilter,
   DocumentRecord,
+  DocumentRestoreResponse,
   DocumentUploadResponse,
   EnrichedRsuGrant,
   EstimatedPaymentRecord,
   GrantOwnerRole,
   HouseholdSettings,
   HouseholdSettingsResponse,
+  IgnoreMissingPeriodRequest,
+  IgnoredMissingPeriodRecord,
   LabelMappingRecord,
   LineItemOverrideRequest,
   LineItemProvenanceResponse,
@@ -37,6 +44,7 @@ import type {
   TaxSummaryResponse,
   TaxWaterfallResponse,
   TaxWrapper,
+  UnignoreMissingPeriodRequest,
   VestStatus,
   WithholdingPlanResponse,
 } from '@w2fu/shared';
@@ -188,6 +196,7 @@ export async function triggerSync(): Promise<SyncRunResult> {
 }
 
 export type DocumentYearFilter = number | 'all' | 'unassigned' | null;
+export type { DocumentOwnerFilter };
 
 export async function listDocuments({
   taxYear = null,
@@ -205,6 +214,68 @@ export async function listDocuments({
   }
   const qs = params.toString();
   return request<{ documents: DocumentRecord[] }>(`/api/documents${qs ? `?${qs}` : ''}`);
+}
+
+export async function listDocumentGroups({
+  taxYear = null,
+  owner = 'all',
+  includeArchived = false,
+}: {
+  taxYear?: DocumentYearFilter;
+  owner?: DocumentOwnerFilter;
+  includeArchived?: boolean;
+} = {}): Promise<DocumentGroupsResponse> {
+  const params = new URLSearchParams();
+  if (taxYear === 'unassigned') {
+    params.set('tax_year', 'unassigned');
+  } else if (typeof taxYear === 'number' && Number.isInteger(taxYear)) {
+    params.set('tax_year', String(taxYear));
+  }
+  if (owner && owner !== 'all') {
+    params.set('owner', owner);
+  }
+  if (includeArchived) {
+    params.set('include_archived', '1');
+  }
+  const qs = params.toString();
+  return request<DocumentGroupsResponse>(`/api/documents/groups${qs ? `?${qs}` : ''}`);
+}
+
+export async function archiveDocument(
+  docId: string,
+  reason?: string,
+): Promise<DocumentArchiveResponse> {
+  const payload = reason ? { reason } : {};
+  return postJson<DocumentArchiveResponse>(
+    `/api/documents/${encodeURIComponent(docId)}/archive`,
+    payload,
+  );
+}
+
+export async function restoreDocument(docId: string): Promise<DocumentRestoreResponse> {
+  return postJson<DocumentRestoreResponse>(
+    `/api/documents/${encodeURIComponent(docId)}/restore`,
+    {},
+  );
+}
+
+export async function deleteDocument(docId: string): Promise<DocumentDeleteResponse> {
+  return postJson<DocumentDeleteResponse>(`/api/documents/${encodeURIComponent(docId)}/delete`, {});
+}
+
+export async function ignoreMissingPeriod(
+  payload: IgnoreMissingPeriodRequest,
+): Promise<{ ignored_period: IgnoredMissingPeriodRecord }> {
+  return postJson<{ ignored_period: IgnoredMissingPeriodRecord }>(
+    '/api/documents/missing-periods/ignore',
+    payload,
+  );
+}
+
+export async function unignoreMissingPeriod(
+  payload: UnignoreMissingPeriodRequest,
+): Promise<{ removed: boolean }> {
+  return postJson<{ removed: boolean }>('/api/documents/missing-periods/unignore', payload);
 }
 
 export async function getDocument(

@@ -7,6 +7,7 @@ import type {
   EstimatedPaymentRecord,
   ExtractionStatus,
   HouseholdSettings,
+  IgnoredMissingPeriodRecord,
   LabelMappingRecord,
   LineItemAuditRecord,
   LineItemRecord,
@@ -138,6 +139,8 @@ export class FakeDatabase implements DatabasePort {
 
   public appSettings = new Map<string, Record<string, unknown>>();
 
+  public ignoredMissingPeriods: IgnoredMissingPeriodRecord[] = [];
+
   public householdSettings: HouseholdSettings = defaultHouseholdSettings();
 
   public raiseOnList: Error | null = null;
@@ -157,6 +160,8 @@ export class FakeDatabase implements DatabasePort {
   private nextAuditId = 1;
 
   private nextMappingId = 1;
+
+  private nextIgnoredPeriodId = 1;
 
   private nextMoveId = 1;
 
@@ -261,7 +266,9 @@ export class FakeDatabase implements DatabasePort {
       for (const existing of this.documents.values()) {
         if (existing.nextcloud_path === ncPath && existing.sha256 !== doc.sha256) {
           existing.nextcloud_path = null;
-          existing.status = 'archived_missing_in_nextcloud';
+          if (existing.status !== 'archived_duplicate' && existing.status !== 'archived_user') {
+            existing.status = 'archived_missing_in_nextcloud';
+          }
           existing.updated_at = now;
         }
       }
@@ -1447,5 +1454,137 @@ export class FakeDatabase implements DatabasePort {
       preservedOverridesCount,
       affectedTaxYears: Array.from(affectedYears).sort((a, b) => a - b),
     };
+  }
+
+  async archiveDocument(docId: string, opts?: { reason?: string }): Promise<DocumentRecord | null> {
+    const doc = this.documents.get(docId.toLowerCase());
+    if (!doc) {
+      return null;
+    }
+    const now = new Date().toISOString();
+    doc.status = 'archived_user';
+    const nextMeta: Record<string, unknown> = {
+      ...(doc.parse_metadata_json ?? {}),
+      archived_at: now,
+    };
+    if (opts?.reason !== undefined && opts.reason.trim().length > 0) {
+      nextMeta.archived_reason = stripNul(opts.reason.trim());
+    }
+    doc.parse_metadata_json = nextMeta;
+    doc.updated_at = now;
+    return clone(doc);
+  }
+
+  async restoreDocument(docId: string): Promise<DocumentRecord | null> {
+    const doc = this.documents.get(docId.toLowerCase());
+    if (!doc) {
+      return null;
+    }
+    doc.status = 'active';
+    doc.duplicate_of_document_id = null;
+    doc.updated_at = new Date().toISOString();
+    return clone(doc);
+  }
+
+  async deleteDocument(
+    docId: string,
+  ): Promise<{ deleted: boolean; taxYear: number | null; cacheFilename: string | null }> {
+    const key = docId.toLowerCase();
+    const doc = this.documents.get(key);
+    if (!doc) {
+      return { deleted: false, taxYear: null, cacheFilename: null };
+    }
+    const taxYear = doc.tax_year ?? null;
+    const cacheFilename = doc.cache_filename ?? null;
+
+    for (const [itemId, li] of this.lineItems.entries()) {
+      if (li.document_id === doc.id) {
+        this.lineItems.delete(itemId);
+      }
+    }
+    this.documentPages.delete(doc.id);
+    this.moveLogs = this.moveLogs.filter((m) => m.document_id !== doc.id);
+    for (const vest of this.rsuVests.values()) {
+      if (vest.reconciled_document_id === doc.id) {
+        vest.reconciled_document_id = null;
+      }
+    }
+    for (const pyr of this.priorYearReturns.values()) {
+      if (pyr.source_document_id === doc.id) {
+        pyr.source_document_id = null;
+      }
+    }
+    for (const other of this.documents.values()) {
+      if (other.duplicate_of_document_id === doc.id) {
+        other.duplicate_of_document_id = null;
+      }
+    }
+    this.documents.delete(key);
+    return { deleted: true, taxYear, cacheFilename };
+  }
+
+  async listIgnoredMissingPeriods(opts?: {
+    taxYear?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord[]> {
+    const taxYear = opts?.taxYear ?? null;
+    const rows = this.ignoredMissingPeriods.filter(
+      (r) => taxYear === null || r.tax_year === taxYear,
+    );
+    rows.sort((a, b) => {
+      if (a.tax_year !== b.tax_year) return b.tax_year - a.tax_year;
+      if (a.series_key !== b.series_key) return a.series_key.localeCompare(b.series_key);
+      return a.period_key.localeCompare(b.period_key);
+    });
+    return clone(rows);
+  }
+
+  async upsertIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+    reason?: string | null;
+    userId?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord> {
+    const seriesKey = stripNul(input.seriesKey.trim());
+    const taxYear = Math.trunc(input.taxYear);
+    const periodKey = stripNul(input.periodKey.trim());
+    const reason =
+      input.reason !== undefined && input.reason !== null ? stripNul(input.reason) : null;
+    const existing = this.ignoredMissingPeriods.find(
+      (r) => r.series_key === seriesKey && r.tax_year === taxYear && r.period_key === periodKey,
+    );
+    if (existing) {
+      existing.reason = reason;
+      if (input.userId !== undefined && input.userId !== null) {
+        existing.created_by = input.userId;
+      }
+      return clone(existing);
+    }
+    const record: IgnoredMissingPeriodRecord = {
+      id: this.nextIgnoredPeriodId++,
+      series_key: seriesKey,
+      tax_year: taxYear,
+      period_key: periodKey,
+      reason,
+      created_by: input.userId ?? null,
+      created_at: new Date().toISOString(),
+    };
+    this.ignoredMissingPeriods.push(record);
+    return clone(record);
+  }
+
+  async deleteIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+  }): Promise<boolean> {
+    const seriesKey = stripNul(input.seriesKey.trim());
+    const taxYear = Math.trunc(input.taxYear);
+    const periodKey = stripNul(input.periodKey.trim());
+    const before = this.ignoredMissingPeriods.length;
+    this.ignoredMissingPeriods = this.ignoredMissingPeriods.filter(
+      (r) => !(r.series_key === seriesKey && r.tax_year === taxYear && r.period_key === periodKey),
+    );
+    return this.ignoredMissingPeriods.length < before;
   }
 }

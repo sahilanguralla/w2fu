@@ -33,7 +33,11 @@ export class FakeNextcloudClient implements NextcloudClientPort {
 
   public uploadCalls: string[] = [];
 
+  public deleteCalls: string[] = [];
+
   public failingDownloads = new Map<string, Error>();
+
+  public failingDeletes = new Map<string, Error>();
 
   private failListExc: Error | null = null;
 
@@ -167,6 +171,19 @@ export class FakeNextcloudClient implements NextcloudClientPort {
     const destFullPath =
       this.taxPath === '/' ? `/${destRelativeSubpath}` : `${this.taxPath}/${destRelativeSubpath}`;
     return this.moveEntry(sourceFullPath, destFullPath);
+  }
+
+  async deletePdf(fullPath: string): Promise<{ deleted: boolean; alreadyMissing: boolean }> {
+    this.deleteCalls.push(fullPath);
+    const err = this.failingDeletes.get(fullPath);
+    if (err) {
+      throw err;
+    }
+    if (!this.entries.has(fullPath)) {
+      return { deleted: false, alreadyMissing: true };
+    }
+    this.entries.delete(fullPath);
+    return { deleted: true, alreadyMissing: false };
   }
 }
 
@@ -750,5 +767,43 @@ describe('SyncServiceTests', () => {
     assert.ok(refreshedB !== null);
     assert.equal(refreshedB.status, 'archived_duplicate');
     assert.equal(refreshedB.duplicate_of_document_id, docA.id);
+  });
+
+  it('Nextcloud re-sync does NOT un-archive documents marked archived_user', async () => {
+    const parseService = new ParseService(db, new ParserRegistry());
+    const svcWithParse = new SyncService(db, nc, cache, {
+      nextcloudAppPasswordForRedaction: secret,
+      parseService,
+    });
+
+    const pdf = makeTextPdfBytes('Monthly Payslip January 2026 Gross Pay $5,000.00');
+    nc.addEntry('/Taxes/2026/pay_jan.pdf', pdf, { etag: '"e-u1"' });
+
+    const initialSync = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(initialSync.added, 1);
+
+    const doc = await db.getDocumentByNextcloudPath('/Taxes/2026/pay_jan.pdf');
+    assert.ok(doc);
+
+    await db.archiveDocument(doc.id, { reason: 'Archived manually by user' });
+    assert.equal((await db.getDocument(doc.id))!.status, 'archived_user');
+
+    // Re-sync with unchanged ETag: must remain archived_user and skip download
+    nc.downloadCalls.length = 0;
+    const resyncSame = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(resyncSame.status, 'success');
+    assert.equal(resyncSame.unchanged, 1);
+    assert.equal(nc.downloadCalls.length, 0);
+    assert.equal((await db.getDocument(doc.id))!.status, 'archived_user');
+
+    // Re-sync after file is moved/ETag changed for same SHA-256: must still stay archived_user
+    nc.moveEntry('/Taxes/2026/pay_jan.pdf', '/Taxes/2026/pay_jan_renamed.pdf');
+    const resyncMoved = await svcWithParse.syncFromNextcloud('manual');
+    assert.equal(resyncMoved.status, 'success');
+    assert.equal(resyncMoved.deduplicated, 1);
+    const afterMove = await db.getDocument(doc.id);
+    assert.ok(afterMove);
+    assert.equal(afterMove.status, 'archived_user');
+    assert.equal(afterMove.nextcloud_path, '/Taxes/2026/pay_jan_renamed.pdf');
   });
 });

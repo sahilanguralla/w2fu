@@ -31,7 +31,9 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import type {
   DocumentDetailResponse,
+  DocumentOwnerFilter,
   DocumentRecord,
+  DocumentSeriesGroup,
   DocumentUploadResponse,
   HouseholdSettingsResponse,
   NextcloudConfigResponse,
@@ -40,26 +42,38 @@ import type {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
+  archiveDocument,
   type AuthenticatedUser,
   clearAuthState,
+  deleteDocument,
   type DocumentYearFilter,
   fetchMe,
   fetchNextcloudConfig,
   getDocument,
   getErrorMessage,
   getHouseholdSettings,
+  ignoreMissingPeriod,
   isUnauthorizedError,
   listDocumentDuplicates,
-  listDocuments,
+  listDocumentGroups,
   logout,
   type OwnerLabels,
   parseAllDocuments,
   reextractDocument,
+  restoreDocument,
   triggerSync,
+  unignoreMissingPeriod,
   updateDocumentTaxYear,
 } from '../api/client';
 import LoginView from '../features/auth/LoginView';
 import AutoFilingModal from '../features/documents/AutoFilingModal';
+import DeleteDocumentDialog from '../features/documents/DeleteDocumentDialog';
+import {
+  findSeriesForDocument,
+  formatSeriesTitle,
+  resolveSelectionAfterRefresh,
+} from '../features/documents/document-list-helpers';
+import DocumentGroupOverview from '../features/documents/DocumentGroupOverview';
 import DocumentList from '../features/documents/DocumentList';
 import DuplicatesModal from '../features/documents/DuplicatesModal';
 import PdfInspector from '../features/documents/PdfInspector';
@@ -109,20 +123,30 @@ export default function App() {
   const [checkingConn, setCheckingConn] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [documentGroups, setDocumentGroups] = useState<DocumentSeriesGroup[]>([]);
   const [availableYears, setAvailableYears] = useState<number[]>([]);
   const [hasUnassignedYear, setHasUnassignedYear] = useState(false);
+  const [availableOwners, setAvailableOwners] = useState<
+    ('user' | 'spouse' | 'joint' | 'unassigned')[]
+  >([]);
+  const [selectedOwner, setSelectedOwner] = useState<DocumentOwnerFilter>('all');
   const [selectedYear, setSelectedYear] = useState<DocumentYearFilter>('all');
   const [includeArchived, setIncludeArchived] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingDocs, setLoadingDocs] = useState(false);
 
+  const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(initialRoute.documentId);
   const [docDetail, setDocDetail] = useState<DocumentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [revealUnmasked, setRevealUnmasked] = useState(false);
   const [reextracting, setReextracting] = useState(false);
   const [updatingYear, setUpdatingYear] = useState(false);
+  const [mutatingDocId, setMutatingDocId] = useState<string | null>(null);
+  const [mutatingPeriodKey, setMutatingPeriodKey] = useState<string | null>(null);
+  const [deleteTargetDoc, setDeleteTargetDoc] = useState<DocumentRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingDoc, setDeletingDoc] = useState(false);
 
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAutoFilingModal, setShowAutoFilingModal] = useState(false);
@@ -135,17 +159,23 @@ export default function App() {
   const [banner, setBanner] = useState<BannerState | null>(null);
 
   const selectedDocIdRef = useRef<string | null>(initialRoute.documentId);
+  const selectedSeriesKeyRef = useRef<string | null>(null);
   const docsReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
 
   const actionsMenuOpen = Boolean(actionsMenuAnchorEl);
 
-  const applySelectedDocId = useCallback((nextId: string | null) => {
-    const normalized = nextId || null;
-    if (normalized !== selectedDocIdRef.current) {
-      selectedDocIdRef.current = normalized;
+  const applySelection = useCallback((nextDocId: string | null, nextSeriesKey: string | null) => {
+    const normalizedDoc = nextDocId || null;
+    const normalizedSeries = nextSeriesKey || null;
+    if (normalizedDoc !== selectedDocIdRef.current) {
+      selectedDocIdRef.current = normalizedDoc;
       setRevealUnmasked(false);
-      setSelectedDocId(normalized);
+      setSelectedDocId(normalizedDoc);
+    }
+    if (normalizedSeries !== selectedSeriesKeyRef.current) {
+      selectedSeriesKeyRef.current = normalizedSeries;
+      setSelectedSeriesKey(normalizedSeries);
     }
   }, []);
 
@@ -219,33 +249,41 @@ export default function App() {
         setOverviewSubTab(parsed.overviewSubTab);
       } else if (parsed.tab === 'settings') {
         setSettingsSection(parsed.settingsSection);
-      } else if (parsed.tab === 'documents' && parsed.documentId) {
-        applySelectedDocId(parsed.documentId);
+      } else if (parsed.tab === 'documents') {
+        applySelection(parsed.documentId, selectedSeriesKeyRef.current);
       }
     }
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [user, syncBrowserUrl, applySelectedDocId]);
+  }, [user, syncBrowserUrl, applySelection]);
 
   const handleUnauthorized = useCallback((notice = 'Session expired. Please sign in again.') => {
     docsReqIdRef.current += 1;
     detailReqIdRef.current += 1;
     selectedDocIdRef.current = null;
+    selectedSeriesKeyRef.current = null;
     clearAuthState();
     setUser(null);
-    setDocuments([]);
+    setDocumentGroups([]);
     setAvailableYears([]);
     setHasUnassignedYear(false);
+    setAvailableOwners([]);
+    setSelectedOwner('all');
     setSelectedYear('all');
     setIncludeArchived(true);
     setSearchQuery('');
     setLoadingDocs(false);
     setLoadingDetail(false);
     setRevealUnmasked(false);
+    setSelectedSeriesKey(null);
     setSelectedDocId(null);
     setDocDetail(null);
+    setDeleteTargetDoc(null);
+    setDeleteError(null);
+    setMutatingDocId(null);
+    setMutatingPeriodKey(null);
     setNextcloudConfig(null);
     setShowUploadModal(false);
     setShowAutoFilingModal(false);
@@ -257,37 +295,6 @@ export default function App() {
     setBanner(null);
     setLoginNotice(notice);
   }, []);
-
-  const syncYearCatalog = useCallback((docs: DocumentRecord[]) => {
-    const yearsSet = new Set<number>();
-    let unassigned = false;
-    for (const doc of docs) {
-      if (typeof doc.tax_year === 'number') {
-        yearsSet.add(doc.tax_year);
-      } else {
-        unassigned = true;
-      }
-    }
-    setAvailableYears(Array.from(yearsSet).sort((a, b) => b - a));
-    setHasUnassignedYear(unassigned);
-  }, []);
-
-  const refreshYearCatalog = useCallback(
-    async ({ archived = includeArchived }: { archived?: boolean } = {}) => {
-      try {
-        const allRes = await listDocuments({ taxYear: 'all', includeArchived: archived });
-        const allDocs = Array.isArray(allRes?.documents) ? allRes.documents : [];
-        syncYearCatalog(allDocs);
-      } catch (err: unknown) {
-        if (isUnauthorizedError(err)) {
-          handleUnauthorized();
-          return;
-        }
-        setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to refresh tax years.') });
-      }
-    },
-    [handleUnauthorized, includeArchived, syncYearCatalog],
-  );
 
   const loadConfig = useCallback(
     async ({ check = true }: { check?: boolean } = {}) => {
@@ -314,39 +321,39 @@ export default function App() {
   const loadDocuments = useCallback(
     async ({
       year = selectedYear,
+      owner = selectedOwner,
       archived = includeArchived,
       selectId = undefined,
+      selectSeries = undefined,
     }: {
       year?: DocumentYearFilter;
+      owner?: DocumentOwnerFilter;
       archived?: boolean;
       selectId?: string | null;
+      selectSeries?: string | null;
     } = {}) => {
       const reqId = ++docsReqIdRef.current;
       setLoadingDocs(true);
       try {
-        const res = await listDocuments({
+        const res = await listDocumentGroups({
           taxYear: year,
+          owner,
           includeArchived: archived,
         });
         if (reqId !== docsReqIdRef.current) {
           return;
         }
-        const docs = Array.isArray(res?.documents) ? res.documents : [];
-        setDocuments(docs);
+        const groups = Array.isArray(res?.groups) ? res.groups : [];
+        setDocumentGroups(groups);
+        setAvailableYears(Array.isArray(res?.available_years) ? res.available_years : []);
+        setHasUnassignedYear(Boolean(res?.has_unassigned_year));
+        setAvailableOwners(Array.isArray(res?.available_owners) ? res.available_owners : []);
 
-        if (year === 'all') {
-          syncYearCatalog(docs);
-        }
-
-        const currentSelected = selectedDocIdRef.current;
-        const firstDocId = docs[0]?.id ?? null;
-        const nextId =
-          selectId !== undefined
-            ? selectId
-            : currentSelected && docs.some((d) => d.id === currentSelected)
-              ? currentSelected
-              : firstDocId;
-        applySelectedDocId(nextId);
+        const desiredDocId = selectId !== undefined ? selectId : selectedDocIdRef.current;
+        const desiredSeries =
+          selectSeries !== undefined ? selectSeries : selectedSeriesKeyRef.current;
+        const resolved = resolveSelectionAfterRefresh(groups, desiredDocId, desiredSeries);
+        applySelection(resolved.selectedDocId, resolved.selectedSeriesKey);
       } catch (err: unknown) {
         if (reqId !== docsReqIdRef.current) {
           return;
@@ -362,7 +369,7 @@ export default function App() {
         }
       }
     },
-    [applySelectedDocId, handleUnauthorized, includeArchived, selectedYear, syncYearCatalog],
+    [applySelection, handleUnauthorized, includeArchived, selectedOwner, selectedYear],
   );
 
   const loadDocumentDetail = useCallback(
@@ -491,13 +498,17 @@ export default function App() {
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (!cancelled) {
-        void loadDocuments({ year: selectedYear, archived: includeArchived });
+        void loadDocuments({
+          year: selectedYear,
+          owner: selectedOwner,
+          archived: includeArchived,
+        });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [user, selectedYear, includeArchived, loadDocuments]);
+  }, [user, selectedYear, selectedOwner, includeArchived, loadDocuments]);
 
   useEffect(() => {
     if (!user) {
@@ -525,9 +536,26 @@ export default function App() {
     loadHousehold();
   }, [loadHousehold]);
 
+  function handleSelectSeries(seriesKey: string) {
+    setRevealUnmasked(false);
+    setJumpPageNumber(null);
+    selectedSeriesKeyRef.current = seriesKey;
+    setSelectedSeriesKey(seriesKey);
+    selectedDocIdRef.current = null;
+    setSelectedDocId(null);
+    if (activeTab === 'documents') {
+      syncBrowserUrl({ tab: 'documents', documentId: null }, 'push');
+    }
+  }
+
   function handleSelectDoc(docId: string | null) {
     setRevealUnmasked(false);
     setJumpPageNumber(null);
+    const owning = findSeriesForDocument(documentGroups, docId);
+    if (owning) {
+      selectedSeriesKeyRef.current = owning.series_key;
+      setSelectedSeriesKey(owning.series_key);
+    }
     selectedDocIdRef.current = docId || null;
     setSelectedDocId(docId || null);
     if (activeTab === 'documents') {
@@ -542,23 +570,29 @@ export default function App() {
     setInspectItemId(null);
     setRevealUnmasked(false);
     setJumpPageNumber(pageNum || 1);
+    const owning = findSeriesForDocument(documentGroups, docId);
+    if (owning) {
+      selectedSeriesKeyRef.current = owning.series_key;
+      setSelectedSeriesKey(owning.series_key);
+    }
     selectedDocIdRef.current = docId;
     setSelectedDocId(docId);
     setActiveTab('documents');
     syncBrowserUrl({ tab: 'documents', documentId: docId }, 'push');
   }
 
-  async function refreshAfterMutation() {
-    const prevDocId = selectedDocIdRef.current;
-    const tasks: Promise<void>[] = [
-      loadDocuments({ year: selectedYear, archived: includeArchived }),
+  async function refreshAfterMutation(opts?: { selectId?: string | null }) {
+    const prevDocId = opts?.selectId !== undefined ? opts.selectId : selectedDocIdRef.current;
+    await Promise.all([
+      loadDocuments({
+        year: selectedYear,
+        owner: selectedOwner,
+        archived: includeArchived,
+        selectId: opts?.selectId,
+      }),
       loadConfig({ check: false }),
       loadDuplicateCount(),
-    ];
-    if (selectedYear !== 'all') {
-      tasks.push(refreshYearCatalog({ archived: includeArchived }));
-    }
-    await Promise.all(tasks);
+    ]);
     if (prevDocId && selectedDocIdRef.current === prevDocId) {
       await loadDocumentDetail(prevDocId, revealUnmasked);
     }
@@ -637,30 +671,179 @@ export default function App() {
     }
 
     const prevDocId = selectedDocIdRef.current;
-    const refreshTasks: Promise<void>[] = [
+    await Promise.all([
       loadConfig({ check: true }),
-      loadDocuments({ year: selectedYear, archived: includeArchived }),
+      loadDocuments({ year: selectedYear, owner: selectedOwner, archived: includeArchived }),
       loadDuplicateCount(),
-    ];
-    if (selectedYear !== 'all') {
-      refreshTasks.push(refreshYearCatalog({ archived: includeArchived }));
-    }
-    await Promise.all(refreshTasks);
+    ]);
     if (prevDocId && selectedDocIdRef.current === prevDocId) {
       await loadDocumentDetail(prevDocId, revealUnmasked);
     }
     bumpDashboard();
   }
 
+  async function handleArchiveDoc(doc: DocumentRecord) {
+    setMutatingDocId(doc.id);
+    setBanner(null);
+    try {
+      await archiveDocument(doc.id);
+      setBanner({
+        type: 'success',
+        text: `Archived "${doc.original_filename}". It is excluded from tax calculations and can be restored anytime.`,
+      });
+      await refreshAfterMutation();
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to archive document.') });
+    } finally {
+      setMutatingDocId(null);
+    }
+  }
+
+  async function handleRestoreDoc(doc: DocumentRecord) {
+    setMutatingDocId(doc.id);
+    setBanner(null);
+    try {
+      await restoreDocument(doc.id);
+      setBanner({
+        type: 'success',
+        text: `Restored "${doc.original_filename}" to active documents.`,
+      });
+      await refreshAfterMutation();
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to restore document.') });
+    } finally {
+      setMutatingDocId(null);
+    }
+  }
+
+  function handleRequestDeleteDoc(doc: DocumentRecord) {
+    setDeleteError(null);
+    setDeleteTargetDoc(doc);
+  }
+
+  async function handleConfirmDeleteDoc(doc: DocumentRecord) {
+    setDeletingDoc(true);
+    setMutatingDocId(doc.id);
+    setDeleteError(null);
+    setBanner(null);
+    try {
+      const res = await deleteDocument(doc.id);
+      setDeleteTargetDoc(null);
+      setDeleteError(null);
+      const nextDocId = selectedDocIdRef.current === doc.id ? null : selectedDocIdRef.current;
+      if (selectedDocIdRef.current === doc.id) {
+        selectedDocIdRef.current = null;
+        setSelectedDocId(null);
+        setDocDetail(null);
+        syncBrowserUrl({ tab: 'documents', documentId: null }, 'replace');
+      }
+      const ncNote = res.nextcloud_deleted
+        ? ' and removed from Nextcloud'
+        : res.nextcloud_already_missing
+          ? ' (already absent in Nextcloud)'
+          : '';
+      setBanner({
+        type: 'success',
+        text: `Permanently deleted "${doc.original_filename}"${ncNote}.`,
+      });
+      await refreshAfterMutation({ selectId: nextDocId });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      const msg = getErrorMessage(err, 'Failed to delete document.');
+      setDeleteError(msg);
+      setBanner({
+        type: 'error',
+        text: msg,
+      });
+    } finally {
+      setDeletingDoc(false);
+      setMutatingDocId(null);
+    }
+  }
+
+  async function handleIgnoreMissingPeriod(seriesKey: string, taxYear: number, periodKey: string) {
+    const busyKey = `${seriesKey}:${taxYear}:${periodKey}`;
+    setMutatingPeriodKey(busyKey);
+    setBanner(null);
+    try {
+      await ignoreMissingPeriod({
+        series_key: seriesKey,
+        tax_year: taxYear,
+        period_key: periodKey,
+      });
+      setBanner({
+        type: 'info',
+        text: `Ignored missing period ${periodKey}. You can restore it anytime from this group.`,
+      });
+      await refreshAfterMutation();
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to ignore missing period.') });
+    } finally {
+      setMutatingPeriodKey(null);
+    }
+  }
+
+  async function handleUnignoreMissingPeriod(
+    seriesKey: string,
+    taxYear: number,
+    periodKey: string,
+  ) {
+    const busyKey = `${seriesKey}:${taxYear}:${periodKey}`;
+    setMutatingPeriodKey(busyKey);
+    setBanner(null);
+    try {
+      const res = await unignoreMissingPeriod({
+        series_key: seriesKey,
+        tax_year: taxYear,
+        period_key: periodKey,
+      });
+      setBanner({
+        type: 'info',
+        text: res.removed
+          ? `Restored missing-period tracking for ${periodKey}.`
+          : `No ignored entry found for ${periodKey} in ${taxYear}.`,
+      });
+      await refreshAfterMutation();
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        handleUnauthorized();
+        return;
+      }
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to restore missing period.'),
+      });
+    } finally {
+      setMutatingPeriodKey(null);
+    }
+  }
+
   async function handleReextract(docId: string) {
     setReextracting(true);
     setBanner(null);
     try {
-      const res = await reextractDocument(docId);
-      const updatedDoc = res?.document;
-      if (updatedDoc) {
-        setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
-      }
+      await reextractDocument(docId);
+      await loadDocuments({
+        year: selectedYear,
+        owner: selectedOwner,
+        archived: includeArchived,
+        selectId: docId,
+      });
       await loadDocumentDetail(docId, revealUnmasked);
       bumpDashboard();
       setBanner({ type: 'success', text: 'PDF re-extraction complete.' });
@@ -684,10 +867,12 @@ export default function App() {
       if (updatedDoc) {
         setDocDetail((prev) => (prev ? { ...prev, document: updatedDoc } : prev));
       }
-      const allRes = await listDocuments({ taxYear: 'all', includeArchived });
-      const allDocs = Array.isArray(allRes?.documents) ? allRes.documents : [];
-      syncYearCatalog(allDocs);
-      await loadDocuments({ year: selectedYear, archived: includeArchived, selectId: docId });
+      await loadDocuments({
+        year: selectedYear,
+        owner: selectedOwner,
+        archived: includeArchived,
+        selectId: docId,
+      });
       bumpDashboard();
       setBanner({
         type: 'success',
@@ -754,12 +939,9 @@ export default function App() {
       if (targetYear !== selectedYear) {
         setSelectedYear(targetYear);
       } else {
-        if (targetYear !== 'all') {
-          const allRes = await listDocuments({ taxYear: 'all', includeArchived });
-          syncYearCatalog(Array.isArray(allRes?.documents) ? allRes.documents : []);
-        }
         await loadDocuments({
           year: targetYear,
+          owner: selectedOwner,
           archived: includeArchived,
           selectId: uploadedId,
         });
@@ -1291,15 +1473,20 @@ export default function App() {
             >
               <Box sx={{ minWidth: 0 }}>
                 <DocumentList
-                  documents={documents}
+                  groups={documentGroups}
                   availableYears={availableYears}
                   hasUnassignedYear={hasUnassignedYear}
+                  availableOwners={availableOwners}
+                  selectedOwner={selectedOwner}
+                  onSelectOwner={setSelectedOwner}
                   selectedYear={selectedYear}
                   onSelectYear={setSelectedYear}
                   includeArchived={includeArchived}
                   onToggleIncludeArchived={setIncludeArchived}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
+                  selectedSeriesKey={selectedSeriesKey}
+                  onSelectSeries={handleSelectSeries}
                   selectedDocId={selectedDocId}
                   onSelectDoc={handleSelectDoc}
                   ownerLabels={ownerLabels}
@@ -1308,20 +1495,54 @@ export default function App() {
               </Box>
 
               <Box sx={{ minWidth: 0 }}>
-                <PdfInspector
-                  selectedDocId={selectedDocId}
-                  detail={docDetail}
-                  loading={loadingDetail}
-                  revealUnmasked={revealUnmasked}
-                  onToggleReveal={setRevealUnmasked}
-                  onReextract={handleReextract}
-                  reextracting={reextracting}
-                  onUpdateTaxYear={handleUpdateTaxYear}
-                  updatingYear={updatingYear}
-                  initialPageNumber={jumpPageNumber}
-                  onParsed={refreshAfterMutation}
-                  onInspectItem={(itemId) => setInspectItemId(itemId)}
-                />
+                {selectedDocId ? (
+                  <PdfInspector
+                    selectedDocId={selectedDocId}
+                    detail={docDetail}
+                    loading={loadingDetail}
+                    revealUnmasked={revealUnmasked}
+                    onToggleReveal={setRevealUnmasked}
+                    onReextract={handleReextract}
+                    reextracting={reextracting}
+                    onUpdateTaxYear={handleUpdateTaxYear}
+                    updatingYear={updatingYear}
+                    initialPageNumber={jumpPageNumber}
+                    onParsed={() => refreshAfterMutation()}
+                    onInspectItem={(itemId) => setInspectItemId(itemId)}
+                    seriesTitle={(() => {
+                      const grp =
+                        findSeriesForDocument(documentGroups, selectedDocId) ??
+                        documentGroups.find((g) => g.series_key === selectedSeriesKey) ??
+                        null;
+                      return grp ? formatSeriesTitle(grp) : null;
+                    })()}
+                    onBackToSeries={
+                      selectedSeriesKey ? () => handleSelectSeries(selectedSeriesKey) : undefined
+                    }
+                    onArchiveDoc={handleArchiveDoc}
+                    onRestoreDoc={handleRestoreDoc}
+                    onRequestDeleteDoc={handleRequestDeleteDoc}
+                    mutatingDocId={mutatingDocId}
+                  />
+                ) : (
+                  <DocumentGroupOverview
+                    group={
+                      documentGroups.find((g) => g.series_key === selectedSeriesKey) ??
+                      documentGroups[0] ??
+                      null
+                    }
+                    ownerLabels={ownerLabels}
+                    mutatingDocId={mutatingDocId}
+                    mutatingPeriodKey={mutatingPeriodKey}
+                    onSelectDoc={handleSelectDoc}
+                    onArchiveDoc={handleArchiveDoc}
+                    onRestoreDoc={handleRestoreDoc}
+                    onRequestDeleteDoc={handleRequestDeleteDoc}
+                    onIgnoreMissingPeriod={handleIgnoreMissingPeriod}
+                    onUnignoreMissingPeriod={handleUnignoreMissingPeriod}
+                    onOpenUpload={() => setShowUploadModal(true)}
+                  />
+                )}
               </Box>
             </Box>
           </Stack>
@@ -1370,7 +1591,7 @@ export default function App() {
         revealPii={revealUnmasked}
         onClose={() => setInspectItemId(null)}
         onJumpToPdfPage={handleOpenDocumentAtPage}
-        onItemUpdated={refreshAfterMutation}
+        onItemUpdated={() => refreshAfterMutation()}
       />
 
       <AutoFilingModal
@@ -1378,7 +1599,7 @@ export default function App() {
         taxPath={nextcloudConfig?.nextcloud_tax_path || '/Taxes'}
         ownerLabels={ownerLabels}
         onClose={() => setShowAutoFilingModal(false)}
-        onCompleted={refreshAfterMutation}
+        onCompleted={() => refreshAfterMutation()}
       />
 
       <DuplicatesModal
@@ -1400,6 +1621,17 @@ export default function App() {
           await refreshAfterMutation();
         }}
         onUnauthorized={() => handleUnauthorized()}
+      />
+
+      <DeleteDocumentDialog
+        document={deleteTargetDoc}
+        deleting={deletingDoc}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTargetDoc(null);
+        }}
+        onConfirm={handleConfirmDeleteDoc}
       />
     </Box>
   );

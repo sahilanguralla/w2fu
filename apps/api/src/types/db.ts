@@ -10,6 +10,7 @@ import type {
   ExtractionStatus,
   GrantOwnerRole,
   HouseholdSettings,
+  IgnoredMissingPeriodRecord,
   LabelMappingRecord,
   LineItemAuditRecord,
   LineItemRecord,
@@ -337,6 +338,26 @@ export interface DatabasePort {
     preservedOverridesCount: number;
     affectedTaxYears: number[];
   }>;
+  archiveDocument(docId: string, opts?: { reason?: string }): Promise<DocumentRecord | null>;
+  restoreDocument(docId: string): Promise<DocumentRecord | null>;
+  deleteDocument(
+    docId: string,
+  ): Promise<{ deleted: boolean; taxYear: number | null; cacheFilename: string | null }>;
+  listIgnoredMissingPeriods(opts?: {
+    taxYear?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord[]>;
+  upsertIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+    reason?: string | null;
+    userId?: number | null;
+  }): Promise<IgnoredMissingPeriodRecord>;
+  deleteIgnoredMissingPeriod(input: {
+    seriesKey: string;
+    taxYear: number;
+    periodKey: string;
+  }): Promise<boolean>;
 
   createSyncRun(trigger: string): Promise<number>;
   finishSyncRun(

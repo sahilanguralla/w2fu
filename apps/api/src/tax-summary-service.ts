@@ -111,8 +111,12 @@ export class TaxSummaryService {
     for (const a of accounts) {
       accountsById.set(Number(a.id), a);
     }
+    const ignoredMissingPeriods =
+      typeof this.db.listIgnoredMissingPeriods === 'function'
+        ? await this.db.listIgnoredMissingPeriods({ taxYear })
+        : [];
 
-    const recon = reconcileTaxYear(allDocs, allItems, accountsById);
+    const recon = reconcileTaxYear(allDocs, allItems, accountsById, { ignoredMissingPeriods });
     if (recon.statusUpdates.size > 0) {
       await this.db.updateLineItemReconciliation(recon.statusUpdates);
       for (const item of allItems) {

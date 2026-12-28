@@ -164,6 +164,20 @@ export class SafePdfCache implements SafePdfCachePort {
       await fh.close();
     }
   }
+
+  /**
+   * Remove a cached PDF file safely within cache_dir; ignores ENOENT if already removed.
+   */
+  async remove(cacheFilename: string): Promise<void> {
+    const targetPath = this.resolvePath(cacheFilename);
+    try {
+      await fs.unlink(targetPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
 }
 
 function stripNul(text: string): string {
