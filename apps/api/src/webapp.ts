@@ -16,7 +16,15 @@ import type { ActiveSessionRecord, DatabasePort } from './types/db.js';
 import { AccountRegistry } from './account-registry.js';
 import { AutoFiler } from './auto-filer.js';
 import { loadConfig } from './config.js';
-import { PostgresDatabase } from './db.js';
+import {
+  loadMigrateConfig,
+  runDatabaseMigration,
+  sanitizeMigrateError,
+  type MigrateConfig,
+  type MigrationResult,
+  type RunMigrationOptions,
+} from './db-migrate.js';
+import { PostgresDatabase, REQUIRED_SCHEMA_TABLES } from './db.js';
 import { NextcloudWebDavClient } from './nextcloud-client.js';
 import { ParseService } from './parse-service.js';
 import { ParserRegistry } from './parsers/registry.js';
@@ -458,24 +466,111 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
 }
 
 export interface MainDeps {
-  loadConfig?: () => AppConfig;
+  env?: Record<string, string | undefined>;
+  loadConfig?: (env?: Record<string, string | undefined>) => AppConfig;
+  loadMigrateConfig?: (env?: Record<string, string | undefined>) => MigrateConfig;
+  runDatabaseMigration?: (
+    config: MigrateConfig,
+    options?: RunMigrationOptions,
+  ) => Promise<MigrationResult>;
   createDatabase?: (dsn: string) => DatabasePort;
   runServer?: (instance: WebAppInstance, host: string, port: number) => Promise<void> | void;
+  logInfo?: (msg: string) => void;
+  logError?: (msg: string) => void;
 }
 
 export async function main(deps: MainDeps = {}): Promise<WebAppInstance> {
+  const env = deps.env ?? process.env;
   const cfgLoader = deps.loadConfig ?? loadConfig;
+  const migrateCfgLoader = deps.loadMigrateConfig ?? loadMigrateConfig;
+  const migrateRunner = deps.runDatabaseMigration ?? runDatabaseMigration;
   const dbFactory = deps.createDatabase ?? ((dsn: string) => new PostgresDatabase(dsn));
+  const logInfo =
+    deps.logInfo ??
+    ((msg: string) => {
+      console.info(msg);
+    });
+  const logError =
+    deps.logError ??
+    ((msg: string) => {
+      console.error(msg);
+    });
 
-  const config = cfgLoader();
+  const config = cfgLoader(env);
+
+  const autoMigrateEnabled = config.autoMigrateOnStartup ?? true;
+  const superuserPassword = (env.POSTGRES_SUPERUSER_PASSWORD ?? '').trim();
+  let ranAutoMigration = false;
+
+  // TODO(security): Providing POSTGRES_SUPERUSER_PASSWORD to the long-running w2fu app container
+  // trades away full credential isolation compared to running the separate one-shot w2fu-migrate
+  // container (where the web app process never sees superuser credentials). To minimize risk,
+  // startup auto-migration is opt-in (only when POSTGRES_SUPERUSER_PASSWORD is set and
+  // AUTO_MIGRATE_ON_STARTUP is not false), never stores superuser credentials on AppConfig,
+  // closes all superuser connections before opening the runtime pool, enforces
+  // DATABASE_USER !== POSTGRES_SUPERUSER, and keeps all runtime queries on the DML-only role.
+  if (autoMigrateEnabled && superuserPassword.length > 0) {
+    const migrateSecrets = [
+      config.databasePassword,
+      env.DATABASE_PASSWORD ?? '',
+      env.POSTGRES_SUPERUSER_PASSWORD ?? '',
+    ];
+    try {
+      const migrateConfig = migrateCfgLoader(env);
+      const migrationResult = await migrateRunner(migrateConfig, {
+        log: (message) => logInfo(`[w2fu-migrate] ${message}`),
+      });
+      ranAutoMigration = true;
+      logInfo(
+        `[w2fu] Startup database migrations complete (${migrationResult.appliedMigrations.length} applied)`,
+      );
+    } catch (err) {
+      const sanitized = sanitizeMigrateError(err, migrateSecrets);
+      const message = `Startup database migration failed: ${sanitized}`;
+      logError(`[w2fu] ${message}`);
+      throw new Error(message);
+    }
+  }
+
   const db = dbFactory(config.databaseDsn);
+
+  if (!ranAutoMigration) {
+    let readiness: { ready: boolean; missingTables: readonly string[] };
+    try {
+      readiness = await db.checkSchemaReadiness(REQUIRED_SCHEMA_TABLES);
+    } catch (err) {
+      const sanitized = sanitizeMigrateError(
+        sanitizeLogMessage(err instanceof Error ? err.message : String(err), config),
+        [
+          config.databasePassword,
+          env.DATABASE_PASSWORD ?? '',
+          env.POSTGRES_SUPERUSER_PASSWORD ?? '',
+        ],
+      );
+      const message = `Startup database schema readiness check failed: ${sanitized}`;
+      logError(`[w2fu] ${message}`);
+      await db.close().catch(() => {});
+      throw new Error(message);
+    }
+
+    if (!readiness.ready && readiness.missingTables.length > 0) {
+      const missingList = readiness.missingTables.join(', ');
+      const message =
+        `Database schema is missing required table(s): ${missingList}. ` +
+        `Run migrations with 'node apps/api/dist/db-migrate.js' or set POSTGRES_SUPERUSER_PASSWORD ` +
+        `(with AUTO_MIGRATE_ON_STARTUP=true) to apply pending migrations automatically on startup.`;
+      logError(`[w2fu] ${message}`);
+      await db.close().catch(() => {});
+      throw new Error(message);
+    }
+  }
 
   if (config.adminUsername && config.adminPassword) {
     validatePasswordPolicy(config.adminPassword);
     const pwHash = await hashPassword(config.adminPassword);
     await db.ensureAdminUser(config.adminUsername, pwHash);
   } else if (config.adminUsername && !config.adminPassword) {
-    console.info('Admin username configured without initial password; skipping admin user seeding');
+    logInfo('Admin username configured without initial password; skipping admin user seeding');
   }
 
   const pdfCache = new SafePdfCache(config.cacheDir);
@@ -541,7 +636,14 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   main().catch((err) => {
-    console.error('Fatal startup error:', err instanceof Error ? err.message : String(err));
+    const safeMsg = sanitizeMigrateError(err, [
+      process.env.DATABASE_PASSWORD ?? '',
+      process.env.POSTGRES_SUPERUSER_PASSWORD ?? '',
+      process.env.NEXTCLOUD_APP_PASSWORD ?? '',
+      process.env.ADMIN_PASSWORD ?? '',
+      process.env.APP_ADMIN_PASSWORD ?? '',
+    ]);
+    console.error('Fatal startup error:', safeMsg);
     process.exit(1);
   });
 }

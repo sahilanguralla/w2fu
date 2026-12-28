@@ -194,6 +194,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const ollamaKeepAlive = (env.OLLAMA_KEEP_ALIVE ?? '5m').trim() || '5m';
   const autoFileOnSync = parseBool(env.AUTO_FILE_ON_SYNC, false, 'AUTO_FILE_ON_SYNC');
   const stockPriceEnabled = parseBool(env.STOCK_PRICE_ENABLED, true, 'STOCK_PRICE_ENABLED');
+  const autoMigrateOnStartup = parseBool(
+    env.AUTO_MIGRATE_ON_STARTUP,
+    true,
+    'AUTO_MIGRATE_ON_STARTUP',
+  );
 
   const adminUsername =
     (env.ADMIN_USERNAME ?? '').trim() || (env.APP_ADMIN_USERNAME ?? '').trim() || null;
@@ -233,6 +238,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     adminPassword,
     appOrigin,
     stockPriceEnabled,
+    autoMigrateOnStartup,
   };
 
   Object.defineProperty(config, inspect.custom, {

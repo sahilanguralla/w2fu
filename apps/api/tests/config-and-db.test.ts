@@ -6,6 +6,7 @@ import { loadConfig, normalizeNextcloudPath } from '../src/config.js';
 import {
   Database,
   PHASE1_SCHEMA_PATH,
+  REQUIRED_SCHEMA_TABLES,
   type PoolClientLike,
   type PoolFactory,
   type PoolLike,
@@ -171,10 +172,45 @@ describe('Config and Schema Tests', () => {
     assert.equal(overrideCfg.adminPassword, 'primary-admin-password-123');
   });
 
+  it('parses AUTO_MIGRATE_ON_STARTUP with default true and never stores superuser password on AppConfig', () => {
+    const base = {
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+      POSTGRES_SUPERUSER_PASSWORD: 'super-secret-superuser-pw',
+      NEXTCLOUD_URL: 'https://nextcloud.example.com',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: '/Taxes',
+    };
+
+    const defaultCfg = loadConfig(base);
+    assert.equal(defaultCfg.autoMigrateOnStartup, true);
+    assert.equal('postgresSuperuserPassword' in defaultCfg, false);
+    assert.ok(!BunOrNodeInspect(defaultCfg).includes('super-secret-superuser-pw'));
+
+    assert.equal(
+      loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: 'false' }).autoMigrateOnStartup,
+      false,
+    );
+    assert.equal(loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: '0' }).autoMigrateOnStartup, false);
+    assert.equal(
+      loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: 'true' }).autoMigrateOnStartup,
+      true,
+    );
+    assert.equal(loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: '1' }).autoMigrateOnStartup, true);
+    assert.throws(
+      () => loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: 'maybe' }),
+      /AUTO_MIGRATE_ON_STARTUP/,
+    );
+  });
+
   it('exposes expected Database repository methods', () => {
     const db = new Database('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu');
     const expectedMethods = [
       'initSchema',
+      'checkSchemaReadiness',
       'open',
       'close',
       'ensureAdminUser',
@@ -308,6 +344,53 @@ describe('Config and Schema Tests', () => {
     assert.equal(poolEndCount, 1);
     await db.getLatestSyncRun();
     assert.equal(poolCreateCount, 2);
+  });
+
+  it('checks required schema tables via parameterized read-only query and reports missing tables', async () => {
+    assert.ok(REQUIRED_SCHEMA_TABLES.includes('users'));
+    assert.ok(REQUIRED_SCHEMA_TABLES.includes('documents'));
+    assert.ok(REQUIRED_SCHEMA_TABLES.includes('ignored_missing_periods'));
+
+    const queries: { sql: string; params: unknown[] | undefined }[] = [];
+    let returnedTables: string[] = [...REQUIRED_SCHEMA_TABLES];
+
+    const mockClient: PoolClientLike = {
+      async query(sql: string, params?: unknown[]) {
+        queries.push({ sql, params });
+        return {
+          rows: returnedTables.map((table_name) => ({ table_name })),
+          rowCount: returnedTables.length,
+        };
+      },
+      release() {},
+    };
+
+    const mockPool: PoolLike = {
+      async connect() {
+        return mockClient;
+      },
+      async query(sql: string, params?: unknown[]) {
+        return mockClient.query(sql, params);
+      },
+      async end() {},
+    };
+
+    const db = new Database('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu', {
+      poolFactory: () => mockPool,
+    });
+
+    const readyResult = await db.checkSchemaReadiness();
+    assert.equal(readyResult.ready, true);
+    assert.deepEqual(readyResult.missingTables, []);
+    assert.equal(queries.length, 1);
+    assert.ok(queries[0]!.sql.includes('information_schema.tables'));
+    assert.ok(queries[0]!.sql.includes('ANY($1::text[])'));
+    assert.deepEqual(queries[0]!.params, [[...REQUIRED_SCHEMA_TABLES]]);
+
+    returnedTables = REQUIRED_SCHEMA_TABLES.filter((t) => t !== 'ignored_missing_periods');
+    const missingResult = await db.checkSchemaReadiness();
+    assert.equal(missingResult.ready, false);
+    assert.deepEqual(missingResult.missingTables, ['ignored_missing_periods']);
   });
 });
 

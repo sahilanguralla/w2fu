@@ -835,4 +835,342 @@ describe('WebApp main() Entrypoint Tests', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('runs startup migrations before opening runtime DB pool and seeding admin when POSTGRES_SUPERUSER_PASSWORD is set', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-automig-'));
+    try {
+      const db = new FakeDatabase();
+      const callOrder: string[] = [];
+      const infoLogs: string[] = [];
+      const errorLogs: string[] = [];
+      let runtimeDsn = '';
+      const superuserPw = 'SuperSecretMigratePw!99';
+      const appPw = 'RuntimeAppDbPw!88';
+
+      const env: Record<string, string> = {
+        DATABASE_HOST: '127.0.0.1',
+        DATABASE_PORT: '5432',
+        DATABASE_USER: 'w2fu_app',
+        DATABASE_NAME: 'w2fu',
+        DATABASE_PASSWORD: appPw,
+        POSTGRES_SUPERUSER: 'postgres',
+        POSTGRES_SUPERUSER_PASSWORD: superuserPw,
+        NEXTCLOUD_URL: 'https://nc.example.com',
+        NEXTCLOUD_USERNAME: 'u',
+        NEXTCLOUD_APP_PASSWORD: 'p',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: dir,
+        APP_ADMIN_USERNAME: 'seeded_admin',
+        APP_ADMIN_PASSWORD: 'StrongSeededPassword!99',
+        LISTEN_HOST: '127.0.0.1',
+        LISTEN_PORT: '18081',
+      };
+
+      const origEnsureAdmin = db.ensureAdminUser.bind(db);
+      db.ensureAdminUser = async (username: string, passwordHash: string) => {
+        callOrder.push('ensure_admin');
+        return origEnsureAdmin(username, passwordHash);
+      };
+
+      const instance = await main({
+        env,
+        runDatabaseMigration: async (migCfg) => {
+          callOrder.push('migrate_start');
+          assert.equal(migCfg.appUser, 'w2fu_app');
+          assert.equal(migCfg.superuser, 'postgres');
+          assert.equal(migCfg.superuserPassword, superuserPw);
+          callOrder.push('migrate_done');
+          return {
+            createdDatabase: false,
+            appliedMigrations: [
+              '001_phase1_schema.sql',
+              '002_phase2_schema.sql',
+              '003_multistate_and_profiles.sql',
+              '004_duplicate_documents.sql',
+              '005_document_management.sql',
+            ],
+          };
+        },
+        createDatabase: (dsn) => {
+          callOrder.push('create_db');
+          runtimeDsn = dsn;
+          return db;
+        },
+        runServer: async () => {
+          callOrder.push('run_server');
+        },
+        logInfo: (msg) => infoLogs.push(msg),
+        logError: (msg) => errorLogs.push(msg),
+      });
+
+      assert.deepEqual(callOrder, [
+        'migrate_start',
+        'migrate_done',
+        'create_db',
+        'ensure_admin',
+        'run_server',
+      ]);
+      assert.ok(runtimeDsn.includes('postgresql://w2fu_app:'));
+      assert.equal(runtimeDsn.includes('postgres:'), false);
+      assert.equal(db.events.includes('check_schema_readiness'), false);
+      assert.equal(errorLogs.length, 0);
+      const joinedInfo = infoLogs.join('\n');
+      assert.ok(joinedInfo.includes('5'));
+      assert.equal(joinedInfo.includes(superuserPw), false);
+      assert.equal(joinedInfo.includes(appPw), false);
+
+      await instance.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips startup migrations and checks schema readiness when POSTGRES_SUPERUSER_PASSWORD is unset or whitespace-only', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-skip-unset-'));
+    try {
+      for (const superuserPw of [undefined, '   ']) {
+        const db = new FakeDatabase();
+        let migrateCalled = false;
+        const env: Record<string, string | undefined> = {
+          DATABASE_HOST: '127.0.0.1',
+          DATABASE_USER: 'w2fu_app',
+          DATABASE_NAME: 'w2fu',
+          DATABASE_PASSWORD: 'pw',
+          POSTGRES_SUPERUSER_PASSWORD: superuserPw,
+          NEXTCLOUD_URL: 'https://nc.example.com',
+          NEXTCLOUD_USERNAME: 'u',
+          NEXTCLOUD_APP_PASSWORD: 'p',
+          ALLOW_INSECURE_TEST_COOKIES: '1',
+          CACHE_DIR: dir,
+          LISTEN_HOST: '127.0.0.1',
+          LISTEN_PORT: '18082',
+        };
+
+        const instance = await main({
+          env,
+          runDatabaseMigration: async () => {
+            migrateCalled = true;
+            return { createdDatabase: false, appliedMigrations: [] };
+          },
+          createDatabase: () => db,
+          runServer: async () => {},
+          logInfo: () => {},
+        });
+
+        assert.equal(migrateCalled, false);
+        assert.ok(db.events.includes('check_schema_readiness'));
+        await instance.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips startup migrations and checks schema readiness when AUTO_MIGRATE_ON_STARTUP is false', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-skip-disabled-'));
+    try {
+      const db = new FakeDatabase();
+      let migrateCalled = false;
+      const env: Record<string, string> = {
+        DATABASE_HOST: '127.0.0.1',
+        DATABASE_USER: 'w2fu_app',
+        DATABASE_NAME: 'w2fu',
+        DATABASE_PASSWORD: 'pw',
+        POSTGRES_SUPERUSER: 'postgres',
+        POSTGRES_SUPERUSER_PASSWORD: 'super-secret-password',
+        AUTO_MIGRATE_ON_STARTUP: 'false',
+        NEXTCLOUD_URL: 'https://nc.example.com',
+        NEXTCLOUD_USERNAME: 'u',
+        NEXTCLOUD_APP_PASSWORD: 'p',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: dir,
+        LISTEN_HOST: '127.0.0.1',
+        LISTEN_PORT: '18083',
+      };
+
+      const instance = await main({
+        env,
+        runDatabaseMigration: async () => {
+          migrateCalled = true;
+          return { createdDatabase: false, appliedMigrations: [] };
+        },
+        createDatabase: () => db,
+        runServer: async () => {},
+        logInfo: () => {},
+      });
+
+      assert.equal(migrateCalled, false);
+      assert.ok(db.events.includes('check_schema_readiness'));
+      await instance.shutdown();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts startup cleanly with redacted errors when startup migration fails', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-mig-fail-'));
+    try {
+      const superuserPw = 'super$Secret/Pw#99';
+      const appPw = 'app$Secret/Pw#11';
+      const errorLogs: string[] = [];
+      let dbCreated = false;
+      let serverStarted = false;
+
+      const env: Record<string, string> = {
+        DATABASE_HOST: '127.0.0.1',
+        DATABASE_USER: 'w2fu_app',
+        DATABASE_NAME: 'w2fu',
+        DATABASE_PASSWORD: appPw,
+        POSTGRES_SUPERUSER: 'postgres',
+        POSTGRES_SUPERUSER_PASSWORD: superuserPw,
+        NEXTCLOUD_URL: 'https://nc.example.com',
+        NEXTCLOUD_USERNAME: 'u',
+        NEXTCLOUD_APP_PASSWORD: 'p',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: dir,
+      };
+
+      let caught: Error | null = null;
+      try {
+        await main({
+          env,
+          runDatabaseMigration: async () => {
+            throw new Error(
+              `Connection failed with ${superuserPw}, ${encodeURIComponent(superuserPw)}, ${appPw}, and ${encodeURIComponent(appPw)}`,
+            );
+          },
+          createDatabase: () => {
+            dbCreated = true;
+            return new FakeDatabase();
+          },
+          runServer: async () => {
+            serverStarted = true;
+          },
+          logInfo: () => {},
+          logError: (msg) => errorLogs.push(msg),
+        });
+      } catch (err) {
+        caught = err as Error;
+      }
+
+      assert.ok(caught instanceof Error, 'Expected main() to reject on migration failure');
+      assert.equal(dbCreated, false);
+      assert.equal(serverStarted, false);
+      assert.ok(errorLogs.length >= 1);
+      const combined = `${caught.message}\n${errorLogs.join('\n')}`;
+      assert.ok(combined.includes('[REDACTED]'));
+      assert.equal(combined.includes(superuserPw), false);
+      assert.equal(combined.includes(encodeURIComponent(superuserPw)), false);
+      assert.equal(combined.includes(appPw), false);
+      assert.equal(combined.includes(encodeURIComponent(appPw)), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts startup cleanly when DATABASE_USER matches POSTGRES_SUPERUSER during auto-migration', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-least-priv-'));
+    try {
+      const errorLogs: string[] = [];
+      let migrateCalled = false;
+      let dbCreated = false;
+
+      const env: Record<string, string> = {
+        DATABASE_HOST: '127.0.0.1',
+        DATABASE_USER: 'postgres',
+        DATABASE_NAME: 'w2fu',
+        DATABASE_PASSWORD: 'runtime-pw-secret',
+        POSTGRES_SUPERUSER: 'postgres',
+        POSTGRES_SUPERUSER_PASSWORD: 'super-pw-secret',
+        NEXTCLOUD_URL: 'https://nc.example.com',
+        NEXTCLOUD_USERNAME: 'u',
+        NEXTCLOUD_APP_PASSWORD: 'p',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: dir,
+      };
+
+      await assert.rejects(
+        () =>
+          main({
+            env,
+            runDatabaseMigration: async () => {
+              migrateCalled = true;
+              return { createdDatabase: false, appliedMigrations: [] };
+            },
+            createDatabase: () => {
+              dbCreated = true;
+              return new FakeDatabase();
+            },
+            runServer: async () => {
+              throw new Error('should not start');
+            },
+            logInfo: () => {},
+            logError: (msg) => errorLogs.push(msg),
+          }),
+        /must not match/i,
+      );
+
+      assert.equal(migrateCalled, false);
+      assert.equal(dbCreated, false);
+      assert.ok(errorLogs.length >= 1);
+      const joinedErrors = errorLogs.join('\n');
+      assert.equal(joinedErrors.includes('runtime-pw-secret'), false);
+      assert.equal(joinedErrors.includes('super-pw-secret'), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails fast with actionable error naming missing tables when startup migrations are skipped', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'w2fu-main-missing-table-'));
+    try {
+      const db = new FakeDatabase();
+      db.missingSchemaTables = ['ignored_missing_periods'];
+      const errorLogs: string[] = [];
+      let serverStarted = false;
+
+      const env: Record<string, string> = {
+        DATABASE_HOST: '127.0.0.1',
+        DATABASE_USER: 'w2fu_app',
+        DATABASE_NAME: 'w2fu',
+        DATABASE_PASSWORD: 'pw',
+        NEXTCLOUD_URL: 'https://nc.example.com',
+        NEXTCLOUD_USERNAME: 'u',
+        NEXTCLOUD_APP_PASSWORD: 'p',
+        ALLOW_INSECURE_TEST_COOKIES: '1',
+        CACHE_DIR: dir,
+        APP_ADMIN_USERNAME: 'seeded_admin',
+        APP_ADMIN_PASSWORD: 'StrongSeededPassword!99',
+      };
+
+      let caught: Error | null = null;
+      try {
+        await main({
+          env,
+          createDatabase: () => db,
+          runServer: async () => {
+            serverStarted = true;
+          },
+          logInfo: () => {},
+          logError: (msg) => errorLogs.push(msg),
+        });
+      } catch (err) {
+        caught = err as Error;
+      }
+
+      assert.ok(caught instanceof Error, 'Expected main() to reject when tables are missing');
+      assert.equal(serverStarted, false);
+      assert.equal(db.closed, true);
+      assert.equal(db.users.has('seeded_admin'), false);
+      assert.ok(errorLogs.length >= 1);
+
+      for (const output of [caught.message, errorLogs.join('\n')]) {
+        assert.ok(output.includes('ignored_missing_periods'));
+        assert.ok(output.includes('POSTGRES_SUPERUSER_PASSWORD'));
+        assert.ok(output.includes('node apps/api/dist/db-migrate.js'));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

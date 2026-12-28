@@ -56,6 +56,7 @@ export interface AppConfig {
   readonly adminPassword: string | null;
   readonly appOrigin: string;
   readonly stockPriceEnabled?: boolean;
+  readonly autoMigrateOnStartup?: boolean;
 }
 
 export interface StockPriceServicePort {

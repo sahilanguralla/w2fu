@@ -290,10 +290,16 @@ export interface AppSettingRow {
   updated_at?: string;
 }
 
+export interface SchemaReadinessResult {
+  readonly ready: boolean;
+  readonly missingTables: readonly string[];
+}
+
 export interface DatabasePort {
   open(opts?: { wait?: boolean }): Promise<void>;
   close(): Promise<void>;
   initSchema(): Promise<void>;
+  checkSchemaReadiness(requiredTables?: readonly string[]): Promise<SchemaReadinessResult>;
 
   ensureAdminUser(username: string, passwordHash: string): Promise<UserRecord>;
   getUserByUsername(username: string): Promise<UserWithPasswordRecord | null>;
