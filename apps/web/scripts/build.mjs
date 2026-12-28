@@ -10,6 +10,8 @@ const staticOutDir = path.join(distDir, 'static');
 const entryPoint = path.join(webRoot, 'src', 'main.tsx');
 const htmlSrc = path.join(webRoot, 'public', 'index.html');
 const htmlDest = path.join(distDir, 'index.html');
+const iconSrc = path.join(webRoot, 'public', 'icon.svg');
+const iconDest = path.join(staticOutDir, 'icon.svg');
 
 const isWatch = process.argv.includes('--watch');
 
@@ -29,17 +31,18 @@ async function verifyBundledCss(cssPath) {
   }
 }
 
-async function copyHtml() {
+async function copyPublicAssets() {
   await mkdir(distDir, { recursive: true });
+  await mkdir(staticOutDir, { recursive: true });
   await copyFile(htmlSrc, htmlDest);
+  await copyFile(iconSrc, iconDest);
 }
 
 async function main() {
   if (!isWatch) {
     await rm(distDir, { recursive: true, force: true });
   }
-  await mkdir(staticOutDir, { recursive: true });
-  await copyHtml();
+  await copyPublicAssets();
 
   const buildOptions = {
     entryPoints: [{ in: entryPoint, out: 'ui' }],
@@ -71,7 +74,9 @@ async function main() {
 
   await esbuild.build(buildOptions);
   await verifyBundledCss(path.join(staticOutDir, 'ui.css'));
-  console.log('Built @w2fu/web into apps/web/dist/ (index.html + static/ui.js + static/ui.css).');
+  console.log(
+    'Built @w2fu/web into apps/web/dist/ (index.html + static/icon.svg + static/ui.js + static/ui.css).',
+  );
 }
 
 main().catch((err) => {

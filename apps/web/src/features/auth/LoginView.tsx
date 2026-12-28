@@ -1,5 +1,4 @@
 import Alert from '@mui/material/Alert';
-import Avatar from '@mui/material/Avatar';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Card from '@mui/material/Card';
@@ -10,6 +9,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import React, { useState } from 'react';
 import { type AuthenticatedUser, getErrorMessage, login } from '../../api/client';
+import BrandIcon from '../../shared/components/BrandIcon';
 
 export interface LoginViewProps {
   initialNotice?: string;
@@ -62,21 +62,7 @@ export default function LoginView({ initialNotice = '', onAuthenticated }: Login
       >
         <CardContent sx={{ p: { xs: 3, sm: 4 } }}>
           <Stack spacing={1.5} sx={{ alignItems: 'center', textAlign: 'center', mb: 3 }}>
-            <Avatar
-              aria-hidden="true"
-              variant="rounded"
-              sx={{
-                width: 48,
-                height: 48,
-                bgcolor: 'primary.main',
-                color: 'primary.contrastText',
-                fontWeight: 800,
-                fontSize: '1.125rem',
-                letterSpacing: '-0.02em',
-              }}
-            >
-              w2
-            </Avatar>
+            <BrandIcon size={48} />
             <Typography id="login-heading" variant="h5" component="h1">
               w2fu
             </Typography>

@@ -83,6 +83,7 @@ import TaxDashboardView from '../features/overview/TaxDashboardView';
 import WithholdingPlannerView from '../features/planner/WithholdingPlannerView';
 import RsuGrantsView from '../features/rsu/RsuGrantsView';
 import SettingsView from '../features/settings/SettingsView';
+import BrandIcon from '../shared/components/BrandIcon';
 import { buildTaxEngineYearOptions, formatTimestamp } from '../shared/formatters';
 import {
   type AppTab,
@@ -1066,25 +1067,7 @@ export default function App() {
               sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
             >
               <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <Box
-                  aria-hidden="true"
-                  sx={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 1.5,
-                    bgcolor: 'primary.main',
-                    color: 'primary.contrastText',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontWeight: 800,
-                    fontSize: '0.9rem',
-                    letterSpacing: '-0.02em',
-                    flexShrink: 0,
-                  }}
-                >
-                  w2
-                </Box>
+                <BrandIcon size={34} />
                 <Box sx={{ minWidth: 0 }}>
                   <Typography
                     variant="h6"
