@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/sahilanguralla/w2fu/compare/v0.8.0...v0.9.0) (2026-12-28)
+
+
+### Features
+
+* **db:** support opt-in automatic PostgreSQL migrations on startup ([#16](https://github.com/sahilanguralla/w2fu/issues/16)) ([5748ed2](https://github.com/sahilanguralla/w2fu/commit/5748ed2f748beb11479ac84e437f98c5d7548b6b8f26520b16ff78e60cf7f5ab))
+* **web:** add F4 origami W2 SVG icon and theme-aware BrandIcon ([#17](https://github.com/sahilanguralla/w2fu/issues/17)) ([24dd41a](https://github.com/sahilanguralla/w2fu/commit/24dd41a3dcd3ae4ad64acd2f0f217913fbd8cbea57a070702fb0aa0b069afbc2))
+
 ## [0.8.0](https://github.com/sahilanguralla/w2fu/compare/v0.7.0...v0.8.0) (2026-12-28)
 
 
