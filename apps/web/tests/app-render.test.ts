@@ -10,6 +10,7 @@ import { buildHtmlCspHeader, generateCspNonce } from '../../api/src/security.js'
 
 const distDirUrl = new URL('../dist/', import.meta.url);
 const indexHtmlUrl = new URL('index.html', distDirUrl);
+const iconSvgUrl = new URL('static/icon.svg', distDirUrl);
 const uiCssUrl = new URL('static/ui.css', distDirUrl);
 const uiJsUrl = new URL('static/ui.js', distDirUrl);
 const fontsDirUrl = new URL('static/fonts/', distDirUrl);
@@ -214,6 +215,28 @@ async function stopChrome(chrome: ChildProcess, browserCdp: CdpClient | undefine
     signal('SIGKILL');
   }
 }
+
+test('built index.html links /static/icon.svg and icon.svg satisfies strict SVG CSP safety rules', async () => {
+  const html = await readFile(indexHtmlUrl, 'utf8');
+  assert.match(
+    html,
+    /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="\/static\/icon\.svg"\s*\/>/,
+    'dist/index.html must link /static/icon.svg as SVG favicon',
+  );
+
+  const svg = await readFile(iconSvgUrl, 'utf8');
+  assert.ok(svg.includes('viewBox="0 0 64 64"'), 'icon.svg must declare viewBox="0 0 64 64"');
+  assert.equal(/<script\b/i.test(svg), false, 'icon.svg must not contain <script>');
+  assert.equal(/\son[a-z]+\s*=/i.test(svg), false, 'icon.svg must not contain event handlers');
+  assert.equal(/<foreignObject\b/i.test(svg), false, 'icon.svg must not contain <foreignObject>');
+  assert.equal(/<style\b/i.test(svg), false, 'icon.svg must not contain inline <style>');
+  assert.equal(/<text\b/i.test(svg), false, 'icon.svg must use pure vector paths, not <text>');
+  assert.equal(
+    /https?:\/\/(?!www\.w3\.org\/2000\/svg)/i.test(svg),
+    false,
+    'icon.svg must not reference external URLs outside the SVG xmlns',
+  );
+});
 
 test('production ui.js renders authenticated shell and all 5 tabs with zero uncaught errors', async (t) => {
   const [indexHtml, uiCss, uiJs] = await Promise.all([
@@ -1012,6 +1035,21 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       response.end(uiCss);
       return;
     }
+    if (path === '/static/icon.svg') {
+      readFile(iconSvgUrl)
+        .then((buf) => {
+          response.writeHead(200, {
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            Connection: 'close',
+          });
+          response.end(buf);
+        })
+        .catch(() => {
+          response.writeHead(404, { Connection: 'close' });
+          response.end('Not found');
+        });
+      return;
+    }
     if (path.startsWith('/static/fonts/')) {
       const fontName = path.slice('/static/fonts/'.length);
       if (!/^[A-Za-z0-9._-]+$/.test(fontName)) {
@@ -1173,6 +1211,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     const evalRes = await cdp.call('Runtime.evaluate', {
       expression: `(() => ({
         title: document.querySelector('.topbar-title')?.textContent || '',
+        brandIconViewBox: document.querySelector('[data-testid="brand-icon"]')?.getAttribute('viewBox') || '',
         tabs: document.querySelectorAll('.nav-tab').length,
         rootLen: (document.querySelector('#root')?.textContent || '').trim().length,
         summaryLoaded: Boolean(document.querySelector('.review-callout')) && document.querySelectorAll('.coverage-progress[role="progressbar"]').length > 0,
@@ -1180,12 +1219,21 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       returnByValue: true,
     });
     const resultObj = evalRes.result as
-      | { value?: { title?: string; tabs?: number; rootLen?: number; summaryLoaded?: boolean } }
+      | {
+          value?: {
+            title?: string;
+            brandIconViewBox?: string;
+            tabs?: number;
+            rootLen?: number;
+            summaryLoaded?: boolean;
+          };
+        }
       | undefined;
     const val = resultObj?.value;
     if (
       val &&
       val.title === 'w2fu' &&
+      val.brandIconViewBox === '0 0 64 64' &&
       val.tabs === 5 &&
       (val.rootLen ?? 0) > 50 &&
       val.summaryLoaded
@@ -2093,6 +2141,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   );
 
   // Verify Semantic UI Theme switching persists to document.documentElement.dataset.theme and localStorage
+  const expectedBrandBgStart: Record<'dark' | 'classic' | 'light', string> = {
+    dark: '#2dd4bf',
+    classic: '#1976d2',
+    light: '#0f766e',
+  };
   const themeTransitions: ('dark' | 'classic' | 'light')[] = ['dark', 'classic', 'light'];
   for (const targetTheme of themeTransitions) {
     await cdp.call('Runtime.evaluate', {
@@ -2104,12 +2157,18 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
         datasetTheme: document.documentElement.dataset.theme || '',
         storedTheme: window.localStorage.getItem('w2fu_ui_theme') || '',
         pressed: document.querySelector('[data-testid="theme-option-${targetTheme}"]')?.getAttribute('aria-pressed') || '',
+        brandStopColor: document.querySelector('[data-testid="brand-icon"] linearGradient stop')?.getAttribute('stop-color') || '',
       }))()`,
       returnByValue: true,
     });
     const themeVal = (
       themeCheck.result as {
-        value?: { datasetTheme?: string; storedTheme?: string; pressed?: string };
+        value?: {
+          datasetTheme?: string;
+          storedTheme?: string;
+          pressed?: string;
+          brandStopColor?: string;
+        };
       }
     )?.value;
     assert.equal(
@@ -2126,6 +2185,11 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       themeVal?.pressed,
       'true',
       `Expected theme button ${targetTheme} to have aria-pressed="true"`,
+    );
+    assert.equal(
+      themeVal?.brandStopColor,
+      expectedBrandBgStart[targetTheme],
+      `Expected BrandIcon gradient stop-color to adapt to ${targetTheme} theme`,
     );
   }
   for (let sIdx = 0; sIdx < 5; sIdx += 1) {
