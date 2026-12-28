@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/sahilanguralla/w2fu/compare/v0.9.0...v0.9.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **earner:** preserve CA resident share and CEC YTD wages in earner breakdown ([#19](https://github.com/sahilanguralla/w2fu/issues/19)) ([3bd10fd](https://github.com/sahilanguralla/w2fu/commit/3bd10fdd2b7830eb7834545496f63c05a4170ae802237b43abf6766d1c724f19))
+
 ## [0.9.0](https://github.com/sahilanguralla/w2fu/compare/v0.8.0...v0.9.0) (2026-12-28)
 
 
