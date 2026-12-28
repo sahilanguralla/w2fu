@@ -963,7 +963,7 @@ export class TaxSummaryService {
       householdSettings,
       taxConfig: taxCfg,
       activeStates,
-      residentState: effResident,
+      residentState: annual.resident_state ?? effResident,
       includeProjectedRsus,
       rsuFedRate,
       rsuCaRate,

@@ -1090,7 +1090,8 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
     incomeSharePct: globalSplit.spouseSharePct,
   });
 
-  const normalizedResidentState = normalizeStateCode(residentState);
+  const normalizedResidentState =
+    normalizeStateCode(residentState) ?? normalizeStateCode(projectedAnnual.resident_state);
   const bothStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
   const userStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
   const spouseStatesMetrics: Record<string, EarnerJurisdictionMetrics> = {};
@@ -1120,16 +1121,24 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
           Math.max(nyWagesYtdByOwner.spouse, spouseRsuNySourced) +
           spouseRemPaychecks * (spouseExtraState.stateWagesPerCheck.NY ?? 0);
       } else if (st === 'CA') {
+        let userCaYtd = userCaWagesYtd;
+        if (userCaYtd <= 0 && uWhYtd > 0) {
+          userCaYtd = userWagesYtd;
+        }
+        let spouseCaYtd = explicitSpouseCaWagesYtd;
+        if (spouseCaYtd <= 0 && sWhYtd > 0) {
+          spouseCaYtd = spouseWagesYtd;
+        }
         const userCaRem =
-          userCaWagesYtd > 0 || baselines.user.withholding_ca_cents > 0 ? userProjectedRemWages : 0;
+          userCaYtd > 0 || baselines.user.withholding_ca_cents > 0 ? userProjectedRemWages : 0;
         const spouseCaRem =
-          explicitSpouseCaWagesYtd > 0 || baselines.spouse.withholding_ca_cents > 0
+          spouseCaYtd > 0 || baselines.spouse.withholding_ca_cents > 0
             ? spouseProjectedRemWages
             : 0;
         userStIncome =
-          Math.max(userCaWagesYtd, userVestedRsuCaSourced) + userCaRem + userProjectedRsuCaSourced;
+          Math.max(userCaYtd, userVestedRsuCaSourced) + userCaRem + userProjectedRsuCaSourced;
         spouseStIncome =
-          Math.max(explicitSpouseCaWagesYtd, spouseVestedRsuCaSourced) +
+          Math.max(spouseCaYtd, spouseVestedRsuCaSourced) +
           spouseCaRem +
           spouseProjectedRsuCaSourced;
       } else {
