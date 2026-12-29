@@ -212,6 +212,19 @@ describe('DB Migrate Execution Flow', () => {
       assert.ok(queries.some((q) => q.db === 'w2fu' && q.sql.includes('pg_advisory_lock')));
       assert.ok(queries.some((q) => q.db === 'w2fu' && q.sql.includes('pg_advisory_unlock')));
 
+      // Creates schema_migrations tracking table and records each applied migration
+      assert.ok(
+        queries.some(
+          (q) => q.db === 'w2fu' && q.sql.includes('CREATE TABLE IF NOT EXISTS schema_migrations'),
+        ),
+      );
+      const insertedMigrations = queries.filter(
+        (q) => q.db === 'w2fu' && q.sql.includes('INSERT INTO schema_migrations'),
+      );
+      assert.equal(insertedMigrations.length, 2);
+      assert.equal(insertedMigrations[0]!.params?.[0], '001_init.sql');
+      assert.equal(insertedMigrations[1]!.params?.[0], '002_next.sql');
+
       // DML-only grants and schema public hardening
       const grantBlock = queries.find(
         (q) =>
@@ -256,6 +269,70 @@ describe('DB Migrate Execution Flow', () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('skips already-recorded migrations in schema_migrations while applying new ones and re-enforcing grants', async () => {
+    const cfg = loadMigrateConfig(BASE_ENV);
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'w2fu-mig-skip-'));
+    writeFileSync(path.join(tmpDir, '001_init.sql'), 'SELECT 111;', 'utf8');
+    writeFileSync(path.join(tmpDir, '002_new.sql'), 'SELECT 222;', 'utf8');
+
+    const queries: string[] = [];
+    const clientFactory: ClientFactory = (): MigrateClientLike => ({
+      async connect() {},
+      async query(sql: string) {
+        queries.push(sql);
+        if (sql.includes('FROM pg_database WHERE datname = $1')) {
+          return { rows: [{ '?column?': 1 }], rowCount: 1 };
+        }
+        if (sql.includes('SELECT filename FROM schema_migrations')) {
+          return { rows: [{ filename: '001_init.sql' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    });
+
+    try {
+      const result = await runDatabaseMigration(cfg, {
+        migrationsDir: tmpDir,
+        clientFactory,
+        retryDelayMs: 1,
+        log: () => {},
+      });
+      assert.deepEqual(result.appliedMigrations, ['002_new.sql']);
+      assert.deepEqual(result.skippedMigrations, ['001_init.sql']);
+      assert.ok(!queries.some((q) => q.includes('SELECT 111;')));
+      assert.ok(queries.some((q) => q.includes('SELECT 222;')));
+      assert.ok(
+        queries.some((q) =>
+          q.includes('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public'),
+        ),
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards 002 and 004 constraint migrations against narrowing constraints widened by 005 and 006', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const mig002 = readFileSync(
+      path.join(repoRoot, 'apps/api/migrations/002_phase2_schema.sql'),
+      'utf8',
+    );
+    const mig004 = readFileSync(
+      path.join(repoRoot, 'apps/api/migrations/004_duplicate_documents.sql'),
+      'utf8',
+    );
+
+    assert.ok(
+      mig002.includes('pg_get_constraintdef') && mig002.includes('credit_card'),
+      '002_phase2_schema.sql must skip narrowing accounts_tax_wrapper_check if already widened',
+    );
+    assert.ok(
+      mig004.includes('pg_get_constraintdef') && mig004.includes('archived_duplicate'),
+      '004_duplicate_documents.sql must skip narrowing documents_status_check if already widened',
+    );
   });
 
   it('retries transient startup connection errors and fails fast on auth errors', async () => {
@@ -369,6 +446,15 @@ describe('Komodo & Forgejo Deployment Manifests', () => {
       !w2fuBlockMatch[1]!.includes('POSTGRES_SUPERUSER'),
       'w2fu runtime service must never receive POSTGRES_SUPERUSER credentials',
     );
+
+    // Optional wealth environment variables are forwarded to w2fu with safe defaults
+    assert.ok(w2fuBlockMatch[1]!.includes('WEALTH_SYNC_ENABLED:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('WEALTH_ENCRYPTION_KEY:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('SIMPLEFIN_ALLOWED_HOSTS:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('SIMPLEFIN_SYNC_INTERVAL_SECONDS:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('SNAPTRADE_CLIENT_ID:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('SNAPTRADE_CONSUMER_KEY:'));
+    assert.ok(w2fuBlockMatch[1]!.includes('SNAPTRADE_SYNC_INTERVAL_SECONDS:'));
   });
 
   it('Forgejo publish workflow avoids GitHub-only GHA cache and hardcoded secrets', () => {
