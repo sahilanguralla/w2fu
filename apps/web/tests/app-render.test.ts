@@ -238,7 +238,7 @@ test('built index.html links /static/icon.svg and icon.svg satisfies strict SVG 
   );
 });
 
-test('production ui.js renders authenticated shell and all 5 tabs with zero uncaught errors', async (t) => {
+test('production ui.js renders authenticated shell and all 6 tabs with zero uncaught errors', async (t) => {
   const [indexHtml, uiCss, uiJs] = await Promise.all([
     readFile(indexHtmlUrl, 'utf8'),
     readFile(uiCssUrl, 'utf8'),
@@ -1121,6 +1121,126 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       is_default: true,
     },
     '/api/label-mappings': { label_mappings: [] },
+    '/api/wealth/overview': {
+      owner: 'overall',
+      include_half_joint: false,
+      period: '1M',
+      include_rsu: false,
+      include_tax: false,
+      tax_year: 2026,
+      account_id: null,
+      as_of_date: '2026-12-28',
+      net_worth_cents: 0,
+      assets_cents: 0,
+      liabilities_cents: 0,
+      delta_cents: null,
+      delta_pct: null,
+      coverage: 'none',
+      baseline_date: null,
+      trend: [],
+      individuals: {
+        user: {
+          owner: 'user',
+          display_name: 'Primary',
+          net_worth_cents: 0,
+          assets_cents: 0,
+          liabilities_cents: 0,
+          delta_cents: null,
+          delta_pct: null,
+          coverage: 'none',
+          baseline_date: null,
+          rsu_after_tax_cents: 0,
+          unpaid_tax_cents: 0,
+        },
+        spouse: {
+          owner: 'spouse',
+          display_name: 'Spouse',
+          net_worth_cents: 0,
+          assets_cents: 0,
+          liabilities_cents: 0,
+          delta_cents: null,
+          delta_pct: null,
+          coverage: 'none',
+          baseline_date: null,
+          rsu_after_tax_cents: 0,
+          unpaid_tax_cents: 0,
+        },
+        joint: {
+          owner: 'joint',
+          display_name: 'Joint',
+          net_worth_cents: 0,
+          assets_cents: 0,
+          liabilities_cents: 0,
+          delta_cents: null,
+          delta_pct: null,
+          coverage: 'none',
+          baseline_date: null,
+          rsu_after_tax_cents: 0,
+          unpaid_tax_cents: 0,
+        },
+      },
+      rsu_overlay: {
+        included: false,
+        after_tax_rsu_value_cents: 0,
+        gross_rsu_value_cents: 0,
+        estimated_rsu_tax_cents: 0,
+        unvested_shares_count: '0',
+      },
+      tax_overlay: {
+        included: false,
+        tax_year: 2026,
+        unpaid_tax_cents: 0,
+        annual_accrued_tax_cents: 0,
+        ytd_withholding_cents: 0,
+        estimated_payments_cents: 0,
+      },
+      liquid_cash_vs_tax: {
+        liquid_cash_cents: 0,
+        checking_savings_mm_cents: 0,
+        brokerage_cash_sweep_cents: 0,
+        estimated_unpaid_tax_cents: 0,
+        net_cash_after_tax_cents: 0,
+        coverage_ratio: null,
+      },
+      wrapper_allocation: [],
+      accounts: [],
+      pending_review_count: 0,
+      non_usd_excluded_summary: [],
+      sync_freshness: {
+        last_synced_at: null,
+        latest_run: null,
+        has_errors: false,
+        warnings: [],
+      },
+    },
+    '/api/wealth/holdings': {
+      owner: 'overall',
+      include_half_joint: false,
+      period: '1M',
+      account_id: null,
+      total_market_value_cents: 0,
+      total_cost_basis_cents: null,
+      total_unrealized_gain_cents: null,
+      total_unrealized_gain_pct: null,
+      period_delta_cents: null,
+      period_delta_pct: null,
+      needs_review_count: 0,
+      non_usd_excluded_count: 0,
+      holdings: [],
+    },
+    '/api/wealth/transactions': {
+      owner: 'overall',
+      include_half_joint: false,
+      period: '1M',
+      account_id: null,
+      inflows_cents: 0,
+      outflows_cents: 0,
+      net_cash_flow_cents: 0,
+      total_count: 0,
+      limit: 50,
+      offset: 0,
+      transactions: [],
+    },
     '/api/wealth/connections': {
       wealth_sync_enabled: true,
       encryption_key_configured: true,
@@ -1147,6 +1267,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     if (
       path === '/' ||
       path.startsWith('/overview') ||
+      path.startsWith('/wealth') ||
       path.startsWith('/documents') ||
       path === '/rsu' ||
       path === '/planner' ||
@@ -1366,7 +1487,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       val &&
       val.title === 'w2fu' &&
       val.brandIconViewBox === '0 0 64 64' &&
-      val.tabs === 5 &&
+      val.tabs === 6 &&
       (val.rootLen ?? 0) > 50 &&
       val.summaryLoaded
     ) {
@@ -1945,11 +2066,12 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     'Permanent PII Masked badge should be removed from topbar',
   );
   assert.equal(topbarVal?.tabLabels?.[0], 'Overview', 'First tab should be labeled Overview');
-  assert.equal(topbarVal?.tabLabels?.[4], 'Settings', 'Fifth tab should be labeled Settings');
+  assert.equal(topbarVal?.tabLabels?.[1], 'Wealth', 'Second tab should be labeled Wealth');
+  assert.equal(topbarVal?.tabLabels?.[5], 'Settings', 'Sixth tab should be labeled Settings');
 
   // Open Documents tab: slim sync bar, grouped series list, owner filter, Aggregated Overview, missing-period ignore, sub-list -> PdfInspector, archive & delete confirmation dialog
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[1].click()`,
+    expression: `document.querySelectorAll('.nav-tab')[2].click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 250));
   const docsCheck = await cdp.call('Runtime.evaluate', {
@@ -2204,7 +2326,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
 
   // Task 4: RSU Grants collapsible Add Vest & Withholding Planner 2-column split + disclosures
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[2].click()`,
+    expression: `document.querySelectorAll('.nav-tab')[3].click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 200));
   const rsuCheck = await cdp.call('Runtime.evaluate', {
@@ -2256,7 +2378,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   );
 
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[3].click()`,
+    expression: `document.querySelectorAll('.nav-tab')[4].click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 220));
   const plannerCheck = await cdp.call('Runtime.evaluate', {
@@ -2322,7 +2444,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
 
   // Task 5: Settings 5-section left nav (no All Sections) & Custom State disclosure
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[4].click()`,
+    expression: `document.querySelectorAll('.nav-tab')[5].click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 250));
   const settingsCheck = await cdp.call('Runtime.evaluate', {
@@ -2447,7 +2569,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
     );
   }
 
-  for (let idx = 0; idx < 5; idx += 1) {
+  for (let idx = 0; idx < 6; idx += 1) {
     await cdp.call('Runtime.evaluate', {
       expression: `document.querySelectorAll('.nav-tab')[${idx}].click()`,
     });
