@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.1](https://github.com/sahilanguralla/w2fu/compare/v0.11.0...v0.11.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **db:** track applied migrations safely and forward wealth env vars in docker-compose ([#25](https://github.com/sahilanguralla/w2fu/issues/25)) ([e7a0655](https://github.com/sahilanguralla/w2fu/commit/e7a0655c1ff19592bc58f5de500a9fddf3abbd1573216d2728801950615b7399))
+* **wealth:** allow beta-bridge.simplefin.org and support SnapTrade Personal API keys ([#27](https://github.com/sahilanguralla/w2fu/issues/27)) ([9931b22](https://github.com/sahilanguralla/w2fu/commit/9931b22fe2ca47414b21b3fc21df8dd4da0f8fae08dfdad1a9a906392c9a1a87))
+
 ## [0.11.0](https://github.com/sahilanguralla/w2fu/compare/v0.10.0...v0.11.0) (2026-12-29)
 
 
