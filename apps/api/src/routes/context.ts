@@ -7,6 +7,8 @@ import type {
   SafePdfCachePort,
   StockPriceServicePort,
   SyncServicePort,
+  WealthAnalyticsServicePort,
+  WealthSyncServicePort,
 } from '@w2fu/shared';
 import type { ActiveSessionRecord, DatabasePort } from '../types/db.js';
 import { redactUrlCredentials } from '../crypto-secrets.js';
@@ -27,6 +29,8 @@ export interface AppContext {
   autoFiler: AutoFilerPort;
   taxSummaryService: TaxSummaryService;
   stockPriceService: StockPriceServicePort;
+  wealthSyncService: WealthSyncServicePort;
+  wealthAnalyticsService: WealthAnalyticsServicePort;
   pdfCache: SafePdfCachePort;
   nextcloudClient: NextcloudClientPort;
   staticRoot: string;

@@ -11,6 +11,8 @@ import type {
   SafePdfCachePort,
   StockPriceServicePort,
   SyncServicePort,
+  WealthAnalyticsServicePort,
+  WealthSyncServicePort,
 } from '@w2fu/shared';
 import type { ActiveSessionRecord, DatabasePort } from './types/db.js';
 import { AccountRegistry } from './account-registry.js';
@@ -46,6 +48,7 @@ import { createRsuRouter } from './routes/rsu.js';
 import { createSettingsRouter } from './routes/settings.js';
 import { createStaticRouter, SPA_ROUTE_PATTERNS } from './routes/static.js';
 import { createTaxRouter } from './routes/tax.js';
+import { createWealthRouter } from './routes/wealth.js';
 import {
   constantTimeEquals,
   hashPassword,
@@ -58,6 +61,10 @@ import {
 import { StockPriceService } from './stock-price-service.js';
 import { SyncService } from './sync-service.js';
 import { TaxSummaryService } from './tax-summary-service.js';
+import { SimpleFinClient } from './wealth/simplefin-client.js';
+import { SnapTradeClient } from './wealth/snaptrade-client.js';
+import { WealthAnalyticsService } from './wealth/wealth-analytics-service.js';
+import { WealthSyncService } from './wealth/wealth-sync-service.js';
 
 const ALLOWED_METHODS = new Set<string>(['GET', 'POST']);
 const PUBLIC_API_ENDPOINTS = new Set<string>(['GET /api/health', 'POST /api/auth/login']);
@@ -114,6 +121,27 @@ const ROUTE_ALLOWED_METHODS: { pattern: RegExp; methods: ReadonlySet<string> }[]
   { pattern: /^\/api\/rsu\/prices\/refresh$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/rsu\/prices\/quote$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/withholding\/plan$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/overview$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/wealth\/holdings$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/wealth\/holdings\/manual$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/holdings\/[^/]+\/update$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/holdings\/[^/]+\/delete$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/transactions$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/wealth\/transactions\/[^/]+\/update$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/accounts\/manual$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/accounts\/[^/]+\/balance$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/accounts\/[^/]+\/history$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/accounts\/[^/]+\/wealth-settings$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/connections$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/wealth\/connections\/simplefin\/claim$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/connections\/snaptrade\/register$/, methods: new Set(['POST']) },
+  {
+    pattern: /^\/api\/wealth\/connections\/snaptrade\/[^/]+\/portal$/,
+    methods: new Set(['POST']),
+  },
+  { pattern: /^\/api\/wealth\/connections\/[^/]+\/delete$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/provider-accounts\/[^/]+\/link$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/sync$/, methods: new Set(['POST']) },
   ...SPA_ROUTE_PATTERNS.map((pattern) => ({ pattern, methods: new Set(['GET']) })),
   { pattern: /^\/favicon\.ico$/, methods: new Set(['GET']) },
   { pattern: /^\/static\/.*$/, methods: new Set(['GET']) },
@@ -214,6 +242,8 @@ export interface CreateAppOptions {
   autoFiler?: AutoFilerPort;
   taxSummaryService?: TaxSummaryService;
   stockPriceService?: StockPriceServicePort;
+  wealthSyncService?: WealthSyncServicePort;
+  wealthAnalyticsService?: WealthAnalyticsServicePort;
   logError?: (msg: string) => void;
 }
 
@@ -257,6 +287,45 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
       console.error(msg);
     });
 
+  const taxSummaryService = opts.taxSummaryService ?? new TaxSummaryService(opts.db);
+  const stockPriceService =
+    opts.stockPriceService ??
+    new StockPriceService(opts.db, { enabled: opts.config.stockPriceEnabled ?? true });
+
+  const allowHttpWealthForTests = (process.env.ALLOW_HTTP_WEALTH_FOR_TESTS ?? '').trim() === '1';
+  const simpleFinClient = new SimpleFinClient({
+    allowedHosts: opts.config.simplefinAllowedHosts ?? ['bridge.simplefin.org'],
+    allowHttpForTests: allowHttpWealthForTests,
+  });
+  const snapTradeClient =
+    opts.config.snaptradeClientId && opts.config.snaptradeConsumerKey
+      ? new SnapTradeClient({
+          clientId: opts.config.snaptradeClientId,
+          consumerKey: opts.config.snaptradeConsumerKey,
+          baseUrl: opts.config.snaptradeBaseUrl,
+        })
+      : null;
+
+  const wealthSyncService =
+    opts.wealthSyncService ??
+    new WealthSyncService({
+      db: opts.db,
+      simpleFinClient,
+      snapTradeClient,
+      encryptionKey: opts.config.wealthEncryptionKey ?? null,
+      wealthSyncEnabled: opts.config.wealthSyncEnabled ?? true,
+      snaptradeConsumerKeyForRedaction: opts.config.snaptradeConsumerKey ?? null,
+      simplefinSyncIntervalSeconds: opts.config.simplefinSyncIntervalSeconds,
+      snaptradeSyncIntervalSeconds: opts.config.snaptradeSyncIntervalSeconds,
+    });
+  const wealthAnalyticsService =
+    opts.wealthAnalyticsService ??
+    new WealthAnalyticsService({
+      db: opts.db,
+      stockPriceService,
+      taxSummaryService,
+    });
+
   const ctx: AppContext = {
     config: opts.config,
     db: opts.db,
@@ -270,10 +339,10 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
         new AccountRegistry(opts.db),
       ),
     autoFiler: opts.autoFiler ?? new AutoFiler(opts.db, opts.nextcloudClient),
-    taxSummaryService: opts.taxSummaryService ?? new TaxSummaryService(opts.db),
-    stockPriceService:
-      opts.stockPriceService ??
-      new StockPriceService(opts.db, { enabled: opts.config.stockPriceEnabled ?? true }),
+    taxSummaryService,
+    stockPriceService,
+    wealthSyncService,
+    wealthAnalyticsService,
     pdfCache: opts.pdfCache,
     nextcloudClient: opts.nextcloudClient,
     staticRoot: resolvedStaticRoot,
@@ -370,6 +439,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
   app.use(createRsuRouter(ctx));
   app.use(createSettingsRouter(ctx));
   app.use(createAutoFilingRouter(ctx));
+  app.use(createWealthRouter(ctx));
   app.use(createStaticRouter(ctx));
 
   // 7. Method mismatch (405) & unknown route (404)
@@ -421,10 +491,11 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
 
   let bgAbort: AbortController | null = null;
   let bgPromise: Promise<void> | null = null;
+  let wealthBgPromise: Promise<void> | null = null;
   let shutDownPromise: Promise<void> | null = null;
 
   const startBackgroundSync = (): void => {
-    if (bgPromise !== null) return;
+    if (bgPromise !== null || wealthBgPromise !== null) return;
     bgAbort = new AbortController();
     bgPromise = ctx.syncService
       .runBackgroundLoop(ctx.config.nextcloudSyncIntervalSeconds, bgAbort.signal)
@@ -434,6 +505,12 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
           `Background sync loop exited unexpectedly: ${sanitizeLogMessage(msg, ctx.config)}`,
         );
       });
+    wealthBgPromise = ctx.wealthSyncService.runBackgroundLoop(bgAbort.signal).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      ctx.logError(
+        `Wealth background sync loop exited unexpectedly: ${sanitizeLogMessage(msg, ctx.config)}`,
+      );
+    });
   };
 
   if (opts.startBackgroundSync) {
@@ -446,14 +523,22 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
       if (bgAbort) {
         bgAbort.abort();
       }
-      if (bgPromise) {
+      const pendingLoops = [bgPromise, wealthBgPromise].filter(
+        (p): p is Promise<void> => p !== null,
+      );
+      if (pendingLoops.length > 0) {
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
-          bgPromise,
+          Promise.allSettled(pendingLoops),
           new Promise<void>((resolve) => {
-            setTimeout(resolve, 5000);
+            timeoutHandle = setTimeout(resolve, 5000);
           }),
         ]);
+        if (timeoutHandle !== undefined) {
+          clearTimeout(timeoutHandle);
+        }
         bgPromise = null;
+        wealthBgPromise = null;
       }
       if (typeof ctx.db.close === 'function') {
         await ctx.db.close();
