@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { inspect } from 'node:util';
 import { loadConfig, normalizeNextcloudPath } from '../src/config.js';
+import { sanitizeLogMessage } from '../src/routes/context.js';
 import {
   Database,
   PHASE1_SCHEMA_PATH,
@@ -204,6 +206,92 @@ describe('Config and Schema Tests', () => {
       () => loadConfig({ ...base, AUTO_MIGRATE_ON_STARTUP: 'maybe' }),
       /AUTO_MIGRATE_ON_STARTUP/,
     );
+  });
+
+  it('loads opt-in wealth config defaults and validates/redacts wealth secrets', () => {
+    const base = {
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'w2fu',
+      DATABASE_USER: 'w2fu_app',
+      DATABASE_PASSWORD: 'strong-db-password',
+      NEXTCLOUD_URL: 'https://nextcloud.example.com',
+      NEXTCLOUD_USERNAME: 'alice',
+      NEXTCLOUD_APP_PASSWORD: 'app-pw',
+      NEXTCLOUD_TAX_PATH: '/Taxes',
+    };
+
+    const defaultCfg = loadConfig(base);
+    assert.equal(defaultCfg.wealthSyncEnabled, true);
+    assert.equal(defaultCfg.wealthEncryptionKey, null);
+    assert.deepEqual(defaultCfg.simplefinAllowedHosts, ['bridge.simplefin.org']);
+    assert.equal(defaultCfg.simplefinSyncIntervalSeconds, 21600);
+    assert.equal(defaultCfg.snaptradeClientId, null);
+    assert.equal(defaultCfg.snaptradeConsumerKey, null);
+    assert.equal(defaultCfg.snaptradeSyncIntervalSeconds, 14400);
+    assert.equal(defaultCfg.snaptradeBaseUrl, 'https://api.snaptrade.com');
+
+    assert.throws(
+      () => loadConfig({ ...base, SIMPLEFIN_SYNC_INTERVAL_SECONDS: '3599' }),
+      /SIMPLEFIN_SYNC_INTERVAL_SECONDS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, SNAPTRADE_SYNC_INTERVAL_SECONDS: '899' }),
+      /SNAPTRADE_SYNC_INTERVAL_SECONDS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, WEALTH_ENCRYPTION_KEY: 'too-short-key' }),
+      (err: unknown) => err instanceof Error && !err.message.includes('too-short-key'),
+    );
+    assert.throws(
+      () => loadConfig({ ...base, SNAPTRADE_BASE_URL: 'http://127.0.0.1:9000' }),
+      /https/,
+    );
+
+    const hexKey = randomBytes(32).toString('hex');
+    const consumerKey = 'snaptrade-consumer-secret-xyz';
+    const customCfg = loadConfig({
+      ...base,
+      WEALTH_SYNC_ENABLED: 'false',
+      WEALTH_ENCRYPTION_KEY: hexKey,
+      SIMPLEFIN_ALLOWED_HOSTS: 'bridge.simplefin.org, beta-bridge.simplefin.org ',
+      SIMPLEFIN_SYNC_INTERVAL_SECONDS: '3600',
+      SNAPTRADE_CLIENT_ID: 'client-123',
+      SNAPTRADE_CONSUMER_KEY: consumerKey,
+      SNAPTRADE_SYNC_INTERVAL_SECONDS: '900',
+      SNAPTRADE_BASE_URL: 'http://127.0.0.1:9000/',
+      ALLOW_HTTP_WEALTH_FOR_TESTS: '1',
+    });
+
+    assert.equal(customCfg.wealthSyncEnabled, false);
+    assert.equal(customCfg.wealthEncryptionKey, hexKey);
+    assert.deepEqual(customCfg.simplefinAllowedHosts, [
+      'bridge.simplefin.org',
+      'beta-bridge.simplefin.org',
+    ]);
+    assert.equal(customCfg.simplefinSyncIntervalSeconds, 3600);
+    assert.equal(customCfg.snaptradeClientId, 'client-123');
+    assert.equal(customCfg.snaptradeConsumerKey, consumerKey);
+    assert.equal(customCfg.snaptradeSyncIntervalSeconds, 900);
+    assert.equal(customCfg.snaptradeBaseUrl, 'http://127.0.0.1:9000');
+
+    const inspected = inspect(customCfg);
+    assert.ok(!inspected.includes(hexKey), 'util.inspect must redact wealthEncryptionKey');
+    assert.ok(!inspected.includes(consumerKey), 'util.inspect must redact snaptradeConsumerKey');
+    assert.ok(inspected.includes('[REDACTED]'));
+
+    const b64Key = randomBytes(32).toString('base64');
+    const b64Cfg = loadConfig({ ...base, WEALTH_ENCRYPTION_KEY: b64Key });
+    assert.equal(b64Cfg.wealthEncryptionKey, b64Key);
+
+    const sanitized = sanitizeLogMessage(
+      `Err key=${hexKey} ck=${consumerKey} url=https://sfuser:sfpass@bridge.simplefin.org/simplefin`,
+      customCfg,
+    );
+    assert.ok(!sanitized.includes(hexKey));
+    assert.ok(!sanitized.includes(consumerKey));
+    assert.ok(!sanitized.includes('sfuser'));
+    assert.ok(!sanitized.includes('sfpass'));
+    assert.ok(sanitized.includes('https://[REDACTED]@bridge.simplefin.org/simplefin'));
   });
 
   it('exposes expected Database repository methods', () => {

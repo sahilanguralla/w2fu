@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 import type { AppConfig } from '@w2fu/shared';
+import { parseEncryptionKey } from './crypto-secrets.js';
 
 export type { AppConfig };
 
@@ -129,6 +130,32 @@ function validateUrl(raw: string, name: string, allowedSchemes: readonly string[
   return cleaned;
 }
 
+function parseAllowedHosts(raw: string | undefined, defaultHosts: readonly string[]): string[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [...defaultHosts];
+  }
+  const hosts = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  if (hosts.length === 0) {
+    throw new Error('SIMPLEFIN_ALLOWED_HOSTS must contain at least one host');
+  }
+  for (const host of hosts) {
+    if (
+      host.includes('://') ||
+      host.includes('/') ||
+      host.includes('?') ||
+      host.includes('#') ||
+      host.includes('@') ||
+      /\s/.test(host)
+    ) {
+      throw new Error(`Invalid host in SIMPLEFIN_ALLOWED_HOSTS: ${host}`);
+    }
+  }
+  return hosts;
+}
+
 /**
  * Load and strictly validate application configuration from environment variables.
  */
@@ -200,6 +227,38 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     'AUTO_MIGRATE_ON_STARTUP',
   );
 
+  const wealthSyncEnabled = parseBool(env.WEALTH_SYNC_ENABLED, true, 'WEALTH_SYNC_ENABLED');
+  const rawWealthKey = (env.WEALTH_ENCRYPTION_KEY ?? '').trim();
+  let wealthEncryptionKey: string | null = null;
+  if (rawWealthKey) {
+    parseEncryptionKey(rawWealthKey);
+    wealthEncryptionKey = rawWealthKey;
+  }
+  const simplefinAllowedHosts = parseAllowedHosts(env.SIMPLEFIN_ALLOWED_HOSTS, [
+    'bridge.simplefin.org',
+  ]);
+  const simplefinSyncIntervalSeconds = parseIntStrict(
+    env.SIMPLEFIN_SYNC_INTERVAL_SECONDS,
+    21600,
+    'SIMPLEFIN_SYNC_INTERVAL_SECONDS',
+    { minValue: 3600, maxValue: 86400 },
+  );
+  const snaptradeClientId = (env.SNAPTRADE_CLIENT_ID ?? '').trim() || null;
+  const snaptradeConsumerKey = (env.SNAPTRADE_CONSUMER_KEY ?? '').trim() || null;
+  const snaptradeSyncIntervalSeconds = parseIntStrict(
+    env.SNAPTRADE_SYNC_INTERVAL_SECONDS,
+    14400,
+    'SNAPTRADE_SYNC_INTERVAL_SECONDS',
+    { minValue: 900, maxValue: 86400 },
+  );
+  const allowHttpWealth = (env.ALLOW_HTTP_WEALTH_FOR_TESTS ?? '').trim() === '1';
+  const rawSnaptradeBaseUrl = (env.SNAPTRADE_BASE_URL ?? '').trim() || 'https://api.snaptrade.com';
+  const snaptradeBaseUrl = validateUrl(
+    rawSnaptradeBaseUrl,
+    'SNAPTRADE_BASE_URL',
+    allowHttpWealth ? ['https', 'http'] : ['https'],
+  );
+
   const adminUsername =
     (env.ADMIN_USERNAME ?? '').trim() || (env.APP_ADMIN_USERNAME ?? '').trim() || null;
   const adminPassword = env.ADMIN_PASSWORD || env.APP_ADMIN_PASSWORD || null;
@@ -239,6 +298,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     appOrigin,
     stockPriceEnabled,
     autoMigrateOnStartup,
+    wealthSyncEnabled,
+    wealthEncryptionKey,
+    simplefinAllowedHosts,
+    simplefinSyncIntervalSeconds,
+    snaptradeClientId,
+    snaptradeConsumerKey,
+    snaptradeSyncIntervalSeconds,
+    snaptradeBaseUrl,
   };
 
   Object.defineProperty(config, inspect.custom, {
@@ -250,6 +317,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         databaseDsn: '[REDACTED]',
         nextcloudAppPassword: '[REDACTED]',
         adminPassword: config.adminPassword ? '[REDACTED]' : null,
+        wealthEncryptionKey: config.wealthEncryptionKey ? '[REDACTED]' : null,
+        snaptradeConsumerKey: config.snaptradeConsumerKey ? '[REDACTED]' : null,
       };
     },
   });
