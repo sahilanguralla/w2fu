@@ -713,8 +713,18 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       this.db.listWealthConnections(),
       this.db.listWealthSyncRuns({ limit: 1 }),
       this.db.getHouseholdSettings(),
-      this.loadUnpaidTaxBreakdown(taxYear, asOfDate),
-      this.loadUnvestedGrants(asOfDate),
+      isAccountScoped
+        ? Promise.resolve<UnpaidTaxBreakdown>({
+            annualAccruedTaxCents: 0,
+            ytdWithholdingCents: 0,
+            estimatedPaymentsCents: 0,
+            totalUnpaidCents: 0,
+            byOwner: { user: 0, spouse: 0, joint: 0 },
+          })
+        : this.loadUnpaidTaxBreakdown(taxYear, asOfDate),
+      isAccountScoped
+        ? Promise.resolve({ grants: [], quotes: {}, series: {} })
+        : this.loadUnvestedGrants(asOfDate),
     ]);
 
     const accountIds = allActiveAccounts.map((a) => a.id);
@@ -988,17 +998,18 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       }
     }
     const liquidCashCents = checkingSavingsMmCents + brokerageCashSweepCents;
+    const liquidCashUnpaidTaxCents = isAccountScoped ? 0 : scopedUnpaidTax;
     const liquidCashVsTax: WealthLiquidCashSummary = {
       liquid_cash_cents: liquidCashCents,
       checking_savings_mm_cents: checkingSavingsMmCents,
       brokerage_cash_sweep_cents: brokerageCashSweepCents,
-      estimated_unpaid_tax_cents: scopedUnpaidTax,
-      net_cash_after_tax_cents: liquidCashCents - scopedUnpaidTax,
+      estimated_unpaid_tax_cents: liquidCashUnpaidTaxCents,
+      net_cash_after_tax_cents: liquidCashCents - liquidCashUnpaidTaxCents,
       coverage_ratio:
-        scopedUnpaidTax > 0
+        liquidCashUnpaidTaxCents > 0
           ? Number(
               new Decimal(liquidCashCents)
-                .div(scopedUnpaidTax)
+                .div(liquidCashUnpaidTaxCents)
                 .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
                 .toFixed(2),
             )

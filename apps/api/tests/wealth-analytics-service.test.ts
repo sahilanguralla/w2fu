@@ -1170,6 +1170,7 @@ describe('WealthAnalyticsService', () => {
       status: 'projected',
     });
 
+    let taxCalls = 0;
     const service = new WealthAnalyticsService({
       db,
       stockPriceService: createStubStockService({ enabled: false }),
@@ -1179,10 +1180,13 @@ describe('WealthAnalyticsService', () => {
         directPaymentsCents: 0,
         userSharePct: '100.00',
         spouseSharePct: '0.00',
+        onCall() {
+          taxCalls += 1;
+        },
       }),
     });
 
-    // Account Detail ignores household RSU and unpaid tax overlays
+    // Account Detail ignores household RSU, unpaid tax overlays, and liquid_cash_vs_tax unpaid tax
     const detail = await service.getOverview({
       accountId: acct.id,
       period: '1D',
@@ -1190,13 +1194,50 @@ describe('WealthAnalyticsService', () => {
       includeTax: true,
       asOfDate: '2026-12-28',
     });
+    assert.equal(taxCalls, 0);
     assert.equal(detail.account_id, acct.id);
     assert.equal(detail.include_rsu, false);
     assert.equal(detail.include_tax, false);
     assert.equal(detail.net_worth_cents, 1_050_000);
     assert.equal(detail.delta_cents, 50_000);
+    assert.equal(detail.rsu_overlay.after_tax_rsu_value_cents, 0);
+    assert.equal(detail.tax_overlay.unpaid_tax_cents, 0);
+    assert.equal(detail.liquid_cash_vs_tax.estimated_unpaid_tax_cents, 0);
+    assert.equal(
+      detail.liquid_cash_vs_tax.net_cash_after_tax_cents,
+      detail.liquid_cash_vs_tax.liquid_cash_cents,
+    );
+    assert.equal(detail.liquid_cash_vs_tax.coverage_ratio, null);
     assert.equal(detail.wrapper_allocation.length, 1);
     assert.equal(detail.wrapper_allocation[0]?.share_pct, 100);
+
+    // Non-zero cash account detail keeps liquid_cash_cents intact with zero unpaid tax & null coverage_ratio
+    const checkingAcct = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Alice Checking',
+      account_last4: '9001',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: checkingAcct.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 450_000,
+      source: 'simplefin',
+    });
+    const checkingDetail = await service.getOverview({
+      accountId: checkingAcct.id,
+      period: '1D',
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(taxCalls, 0);
+    assert.equal(checkingDetail.liquid_cash_vs_tax.liquid_cash_cents, 450_000);
+    assert.equal(checkingDetail.liquid_cash_vs_tax.estimated_unpaid_tax_cents, 0);
+    assert.equal(checkingDetail.liquid_cash_vs_tax.net_cash_after_tax_cents, 450_000);
+    assert.equal(checkingDetail.liquid_cash_vs_tax.coverage_ratio, null);
 
     const hRes = await service.getHoldings({
       accountId: acct.id,
