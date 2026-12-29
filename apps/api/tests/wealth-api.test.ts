@@ -269,59 +269,90 @@ function makeSnapTradeMockFetch(opts?: { deleteStatus?: number }): {
       deletedUserIds.push(userId);
       return new Response(null, { status: 204 });
     }
-    if (p === '/api/v1/accounts' && init?.method === 'GET') {
+    if (p === '/api/v1/accounts/all' && init?.method === 'GET') {
       return new Response(
-        JSON.stringify([
-          {
-            id: 'st-acc-1',
-            brokerage_authorization: 'auth-1',
-            name: 'Fidelity Individual',
-            number: 'Z12345678',
-            institution_name: 'Fidelity Investments',
-            meta: { type: 'BROKERAGE' },
-            balance: { total: { amount: 50000, currency: 'USD' } },
-          },
-        ]),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-    if (p === '/api/v1/accounts/st-acc-1/balances') {
-      return new Response(
-        JSON.stringify([{ currency: { code: 'USD' }, cash: 2000, total: { amount: 50000 } }]),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-    if (p === '/api/v1/accounts/st-acc-1/positions') {
-      return new Response(
-        JSON.stringify([
-          {
-            symbol: {
-              id: 'sym-aapl',
-              symbol: { symbol: 'AAPL', description: 'Apple Inc.', type: { code: 'cs' } },
+        JSON.stringify({
+          results: [
+            {
+              kind: 'investment',
+              id: 'st-acc-1',
+              connection_id: 'auth-1',
+              display_name: 'Fidelity Individual',
+              masked_account_number: '****5678',
+              raw_type: 'BROKERAGE',
+              net_value: { amount: 50000, currency: 'USD' },
             },
-            units: 100,
-            price: 200,
-            market_value: 20000,
-            average_purchase_price: 150,
-            currency: { code: 'USD' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (p === '/api/v1/authorizations' && init?.method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'auth-1',
+            name: 'Fidelity Investments',
+            brokerage: { name: 'Fidelity Investments', display_name: 'Fidelity Investments' },
           },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    if (p === '/api/v1/accounts/st-acc-1/activities') {
+    if (p === '/api/v1/accounts/st-acc-1/balances/v2') {
       return new Response(
-        JSON.stringify([
-          {
-            id: 'st-act-1',
-            type: 'DIVIDEND',
-            amount: 125.5,
-            currency: { code: 'USD' },
-            symbol: { symbol: 'AAPL' },
-            description: 'Apple Dividend',
-            trade_date: '2026-12-20',
-          },
-        ]),
+        JSON.stringify({
+          account_id: 'st-acc-1',
+          cash_or_margin: 'cash',
+          net_value: { amount: '50000', currency: 'USD' },
+          cash: [{ currency: 'USD', amount: '2000' }],
+          buying_power: [{ currency: 'USD', amount: '2000', basis: 'settled' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (p === '/api/v1/accounts/st-acc-1/positions/all') {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              instrument: {
+                kind: 'stock',
+                id: 'sym-aapl',
+                symbol: 'AAPL',
+                raw_symbol: 'AAPL',
+                description: 'Apple Inc.',
+                currency: 'USD',
+              },
+              units: '100',
+              price: '200',
+              cost_basis: '150',
+              currency: 'USD',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (p === '/api/v1/accounts/st-acc-1/transactions') {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              transaction_id: 'st-act-1',
+              type: 'DIVIDEND',
+              date: '2026-12-20T00:00:00Z',
+              amount: '125.5',
+              units: '0',
+              price: null,
+              fee: '0',
+              priced_in: { kind: 'cash', code: 'USD' },
+              instrument: { kind: 'stock', id: 'sym-aapl', symbol: 'AAPL', raw_symbol: 'AAPL' },
+              description: 'Apple Dividend',
+            },
+          ],
+          pagination: { offset: 0, limit: 1000, total: 1 },
+        }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
