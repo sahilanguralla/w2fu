@@ -2212,7 +2212,7 @@ export class FakeDatabase implements DatabasePort {
         input.raw_cost_basis_cents !== undefined && input.raw_cost_basis_cents !== null
           ? Math.trunc(input.raw_cost_basis_cents)
           : null;
-      if (existing.cost_basis_mode === 'auto') {
+      if (existing.cost_basis_mode !== 'manual') {
         existing.cost_basis_total_cents =
           input.cost_basis_total_cents !== undefined && input.cost_basis_total_cents !== null
             ? Math.trunc(input.cost_basis_total_cents)

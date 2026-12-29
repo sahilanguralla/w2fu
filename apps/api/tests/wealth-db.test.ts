@@ -999,6 +999,115 @@ describe('Snapshots, Holdings, Transactions & Sync Runs', () => {
     assert.equal(resynced.cost_basis_total_cents, 75_000);
     assert.equal(resynced.market_value_cents, 120_000);
 
+    // Explicit 'total' and 'per_share' modes preserve mode while accepting recalculated basis on re-sync
+    const totalHolding = await db.upsertWealthHolding({
+      account_id: acct.id,
+      source: 'simplefin',
+      external_holding_key: 'VTI',
+      symbol: 'VTI',
+      shares: '10',
+      market_value_cents: 250_000,
+      raw_cost_basis_cents: 200_000,
+      cost_basis_total_cents: 200_000,
+      cost_basis_per_share_cents: 20_000,
+      cost_basis_mode: 'total',
+      cost_basis_needs_review: false,
+    });
+    const totalResynced = await db.upsertWealthHolding({
+      account_id: acct.id,
+      source: 'simplefin',
+      external_holding_key: 'VTI',
+      symbol: 'VTI',
+      shares: '12',
+      market_value_cents: 300_000,
+      raw_cost_basis_cents: 240_000,
+      cost_basis_total_cents: 240_000,
+      cost_basis_per_share_cents: 20_000,
+      cost_basis_mode: 'auto',
+      cost_basis_needs_review: false,
+    });
+    assert.equal(totalResynced.id, totalHolding.id);
+    assert.equal(totalResynced.cost_basis_mode, 'total');
+    assert.equal(totalResynced.cost_basis_total_cents, 240_000);
+    assert.equal(totalResynced.cost_basis_per_share_cents, 20_000);
+
+    const perShareHolding = await db.upsertWealthHolding({
+      account_id: acct.id,
+      source: 'simplefin',
+      external_holding_key: 'VXUS',
+      symbol: 'VXUS',
+      shares: '10',
+      market_value_cents: 60_000,
+      raw_cost_basis_cents: 5_000,
+      cost_basis_total_cents: 50_000,
+      cost_basis_per_share_cents: 5_000,
+      cost_basis_mode: 'per_share',
+      cost_basis_needs_review: false,
+    });
+    const perShareResynced = await db.upsertWealthHolding({
+      account_id: acct.id,
+      source: 'simplefin',
+      external_holding_key: 'VXUS',
+      symbol: 'VXUS',
+      shares: '10',
+      market_value_cents: 65_000,
+      raw_cost_basis_cents: 5_500,
+      cost_basis_total_cents: 55_000,
+      cost_basis_per_share_cents: 5_500,
+      cost_basis_mode: 'auto',
+      cost_basis_needs_review: false,
+    });
+    assert.equal(perShareResynced.id, perShareHolding.id);
+    assert.equal(perShareResynced.cost_basis_mode, 'per_share');
+    assert.equal(perShareResynced.cost_basis_total_cents, 55_000);
+    assert.equal(perShareResynced.cost_basis_per_share_cents, 5_500);
+
+    // Confirm Postgres SQL in WealthRepository freezes only cost_basis_mode = 'manual'
+    const capturedSql: string[] = [];
+    const mockClient: PoolClientLike = {
+      async query(sql: string) {
+        capturedSql.push(sql);
+        return { rows: [{ id: 1, account_id: acct.id, source: 'simplefin' }], rowCount: 1 };
+      },
+      release() {},
+    };
+    const poolFactory: PoolFactory = () => ({
+      query: (sql: string) => mockClient.query(sql),
+      connect: async () => mockClient,
+      end: async () => {},
+    });
+    const pgDb = new PostgresDatabase('postgres://unused', { poolFactory });
+    await pgDb.open({ wait: false });
+    try {
+      await pgDb.upsertWealthHolding({
+        account_id: acct.id,
+        source: 'simplefin',
+        external_holding_key: 'VTI',
+        shares: '10',
+        market_value_cents: 250_000,
+        cost_basis_total_cents: 200_000,
+        cost_basis_per_share_cents: 20_000,
+        cost_basis_mode: 'total',
+      });
+    } finally {
+      await pgDb.close();
+    }
+    const upsertSql = capturedSql.find((sql) => sql.includes('INSERT INTO wealth_holdings')) ?? '';
+    assert.ok(upsertSql.length > 0, 'Expected INSERT INTO wealth_holdings SQL query');
+    assert.match(
+      upsertSql,
+      /WHEN\s+wealth_holdings\.cost_basis_mode\s*=\s*'manual'\s+THEN\s+wealth_holdings\.cost_basis_total_cents/i,
+    );
+    assert.match(
+      upsertSql,
+      /WHEN\s+wealth_holdings\.cost_basis_mode\s*=\s*'manual'\s+THEN\s+wealth_holdings\.cost_basis_per_share_cents/i,
+    );
+    assert.match(
+      upsertSql,
+      /WHEN\s+wealth_holdings\.cost_basis_mode\s*=\s*'manual'\s+THEN\s+wealth_holdings\.cost_basis_needs_review/i,
+    );
+    assert.doesNotMatch(upsertSql, /wealth_holdings\.cost_basis_mode\s*<>\s*'auto'/i);
+
     const pruned = await db.deleteMissingProviderHoldings(acct.id, 'snaptrade', ['AAPL']);
     assert.equal(pruned, 1);
 

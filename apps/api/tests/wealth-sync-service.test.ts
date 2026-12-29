@@ -708,6 +708,70 @@ describe('WealthSyncService cross-provider dedup and source priority', () => {
     assert.equal(snaps.length, 2);
   });
 
+  it('creates separate linked accounts when same-institution accounts have distinct non-empty last4 and close or $0 balances', async () => {
+    const { db, simpleFin, service } = makeService({
+      now: () => new Date('2026-12-28T16:00:00Z'),
+    });
+
+    const existing = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Fidelity Checking 1111',
+      account_last4: '1111',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: existing.id,
+      snapshot_date: '2026-12-27',
+      balance_cents: 0,
+      source: 'manual',
+    });
+
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-fid-2222',
+          org: {
+            id: 'fid',
+            name: 'Fidelity Investments',
+            domain: 'fidelity.com',
+            url: '',
+            sfinUrl: '',
+          },
+          name: 'Fidelity Brokerage 2222',
+          accountNumberLast4: '2222',
+          balanceCents: 0,
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-fid-3333',
+          org: { id: 'fid', name: 'Fidelity', domain: 'fidelity.com', url: '', sfinUrl: '' },
+          name: 'Fidelity Brokerage 3333',
+          accountNumberLast4: '3333',
+          balanceCents: 5_000, // $50, within $100 tolerance of $0
+        }),
+      ],
+    };
+
+    const claim = await service.claimSimplefinToken({
+      label: 'SF Distinct Last4',
+      defaultOwner: 'user',
+      setupToken: 'dG9rZW4=',
+    });
+    assert.equal(claim.syncResult.pending_review_count, 0);
+    assert.equal(claim.syncResult.snapshots_written, 2);
+
+    const accounts = await db.listAccounts({ activeOnly: true });
+    assert.equal(accounts.length, 3);
+    const providerAccounts = await db.listWealthProviderAccounts();
+    assert.equal(providerAccounts.length, 2);
+    for (const pa of providerAccounts) {
+      assert.equal(pa.sync_status, 'linked');
+      assert.ok(pa.canonical_account_id !== null);
+      assert.notEqual(pa.canonical_account_id, existing.id);
+    }
+  });
+
   it('requires confirmMerge to move an already-linked provider account and merges transactionally', async () => {
     const { db, service } = makeService();
 
@@ -924,6 +988,80 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.equal(txAfter?.is_transfer, true);
     assert.equal(txAfter?.tag, 'house-downpayment');
     assert.equal(txAfter?.user_edited, true);
+  });
+
+  it('recomputes cost basis on re-sync for explicit total and per_share modes while keeping those modes', async () => {
+    const nowDate = new Date('2026-12-28T16:00:00Z');
+    const { db, simpleFin, service } = makeService({
+      now: () => nowDate,
+    });
+
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-modes',
+          org: { id: 'fid', name: 'Fidelity', domain: 'fidelity.com', url: '', sfinUrl: '' },
+          accountNumberLast4: '4444',
+          holdings: [
+            {
+              id: 'h-total',
+              symbol: 'VTI',
+              description: 'Total Stock',
+              currency: 'USD',
+              shares: '10',
+              marketValueCents: 250_000,
+              costBasisCents: 200_000,
+              purchasePriceCents: null,
+              createdUnix: null,
+            },
+            {
+              id: 'h-per-share',
+              symbol: 'VXUS',
+              description: 'Intl Stock',
+              currency: 'USD',
+              shares: '10',
+              marketValueCents: 60_000,
+              costBasisCents: 5_000,
+              purchasePriceCents: null,
+              createdUnix: null,
+            },
+          ],
+        }),
+      ],
+    };
+
+    const claim = await service.claimSimplefinToken({
+      label: 'Modes SF',
+      defaultOwner: 'user',
+      setupToken: 'dG9rZW4=',
+    });
+    const holdings = await db.listWealthHoldings();
+    const hTotal = holdings.find((h) => h.symbol === 'VTI')!;
+    const hPerShare = holdings.find((h) => h.symbol === 'VXUS')!;
+
+    await db.updateWealthHolding(hTotal.id, { cost_basis_mode: 'total' });
+    await db.updateWealthHolding(hPerShare.id, { cost_basis_mode: 'per_share' });
+
+    // Re-sync with updated share counts and raw cost basis values
+    nowDate.setMinutes(nowDate.getMinutes() + 20);
+    simpleFin.fetchResult.accounts[0]!.holdings[0]!.shares = '20';
+    simpleFin.fetchResult.accounts[0]!.holdings[0]!.costBasisCents = 440_000;
+    simpleFin.fetchResult.accounts[0]!.holdings[1]!.shares = '20';
+    simpleFin.fetchResult.accounts[0]!.holdings[1]!.costBasisCents = 5_500;
+    await service.syncConnection(claim.connection.id, 'manual');
+
+    const totalAfter = await db.getWealthHolding(hTotal.id);
+    assert.equal(totalAfter?.cost_basis_mode, 'total');
+    assert.equal(totalAfter?.cost_basis_total_cents, 440_000);
+    assert.equal(totalAfter?.cost_basis_per_share_cents, 22_000);
+    assert.equal(totalAfter?.cost_basis_needs_review, false);
+
+    const perShareAfter = await db.getWealthHolding(hPerShare.id);
+    assert.equal(perShareAfter?.cost_basis_mode, 'per_share');
+    assert.equal(perShareAfter?.cost_basis_per_share_cents, 5_500);
+    assert.equal(perShareAfter?.cost_basis_total_cents, 110_000);
+    assert.equal(perShareAfter?.cost_basis_needs_review, false);
   });
 
   it('enforces SimpleFIN 20/day UTC quota and 15-minute manual sync cooldown', async () => {

@@ -1283,10 +1283,11 @@ export class WealthSyncService implements WealthSyncServicePort {
       }
     }
 
-    // 2. Fuzzy duplicate review: missing/differing last4 + same institution + same owner + balance within 1% / $100
+    // 2. Fuzzy duplicate review: missing last4 on either side + same institution + same owner + balance within 1% / $100
     if (normInst && signedRemoteBalance !== null) {
       const sameInstOwner = activeAccounts.filter(
         (acc) =>
+          (!desc.accountNumberLast4 || !acc.account_last4) &&
           normalizeInstitutionKey(acc.institution) === normInst &&
           acc.owner === connection.default_owner &&
           (acc.currency ?? 'USD').toUpperCase() === remoteCurrency,

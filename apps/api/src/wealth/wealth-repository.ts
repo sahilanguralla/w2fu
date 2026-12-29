@@ -745,16 +745,16 @@ export class WealthRepository {
             market_value_cents = EXCLUDED.market_value_cents,
             raw_cost_basis_cents = EXCLUDED.raw_cost_basis_cents,
             cost_basis_total_cents = CASE
-                WHEN wealth_holdings.cost_basis_mode <> 'auto' THEN wealth_holdings.cost_basis_total_cents
+                WHEN wealth_holdings.cost_basis_mode = 'manual' THEN wealth_holdings.cost_basis_total_cents
                 ELSE EXCLUDED.cost_basis_total_cents
             END,
             cost_basis_per_share_cents = CASE
-                WHEN wealth_holdings.cost_basis_mode <> 'auto' THEN wealth_holdings.cost_basis_per_share_cents
+                WHEN wealth_holdings.cost_basis_mode = 'manual' THEN wealth_holdings.cost_basis_per_share_cents
                 ELSE EXCLUDED.cost_basis_per_share_cents
             END,
             cost_basis_mode = wealth_holdings.cost_basis_mode,
             cost_basis_needs_review = CASE
-                WHEN wealth_holdings.cost_basis_mode <> 'auto' THEN wealth_holdings.cost_basis_needs_review
+                WHEN wealth_holdings.cost_basis_mode = 'manual' THEN wealth_holdings.cost_basis_needs_review
                 ELSE EXCLUDED.cost_basis_needs_review
             END,
             as_of = EXCLUDED.as_of,
