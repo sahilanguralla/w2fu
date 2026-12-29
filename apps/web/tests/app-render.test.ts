@@ -1121,6 +1121,17 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       is_default: true,
     },
     '/api/label-mappings': { label_mappings: [] },
+    '/api/wealth/connections': {
+      wealth_sync_enabled: true,
+      encryption_key_configured: true,
+      snaptrade_configured: false,
+      simplefin_allowed_hosts: ['bridge.simplefin.org'],
+      simplefin_daily_limit: 20,
+      connections: [],
+      provider_accounts: [],
+      recent_sync_runs: [],
+      pending_review_count: 0,
+    },
     '/api/auto-filing/preview': { previews: [] },
     '/api/auto-filing/history': { moves: [] },
   };
@@ -2329,8 +2340,8 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
   )?.value;
   assert.equal(
     settingsVal?.navItems?.length,
-    5,
-    `Expected 5 Settings nav items, got: ${JSON.stringify(settingsVal?.navItems)}`,
+    6,
+    `Expected 6 Settings nav items, got: ${JSON.stringify(settingsVal?.navItems)}`,
   );
   assert.equal(settingsVal?.hasAllSections, false, 'Settings must not include All Sections option');
   assert.equal(
@@ -2421,7 +2432,7 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       `Expected BrandIcon gradient stop-color to adapt to ${targetTheme} theme`,
     );
   }
-  for (let sIdx = 0; sIdx < 5; sIdx += 1) {
+  for (let sIdx = 0; sIdx < 6; sIdx += 1) {
     await cdp.call('Runtime.evaluate', {
       expression: `document.querySelectorAll('.settings-nav .settings-nav-item')[${sIdx}].click()`,
     });
