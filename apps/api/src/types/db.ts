@@ -1,7 +1,11 @@
 import type {
+  AccountKind,
   AccountRecord,
+  AccountSourceKind,
+  AccountSubtype,
   AmountScope,
   ConfidenceStatus,
+  CostBasisMode,
   DocumentPageRecord,
   DocumentRecord,
   DocumentSource,
@@ -19,14 +23,29 @@ import type {
   ParseStatus,
   PdfTable,
   PriorYearReturnRecord,
+  ProviderAccountSyncStatus,
   ReconciliationStatus,
   RsuGrantRecord,
   RsuVestRecord,
+  SourcePriority,
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
   TaxWrapper,
   VestStatus,
+  WealthBalanceSnapshotRecord,
+  WealthConnectionRecord,
+  WealthConnectionStatus,
+  WealthDataSource,
+  WealthHoldingRecord,
+  WealthHoldingSnapshotRecord,
+  WealthProvider,
+  WealthProviderAccountRecord,
+  WealthSyncRunRecord,
+  WealthSyncStatus,
+  WealthSyncTrigger,
+  WealthTransactionRecord,
+  WealthTxType,
   EstimatedPaymentRecord,
 } from '@w2fu/shared';
 
@@ -120,6 +139,15 @@ export interface UpsertAccountInput {
   plan_number?: string;
   assumptions_json?: Record<string, unknown> | null;
   is_active?: boolean;
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  disambiguator?: string;
+  source_kind?: AccountSourceKind;
+  include_in_net_worth?: boolean;
+  currency?: string;
+  balance_source_priority?: SourcePriority;
+  holdings_source_priority?: SourcePriority;
+  transactions_source_priority?: SourcePriority;
 }
 
 export interface UpdateAccountInput {
@@ -128,6 +156,210 @@ export interface UpdateAccountInput {
   tax_wrapper?: TaxWrapper | null;
   assumptions_json?: Record<string, unknown> | null;
   is_active?: boolean | null;
+  account_kind?: AccountKind | null;
+  account_subtype?: AccountSubtype | null;
+  disambiguator?: string | null;
+  source_kind?: AccountSourceKind | null;
+  include_in_net_worth?: boolean | null;
+  currency?: string | null;
+  balance_source_priority?: SourcePriority | null;
+  holdings_source_priority?: SourcePriority | null;
+  transactions_source_priority?: SourcePriority | null;
+}
+
+// --- Wealth Monitoring ---
+
+export interface WealthConnectionWithCredentialsRecord extends WealthConnectionRecord {
+  encrypted_credentials: string;
+}
+
+export interface CreateWealthConnectionInput {
+  provider: WealthProvider;
+  label: string;
+  default_owner?: OwnerRole;
+  status?: WealthConnectionStatus;
+  external_user_id?: string | null;
+  encrypted_credentials: string;
+}
+
+export interface UpdateWealthConnectionSyncStateInput {
+  label?: string | null;
+  default_owner?: OwnerRole | null;
+  status?: WealthConnectionStatus | null;
+  external_user_id?: string | null;
+  encrypted_credentials?: string | null;
+  last_synced_at?: string | Date | null;
+  last_error?: string | null;
+  requests_today_count?: number | null;
+  requests_today_date?: string | Date | null;
+}
+
+export interface ListWealthConnectionsOptions {
+  provider?: WealthProvider;
+  status?: WealthConnectionStatus;
+}
+
+export interface UpsertWealthProviderAccountInput {
+  connection_id: number;
+  provider: WealthProvider;
+  external_account_id: string;
+  institution_name?: string;
+  account_name?: string;
+  account_number_last4?: string;
+  account_type_raw?: string;
+  currency?: string;
+  canonical_account_id?: number | null;
+  sync_status?: ProviderAccountSyncStatus;
+  raw_balance_cents?: number | null;
+  available_balance_cents?: number | null;
+  balance_as_of?: string | Date | null;
+  last_synced_at?: string | Date | null;
+  metadata_json?: Record<string, unknown> | null;
+}
+
+export interface ListWealthProviderAccountsOptions {
+  connectionId?: number | null;
+  canonicalAccountId?: number | null;
+  provider?: WealthProvider | null;
+  syncStatus?: ProviderAccountSyncStatus | null;
+}
+
+export interface UpdateWealthProviderAccountLinkInput {
+  canonical_account_id?: number | null;
+  sync_status?: ProviderAccountSyncStatus | null;
+}
+
+export interface UpsertWealthBalanceSnapshotInput {
+  account_id: number;
+  snapshot_date: string | Date;
+  balance_cents: number;
+  available_balance_cents?: number | null;
+  source: WealthDataSource;
+  captured_at?: string | Date | null;
+}
+
+export interface ListWealthBalanceSnapshotsOptions {
+  accountIds?: number[];
+  fromDate?: string;
+  toDate?: string;
+}
+
+export interface UpsertWealthHoldingInput {
+  account_id: number;
+  source: WealthDataSource;
+  external_holding_key: string;
+  symbol?: string;
+  security_name?: string;
+  asset_type?: string;
+  currency?: string;
+  shares: string | number;
+  market_price_cents?: number | null;
+  market_value_cents: number;
+  raw_cost_basis_cents?: number | null;
+  cost_basis_total_cents?: number | null;
+  cost_basis_per_share_cents?: number | null;
+  cost_basis_mode?: CostBasisMode;
+  cost_basis_needs_review?: boolean;
+  as_of?: string | Date | null;
+}
+
+export interface ListWealthHoldingsOptions {
+  accountIds?: number[];
+  sources?: WealthDataSource[];
+  needsReviewOnly?: boolean;
+}
+
+export interface UpdateWealthHoldingInput {
+  symbol?: string | null;
+  security_name?: string | null;
+  asset_type?: string | null;
+  currency?: string | null;
+  shares?: string | number | null;
+  market_price_cents?: number | null;
+  market_value_cents?: number | null;
+  raw_cost_basis_cents?: number | null;
+  cost_basis_total_cents?: number | null;
+  cost_basis_per_share_cents?: number | null;
+  cost_basis_mode?: CostBasisMode | null;
+  cost_basis_needs_review?: boolean | null;
+  as_of?: string | Date | null;
+}
+
+export interface UpsertWealthHoldingSnapshotInput {
+  account_id: number;
+  snapshot_date: string | Date;
+  holding_key: string;
+  symbol?: string;
+  shares: string | number;
+  market_value_cents: number;
+  cost_basis_total_cents?: number | null;
+}
+
+export interface ListWealthHoldingSnapshotsOptions {
+  accountIds?: number[];
+  fromDate?: string;
+  toDate?: string;
+  holdingKeys?: string[];
+}
+
+export interface UpsertWealthTransactionInput {
+  account_id: number;
+  provider: WealthDataSource;
+  external_tx_id: string;
+  posted_date: string | Date;
+  transacted_at?: string | Date | null;
+  amount_cents: number;
+  currency?: string;
+  payee?: string;
+  description?: string;
+  tx_type?: WealthTxType;
+  is_pending?: boolean;
+  is_transfer?: boolean;
+  tag?: string;
+  raw_metadata_json?: Record<string, unknown> | null;
+}
+
+export interface ListWealthTransactionsOptions {
+  accountIds?: number[];
+  providers?: WealthDataSource[];
+  fromDate?: string;
+  toDate?: string;
+  q?: string;
+  includeTransfers?: boolean;
+  includeTrades?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListWealthTransactionsResult {
+  transactions: WealthTransactionRecord[];
+  totalCount: number;
+}
+
+export interface UpdateWealthTransactionInput {
+  is_transfer?: boolean | null;
+  tag?: string | null;
+  tx_type?: WealthTxType | null;
+  user_edited?: boolean | null;
+}
+
+export interface CreateWealthSyncRunInput {
+  connection_id?: number | null;
+  provider: WealthProvider | 'all';
+  trigger: WealthSyncTrigger;
+  stats_json?: Record<string, unknown> | null;
+}
+
+export interface FinishWealthSyncRunInput {
+  status: Exclude<WealthSyncStatus, 'running'>;
+  stats_json?: Record<string, unknown> | null;
+  error_message?: string | null;
+}
+
+export interface ListWealthSyncRunsOptions {
+  connectionId?: number | null;
+  provider?: (WealthProvider | 'all') | null;
+  limit?: number;
 }
 
 export interface LineItemInsertInput {
@@ -430,4 +662,90 @@ export interface DatabasePort {
   ): Promise<Record<string, unknown>>;
   getHouseholdSettings(): Promise<HouseholdSettings>;
   saveHouseholdSettings(payload: HouseholdSettings): Promise<HouseholdSettings>;
+
+  // Wealth Connections
+  createWealthConnection(input: CreateWealthConnectionInput): Promise<WealthConnectionRecord>;
+  getWealthConnection(connectionId: number): Promise<WealthConnectionRecord | null>;
+  getWealthConnectionWithCredentials(
+    connectionId: number,
+  ): Promise<WealthConnectionWithCredentialsRecord | null>;
+  listWealthConnections(opts?: ListWealthConnectionsOptions): Promise<WealthConnectionRecord[]>;
+  updateWealthConnectionSyncState(
+    connectionId: number,
+    input: UpdateWealthConnectionSyncStateInput,
+  ): Promise<WealthConnectionRecord | null>;
+  incrementWealthConnectionRequestCount(
+    connectionId: number,
+    utcDate?: string,
+  ): Promise<WealthConnectionRecord | null>;
+  deleteWealthConnection(connectionId: number): Promise<boolean>;
+
+  // Wealth Provider Accounts
+  upsertWealthProviderAccount(
+    input: UpsertWealthProviderAccountInput,
+  ): Promise<WealthProviderAccountRecord>;
+  getWealthProviderAccount(providerAccountId: number): Promise<WealthProviderAccountRecord | null>;
+  listWealthProviderAccounts(
+    opts?: ListWealthProviderAccountsOptions,
+  ): Promise<WealthProviderAccountRecord[]>;
+  updateWealthProviderAccountLink(
+    providerAccountId: number,
+    input: UpdateWealthProviderAccountLinkInput,
+  ): Promise<WealthProviderAccountRecord | null>;
+
+  // Transactional Account Merge
+  mergeCanonicalAccounts(sourceAccountId: number, targetAccountId: number): Promise<void>;
+
+  // Wealth Balance Snapshots
+  upsertWealthBalanceSnapshot(
+    input: UpsertWealthBalanceSnapshotInput,
+  ): Promise<WealthBalanceSnapshotRecord>;
+  batchUpsertWealthBalanceSnapshots(
+    inputs: UpsertWealthBalanceSnapshotInput[],
+  ): Promise<WealthBalanceSnapshotRecord[]>;
+  listWealthBalanceSnapshots(
+    opts?: ListWealthBalanceSnapshotsOptions,
+  ): Promise<WealthBalanceSnapshotRecord[]>;
+
+  // Wealth Holdings & Holding Snapshots
+  upsertWealthHolding(input: UpsertWealthHoldingInput): Promise<WealthHoldingRecord>;
+  deleteMissingProviderHoldings(
+    accountId: number,
+    source: WealthDataSource,
+    keepKeys: string[],
+  ): Promise<number>;
+  listWealthHoldings(opts?: ListWealthHoldingsOptions): Promise<WealthHoldingRecord[]>;
+  getWealthHolding(holdingId: number): Promise<WealthHoldingRecord | null>;
+  updateWealthHolding(
+    holdingId: number,
+    input: UpdateWealthHoldingInput,
+  ): Promise<WealthHoldingRecord | null>;
+  deleteManualWealthHolding(holdingId: number): Promise<boolean>;
+  upsertWealthHoldingSnapshot(
+    input: UpsertWealthHoldingSnapshotInput,
+  ): Promise<WealthHoldingSnapshotRecord>;
+  listWealthHoldingSnapshots(
+    opts?: ListWealthHoldingSnapshotsOptions,
+  ): Promise<WealthHoldingSnapshotRecord[]>;
+
+  // Wealth Transactions
+  upsertWealthTransactions(
+    inputs: UpsertWealthTransactionInput[],
+  ): Promise<WealthTransactionRecord[]>;
+  listWealthTransactions(
+    opts?: ListWealthTransactionsOptions,
+  ): Promise<ListWealthTransactionsResult>;
+  getWealthTransaction(txId: number): Promise<WealthTransactionRecord | null>;
+  updateWealthTransaction(
+    txId: number,
+    input: UpdateWealthTransactionInput,
+  ): Promise<WealthTransactionRecord | null>;
+
+  // Wealth Sync Runs
+  createWealthSyncRun(input: CreateWealthSyncRunInput): Promise<WealthSyncRunRecord>;
+  finishWealthSyncRun(
+    runId: number,
+    input: FinishWealthSyncRunInput,
+  ): Promise<WealthSyncRunRecord | null>;
+  listWealthSyncRuns(opts?: ListWealthSyncRunsOptions): Promise<WealthSyncRunRecord[]>;
 }

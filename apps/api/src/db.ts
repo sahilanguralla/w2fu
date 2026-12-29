@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type {
+  AccountKind,
   AccountRecord,
+  AccountSubtype,
   DocumentPageRecord,
   DocumentRecord,
   DuplicateResolveAction,
@@ -23,15 +25,35 @@ import type {
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
+  TaxWrapper,
+  WealthBalanceSnapshotRecord,
+  WealthConnectionRecord,
+  WealthDataSource,
+  WealthHoldingRecord,
+  WealthHoldingSnapshotRecord,
+  WealthProviderAccountRecord,
+  WealthSyncRunRecord,
+  WealthTransactionRecord,
 } from '@w2fu/shared';
 import type {
   ActiveSessionRecord,
   CreateEstimatedPaymentInput,
+  CreateWealthConnectionInput,
+  CreateWealthSyncRunInput,
   DatabasePort,
   DocumentPageInput,
+  FinishWealthSyncRunInput,
   LineItemInsertInput,
   ListDocumentsOptions,
   ListLineItemsOptions,
+  ListWealthBalanceSnapshotsOptions,
+  ListWealthConnectionsOptions,
+  ListWealthHoldingSnapshotsOptions,
+  ListWealthHoldingsOptions,
+  ListWealthProviderAccountsOptions,
+  ListWealthSyncRunsOptions,
+  ListWealthTransactionsOptions,
+  ListWealthTransactionsResult,
   OverrideLineItemDbInput,
   RecordMoveLogInput,
   SaveDocumentParseInput,
@@ -42,15 +64,26 @@ import type {
   UpdateDocumentPathInput,
   UpdateRsuGrantInput,
   UpdateRsuVestInput,
+  UpdateWealthConnectionSyncStateInput,
+  UpdateWealthHoldingInput,
+  UpdateWealthProviderAccountLinkInput,
+  UpdateWealthTransactionInput,
   UpsertAccountInput,
   UpsertDocumentInput,
   UpsertLabelMappingInput,
   UpsertPriorYearInput,
   UpsertRsuGrantInput,
   UpsertRsuVestInput,
+  UpsertWealthBalanceSnapshotInput,
+  UpsertWealthHoldingInput,
+  UpsertWealthHoldingSnapshotInput,
+  UpsertWealthProviderAccountInput,
+  UpsertWealthTransactionInput,
   UserRecord,
   UserWithPasswordRecord,
+  WealthConnectionWithCredentialsRecord,
 } from './types/db.js';
+import { WealthRepository } from './wealth/wealth-repository.js';
 import {
   HOUSEHOLD_SETTINGS_KEY,
   normalizeHouseholdSettings,
@@ -89,6 +122,13 @@ export const REQUIRED_SCHEMA_TABLES: readonly string[] = Object.freeze([
   'prior_year_returns',
   'app_settings',
   'ignored_missing_periods',
+  'wealth_connections',
+  'wealth_provider_accounts',
+  'wealth_balance_snapshots',
+  'wealth_holdings',
+  'wealth_holding_snapshots',
+  'wealth_transactions',
+  'wealth_sync_runs',
 ]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -194,6 +234,33 @@ function normalizePageRow<T>(row: Record<string, unknown>): T {
   return out as unknown as T;
 }
 
+function defaultAccountKindForWrapper(wrapper: TaxWrapper): AccountKind {
+  if (wrapper === 'credit_card' || wrapper === 'loan_mortgage' || wrapper === 'other_liability') {
+    return 'liability';
+  }
+  return 'asset';
+}
+
+function defaultAccountSubtypeForWrapper(wrapper: TaxWrapper): AccountSubtype {
+  switch (wrapper) {
+    case 'credit_card':
+      return 'credit_card';
+    case 'hsa':
+      return 'hsa';
+    case '529':
+      return '529';
+    case 'tax_deferred_401k_ira':
+    case 'roth':
+      return 'retirement';
+    case 'real_estate':
+      return 'real_estate';
+    case 'loan_mortgage':
+      return 'loan';
+    default:
+      return 'general';
+  }
+}
+
 function defaultPoolFactory(config: pg.PoolConfig): PoolLike {
   return new pg.Pool(config);
 }
@@ -210,6 +277,8 @@ export class PostgresDatabase implements DatabasePort {
 
   private readonly poolFactory: PoolFactory;
 
+  private readonly wealthRepo: WealthRepository;
+
   private pool: PoolLike | null = null;
 
   constructor(dsn: string, opts?: PostgresDatabaseOptions) {
@@ -217,6 +286,10 @@ export class PostgresDatabase implements DatabasePort {
     this.minSize = opts?.minSize ?? 1;
     this.maxSize = opts?.maxSize ?? 10;
     this.poolFactory = opts?.poolFactory ?? defaultPoolFactory;
+    this.wealthRepo = new WealthRepository({
+      withClient: (fn) => this.withClient(fn),
+      withTransaction: (fn) => this.withTransaction(fn),
+    });
   }
 
   private ensurePool(): PoolLike {
@@ -759,8 +832,17 @@ export class PostgresDatabase implements DatabasePort {
     const owner = input.owner ?? 'joint';
     const taxWrapper = input.tax_wrapper ?? 'taxable';
     const cleanPlan = stripNul((input.plan_number ?? '').trim());
+    const cleanDisambiguator = stripNul((input.disambiguator ?? '').trim());
     const cleanAssumptions = input.assumptions_json ?? {};
     const isActive = input.is_active ?? true;
+    const accountKind = input.account_kind ?? defaultAccountKindForWrapper(taxWrapper);
+    const accountSubtype = input.account_subtype ?? defaultAccountSubtypeForWrapper(taxWrapper);
+    const sourceKind = input.source_kind ?? 'document';
+    const includeInNetWorth = input.include_in_net_worth ?? true;
+    const currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
+    const balancePriority = input.balance_source_priority ?? 'snaptrade_first';
+    const holdingsPriority = input.holdings_source_priority ?? 'snaptrade_first';
+    const transactionsPriority = input.transactions_source_priority ?? 'snaptrade_first';
 
     return this.withTransaction(async (client) => {
       const existingRes = await client.query(
@@ -771,8 +853,9 @@ export class PostgresDatabase implements DatabasePort {
           AND account_last4 = $2
           AND owner = $3
           AND plan_number = $4
+          AND disambiguator = $5
         `,
-        [cleanInst, cleanLast4, owner, cleanPlan],
+        [cleanInst, cleanLast4, owner, cleanPlan, cleanDisambiguator],
       );
       if (existingRes.rows[0]) {
         return normalizeRow(existingRes.rows[0]) as unknown as AccountRecord;
@@ -782,9 +865,18 @@ export class PostgresDatabase implements DatabasePort {
         `
         INSERT INTO accounts (
             institution, account_label, account_last4, owner,
-            tax_wrapper, plan_number, assumptions_json, is_active
+            tax_wrapper, plan_number, disambiguator, assumptions_json, is_active,
+            account_kind, account_subtype, source_kind, include_in_net_worth,
+            currency, balance_source_priority, holdings_source_priority,
+            transactions_source_priority
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+        VALUES (
+            $1, $2, $3, $4,
+            $5, $6, $7, $8::jsonb, $9,
+            $10, $11, $12, $13,
+            $14, $15, $16,
+            $17
+        )
         RETURNING *
         `,
         [
@@ -794,8 +886,17 @@ export class PostgresDatabase implements DatabasePort {
           owner,
           taxWrapper,
           cleanPlan,
+          cleanDisambiguator,
           jsonParam(cleanAssumptions),
           Boolean(isActive),
+          accountKind,
+          accountSubtype,
+          sourceKind,
+          Boolean(includeInNetWorth),
+          currency,
+          balancePriority,
+          holdingsPriority,
+          transactionsPriority,
         ],
       );
       const row = insertRes.rows[0];
@@ -834,6 +935,43 @@ export class PostgresDatabase implements DatabasePort {
         input.is_active !== undefined && input.is_active !== null
           ? Boolean(input.is_active)
           : existing.is_active;
+      const nextKind =
+        input.account_kind !== undefined && input.account_kind !== null
+          ? input.account_kind
+          : (existing.account_kind ?? 'asset');
+      const nextSubtype =
+        input.account_subtype !== undefined && input.account_subtype !== null
+          ? input.account_subtype
+          : (existing.account_subtype ?? 'general');
+      const nextDisambiguator =
+        input.disambiguator !== undefined && input.disambiguator !== null
+          ? stripNul(input.disambiguator.trim())
+          : (existing.disambiguator ?? '');
+      const nextSourceKind =
+        input.source_kind !== undefined && input.source_kind !== null
+          ? input.source_kind
+          : (existing.source_kind ?? 'document');
+      const nextIncludeInNetWorth =
+        input.include_in_net_worth !== undefined && input.include_in_net_worth !== null
+          ? Boolean(input.include_in_net_worth)
+          : (existing.include_in_net_worth ?? true);
+      const nextCurrency =
+        input.currency !== undefined && input.currency !== null
+          ? stripNul(input.currency.trim().toUpperCase()) || 'USD'
+          : (existing.currency ?? 'USD');
+      const nextBalancePriority =
+        input.balance_source_priority !== undefined && input.balance_source_priority !== null
+          ? input.balance_source_priority
+          : (existing.balance_source_priority ?? 'snaptrade_first');
+      const nextHoldingsPriority =
+        input.holdings_source_priority !== undefined && input.holdings_source_priority !== null
+          ? input.holdings_source_priority
+          : (existing.holdings_source_priority ?? 'snaptrade_first');
+      const nextTransactionsPriority =
+        input.transactions_source_priority !== undefined &&
+        input.transactions_source_priority !== null
+          ? input.transactions_source_priority
+          : (existing.transactions_source_priority ?? 'snaptrade_first');
 
       const res = await client.query(
         `
@@ -843,8 +981,17 @@ export class PostgresDatabase implements DatabasePort {
             tax_wrapper = $3,
             assumptions_json = $4::jsonb,
             is_active = $5,
+            account_kind = $6,
+            account_subtype = $7,
+            disambiguator = $8,
+            source_kind = $9,
+            include_in_net_worth = $10,
+            currency = $11,
+            balance_source_priority = $12,
+            holdings_source_priority = $13,
+            transactions_source_priority = $14,
             updated_at = NOW()
-        WHERE id = $6
+        WHERE id = $15
         RETURNING *
         `,
         [
@@ -853,6 +1000,15 @@ export class PostgresDatabase implements DatabasePort {
           nextWrapper,
           jsonParam(nextAssumptions),
           nextActive,
+          nextKind,
+          nextSubtype,
+          nextDisambiguator,
+          nextSourceKind,
+          nextIncludeInNetWorth,
+          nextCurrency,
+          nextBalancePriority,
+          nextHoldingsPriority,
+          nextTransactionsPriority,
           Math.trunc(accountId),
         ],
       );
@@ -2412,6 +2568,170 @@ export class PostgresDatabase implements DatabasePort {
       );
       return (res.rowCount ?? 0) > 0;
     });
+  }
+
+  // --- Total Wealth Monitoring (delegated to WealthRepository) ---
+
+  createWealthConnection(input: CreateWealthConnectionInput): Promise<WealthConnectionRecord> {
+    return this.wealthRepo.createWealthConnection(input);
+  }
+
+  getWealthConnection(connectionId: number): Promise<WealthConnectionRecord | null> {
+    return this.wealthRepo.getWealthConnection(connectionId);
+  }
+
+  getWealthConnectionWithCredentials(
+    connectionId: number,
+  ): Promise<WealthConnectionWithCredentialsRecord | null> {
+    return this.wealthRepo.getWealthConnectionWithCredentials(connectionId);
+  }
+
+  listWealthConnections(opts?: ListWealthConnectionsOptions): Promise<WealthConnectionRecord[]> {
+    return this.wealthRepo.listWealthConnections(opts);
+  }
+
+  updateWealthConnectionSyncState(
+    connectionId: number,
+    input: UpdateWealthConnectionSyncStateInput,
+  ): Promise<WealthConnectionRecord | null> {
+    return this.wealthRepo.updateWealthConnectionSyncState(connectionId, input);
+  }
+
+  incrementWealthConnectionRequestCount(
+    connectionId: number,
+    utcDate?: string,
+  ): Promise<WealthConnectionRecord | null> {
+    return this.wealthRepo.incrementWealthConnectionRequestCount(connectionId, utcDate);
+  }
+
+  deleteWealthConnection(connectionId: number): Promise<boolean> {
+    return this.wealthRepo.deleteWealthConnection(connectionId);
+  }
+
+  upsertWealthProviderAccount(
+    input: UpsertWealthProviderAccountInput,
+  ): Promise<WealthProviderAccountRecord> {
+    return this.wealthRepo.upsertWealthProviderAccount(input);
+  }
+
+  getWealthProviderAccount(providerAccountId: number): Promise<WealthProviderAccountRecord | null> {
+    return this.wealthRepo.getWealthProviderAccount(providerAccountId);
+  }
+
+  listWealthProviderAccounts(
+    opts?: ListWealthProviderAccountsOptions,
+  ): Promise<WealthProviderAccountRecord[]> {
+    return this.wealthRepo.listWealthProviderAccounts(opts);
+  }
+
+  updateWealthProviderAccountLink(
+    providerAccountId: number,
+    input: UpdateWealthProviderAccountLinkInput,
+  ): Promise<WealthProviderAccountRecord | null> {
+    return this.wealthRepo.updateWealthProviderAccountLink(providerAccountId, input);
+  }
+
+  mergeCanonicalAccounts(sourceAccountId: number, targetAccountId: number): Promise<void> {
+    return this.wealthRepo.mergeCanonicalAccounts(sourceAccountId, targetAccountId);
+  }
+
+  upsertWealthBalanceSnapshot(
+    input: UpsertWealthBalanceSnapshotInput,
+  ): Promise<WealthBalanceSnapshotRecord> {
+    return this.wealthRepo.upsertWealthBalanceSnapshot(input);
+  }
+
+  batchUpsertWealthBalanceSnapshots(
+    inputs: UpsertWealthBalanceSnapshotInput[],
+  ): Promise<WealthBalanceSnapshotRecord[]> {
+    return this.wealthRepo.batchUpsertWealthBalanceSnapshots(inputs);
+  }
+
+  listWealthBalanceSnapshots(
+    opts?: ListWealthBalanceSnapshotsOptions,
+  ): Promise<WealthBalanceSnapshotRecord[]> {
+    return this.wealthRepo.listWealthBalanceSnapshots(opts);
+  }
+
+  upsertWealthHolding(input: UpsertWealthHoldingInput): Promise<WealthHoldingRecord> {
+    return this.wealthRepo.upsertWealthHolding(input);
+  }
+
+  deleteMissingProviderHoldings(
+    accountId: number,
+    source: WealthDataSource,
+    keepKeys: string[],
+  ): Promise<number> {
+    return this.wealthRepo.deleteMissingProviderHoldings(accountId, source, keepKeys);
+  }
+
+  listWealthHoldings(opts?: ListWealthHoldingsOptions): Promise<WealthHoldingRecord[]> {
+    return this.wealthRepo.listWealthHoldings(opts);
+  }
+
+  getWealthHolding(holdingId: number): Promise<WealthHoldingRecord | null> {
+    return this.wealthRepo.getWealthHolding(holdingId);
+  }
+
+  updateWealthHolding(
+    holdingId: number,
+    input: UpdateWealthHoldingInput,
+  ): Promise<WealthHoldingRecord | null> {
+    return this.wealthRepo.updateWealthHolding(holdingId, input);
+  }
+
+  deleteManualWealthHolding(holdingId: number): Promise<boolean> {
+    return this.wealthRepo.deleteManualWealthHolding(holdingId);
+  }
+
+  upsertWealthHoldingSnapshot(
+    input: UpsertWealthHoldingSnapshotInput,
+  ): Promise<WealthHoldingSnapshotRecord> {
+    return this.wealthRepo.upsertWealthHoldingSnapshot(input);
+  }
+
+  listWealthHoldingSnapshots(
+    opts?: ListWealthHoldingSnapshotsOptions,
+  ): Promise<WealthHoldingSnapshotRecord[]> {
+    return this.wealthRepo.listWealthHoldingSnapshots(opts);
+  }
+
+  upsertWealthTransactions(
+    inputs: UpsertWealthTransactionInput[],
+  ): Promise<WealthTransactionRecord[]> {
+    return this.wealthRepo.upsertWealthTransactions(inputs);
+  }
+
+  listWealthTransactions(
+    opts?: ListWealthTransactionsOptions,
+  ): Promise<ListWealthTransactionsResult> {
+    return this.wealthRepo.listWealthTransactions(opts);
+  }
+
+  getWealthTransaction(txId: number): Promise<WealthTransactionRecord | null> {
+    return this.wealthRepo.getWealthTransaction(txId);
+  }
+
+  updateWealthTransaction(
+    txId: number,
+    input: UpdateWealthTransactionInput,
+  ): Promise<WealthTransactionRecord | null> {
+    return this.wealthRepo.updateWealthTransaction(txId, input);
+  }
+
+  createWealthSyncRun(input: CreateWealthSyncRunInput): Promise<WealthSyncRunRecord> {
+    return this.wealthRepo.createWealthSyncRun(input);
+  }
+
+  finishWealthSyncRun(
+    runId: number,
+    input: FinishWealthSyncRunInput,
+  ): Promise<WealthSyncRunRecord | null> {
+    return this.wealthRepo.finishWealthSyncRun(runId, input);
+  }
+
+  listWealthSyncRuns(opts?: ListWealthSyncRunsOptions): Promise<WealthSyncRunRecord[]> {
+    return this.wealthRepo.listWealthSyncRuns(opts);
   }
 }
 
