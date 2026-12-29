@@ -127,6 +127,28 @@ describe('ParserBaseAndReconciliationTests', () => {
     assert.equal(a1.id, a2.id);
     assert.equal(a1.assumptions_json.qualified_div_pct, 0.0);
     assert.equal(a1.assumptions_json.us_treasury_interest_pct, 0.0);
+
+    // Reuses existing active PDF account when one document has planNumber and another omits it
+    const sw1 = await reg.resolveOrCreate({
+      institution: 'Shareworks',
+      accountLast4: '5610',
+      planNumber: '1JU',
+      owner: 'user',
+      taxWrapper: 'taxable',
+    });
+    const sw2 = await reg.resolveOrCreate({
+      institution: 'Shareworks',
+      accountLast4: '5610',
+      planNumber: '',
+      owner: 'user',
+      taxWrapper: 'taxable',
+    });
+    assert.equal(sw1.id, sw2.id);
+    assert.equal(
+      (await db.listAccounts({ activeOnly: true })).filter((a) => a.account_last4 === '5610')
+        .length,
+      1,
+    );
   });
 
   it('test_workday_ytd_supersedes_older_ytd_and_period_rows_without_double_counting', () => {

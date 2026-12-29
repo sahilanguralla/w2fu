@@ -474,6 +474,76 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
       const ov2 = await (await h.client.get('/api/wealth/overview')).json<WealthOverviewResponse>();
       assert.equal(ov2.net_worth_cents, 65_000_000);
 
+      // Switching balance_source_priority on a multi-provider account immediately applies the selected provider's raw balance
+      const dualAcct = await h.db.upsertAccount({
+        institution: 'Fidelity',
+        account_label: 'Fidelity Dual (****7434)',
+        account_last4: '7434',
+        owner: 'user',
+        tax_wrapper: 'taxable',
+        source_kind: 'snaptrade',
+      });
+      const sfConn = await h.db.createWealthConnection({
+        provider: 'simplefin',
+        label: 'SF',
+        default_owner: 'user',
+        encrypted_credentials: 'enc',
+      });
+      const stConn = await h.db.createWealthConnection({
+        provider: 'snaptrade',
+        label: 'ST',
+        default_owner: 'user',
+        encrypted_credentials: 'enc',
+      });
+      await h.db.upsertWealthProviderAccount({
+        connection_id: stConn.id,
+        provider: 'snaptrade',
+        external_account_id: 'st-dual',
+        institution_name: 'Fidelity',
+        account_name: 'Fidelity Dual',
+        account_number_last4: '7434',
+        canonical_account_id: dualAcct.id,
+        sync_status: 'linked',
+        raw_balance_cents: 10_000_000,
+        balance_as_of: `${todayIso}T12:00:00Z`,
+      });
+      await h.db.upsertWealthProviderAccount({
+        connection_id: sfConn.id,
+        provider: 'simplefin',
+        external_account_id: 'sf-dual',
+        institution_name: 'Fidelity',
+        account_name: 'Fidelity Dual (7434)',
+        account_number_last4: '7434',
+        canonical_account_id: dualAcct.id,
+        sync_status: 'linked',
+        raw_balance_cents: 10_500_000,
+        balance_as_of: `${todayIso}T12:00:00Z`,
+      });
+      await h.db.upsertWealthBalanceSnapshot({
+        account_id: dualAcct.id,
+        snapshot_date: todayIso,
+        balance_cents: 10_000_000,
+        source: 'snaptrade',
+      });
+
+      const switchResp = await h.client.post(
+        `/api/wealth/accounts/${dualAcct.id}/wealth-settings`,
+        {
+          headers: { 'X-CSRF-Token': csrf },
+          json: {
+            balance_source_priority: 'simplefin_first',
+            holdings_source_priority: 'simplefin_first',
+            transactions_source_priority: 'simplefin_first',
+          },
+        },
+      );
+      assert.equal(switchResp.status, 200);
+      const dualSnaps = await h.db.listWealthBalanceSnapshots({ accountIds: [dualAcct.id] });
+      assert.equal(dualSnaps.at(-1)?.source, 'simplefin');
+      assert.equal(dualSnaps.at(-1)?.balance_cents, 10_500_000);
+      // Deactivate dualAcct so remaining assertions on homeAcct stay clean
+      await h.db.updateAccount(dualAcct.id, { is_active: false, include_in_net_worth: false });
+
       // Reject > 1,500 history rows with 400
       const tooManyPoints = Array.from({ length: 1501 }, (_, i) => {
         const dt = new Date(Date.UTC(2022, 0, 1 + i)).toISOString().slice(0, 10);

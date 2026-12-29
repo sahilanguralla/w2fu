@@ -581,6 +581,35 @@ export default function IntegrationsSection({
     }
   }
 
+  async function handleActiveSourceChange(accountId: number, value: SourcePriority) {
+    const key = `${accountId}:all`;
+    setSavingPriorityKey(key);
+    setBanner(null);
+    try {
+      await updateWealthAccountSettings(accountId, {
+        balance_source_priority: value,
+        holdings_source_priority: value,
+        transactions_source_priority: value,
+      });
+      await refreshConnections();
+      await onAccountsChanged?.();
+      const label =
+        value === 'snaptrade_first'
+          ? 'SnapTrade'
+          : value === 'simplefin_first'
+            ? 'SimpleFIN'
+            : 'Manual only';
+      setBanner({ type: 'success', text: `Switched active source to ${label}.` });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to switch active account source.'),
+      });
+    } finally {
+      setSavingPriorityKey(null);
+    }
+  }
+
   if (loading) {
     return (
       <Card>
@@ -1355,7 +1384,7 @@ export default function IntegrationsSection({
               Per-Account Source Priority
             </Typography>
           }
-          subheader="Choose which source is authoritative for balances, holdings, and transactions when multiple providers link to an account"
+          subheader="Choose the single active source (or fine-tune per data type) when multiple providers link to an account"
           sx={{ pb: 1 }}
         />
         <Divider />
@@ -1364,23 +1393,36 @@ export default function IntegrationsSection({
             <TableHead>
               <TableRow>
                 <TableCell>Account</TableCell>
+                <TableCell>Active Source</TableCell>
                 <TableCell>Balance Priority</TableCell>
                 <TableCell>Holdings Priority</TableCell>
                 <TableCell>Transactions Priority</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {allCanonicalAccounts.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4}>
-                    <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
-                      No active accounts yet.
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              ) : (
-                allCanonicalAccounts.map((acct) => {
+              {(() => {
+                const priorityAccounts = allCanonicalAccounts.filter(
+                  (acct) => providersByCanonicalId.has(acct.id) || acct.source_kind !== 'document',
+                );
+                if (priorityAccounts.length === 0) {
+                  return (
+                    <TableRow>
+                      <TableCell colSpan={5}>
+                        <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+                          No wealth accounts yet.
+                        </Typography>
+                      </TableCell>
+                    </TableRow>
+                  );
+                }
+                return priorityAccounts.map((acct) => {
                   const linkedProviders = Array.from(providersByCanonicalId.get(acct.id) ?? []);
+                  const balP = acct.balance_source_priority ?? 'snaptrade_first';
+                  const holdP = acct.holdings_source_priority ?? 'snaptrade_first';
+                  const txP = acct.transactions_source_priority ?? 'snaptrade_first';
+                  const unifiedSource: SourcePriority | 'custom' =
+                    balP === holdP && balP === txP ? balP : 'custom';
+                  const isSavingAll = savingPriorityKey === `${acct.id}:all`;
                   return (
                     <TableRow key={acct.id}>
                       <TableCell>
@@ -1410,6 +1452,32 @@ export default function IntegrationsSection({
                           </Stack>
                         </Stack>
                       </TableCell>
+                      <TableCell>
+                        <Select<SourcePriority | 'custom'>
+                          size="small"
+                          id={`active-source-${acct.id}`}
+                          aria-label={`Active source for ${acct.account_label}`}
+                          value={unifiedSource}
+                          disabled={isSavingAll}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'custom') return;
+                            void handleActiveSourceChange(acct.id, val);
+                          }}
+                          sx={{ minWidth: 155 }}
+                        >
+                          {PRIORITY_OPTIONS.map((opt) => (
+                            <MenuItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </MenuItem>
+                          ))}
+                          {unifiedSource === 'custom' ? (
+                            <MenuItem value="custom" disabled>
+                              Custom (mixed)
+                            </MenuItem>
+                          ) : null}
+                        </Select>
+                      </TableCell>
                       {(
                         [
                           'balance_source_priority',
@@ -1424,7 +1492,7 @@ export default function IntegrationsSection({
                               ? 'Holdings priority'
                               : 'Transactions priority';
                         const val: SourcePriority = acct[field] ?? 'snaptrade_first';
-                        const isSaving = savingPriorityKey === `${acct.id}:${field}`;
+                        const isSaving = savingPriorityKey === `${acct.id}:${field}` || isSavingAll;
                         return (
                           <TableCell key={field}>
                             <Select<SourcePriority>
@@ -1449,8 +1517,8 @@ export default function IntegrationsSection({
                       })}
                     </TableRow>
                   );
-                })
-              )}
+                });
+              })()}
             </TableBody>
           </Table>
         </ResponsiveTableBox>

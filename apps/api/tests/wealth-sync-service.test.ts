@@ -1283,6 +1283,143 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.equal(await db.getWealthConnection(conn.id), null);
   });
 
+  it('normalizes institution via orgDomain/owner names, classifies negative card accounts, and auto-merges duplicate SimpleFIN+SnapTrade accounts on re-sync', async () => {
+    const { db, simpleFin, snapTrade, service } = makeService();
+
+    // Pure helper checks
+    assert.equal(
+      normalizeInstitutionKey('Fidelity Investments Sahil', { orgDomain: 'www.fidelity.com' }),
+      'fidelity',
+    );
+    assert.equal(
+      normalizeInstitutionKey('Chase Bank Sahil', { orgDomain: 'www.chase.com' }),
+      'chase',
+    );
+    assert.equal(
+      normalizeInstitutionKey('American Express Monali', { orgDomain: 'www.americanexpress.com' }),
+      'amex',
+    );
+    assert.equal(
+      normalizeInstitutionKey('Apple Card (Updated Monthly)', { orgDomain: 'card.apple.com' }),
+      'apple card',
+    );
+    assert.equal(
+      inferAccountClassification('Apple Card (Updated Monthly)', 'Sahil', '', -78415).accountKind,
+      'liability',
+    );
+    assert.equal(
+      inferAccountClassification(
+        'Citibank Sahil',
+        'Citi Custom Cash® Card-4838 (4838)',
+        '',
+        -145986,
+      ).taxWrapper,
+      'credit_card',
+    );
+    assert.equal(
+      inferAccountClassification('Chase Bank Sahil', 'United Explorer (9882)', '', -1600)
+        .taxWrapper,
+      'credit_card',
+    );
+
+    // Simulate pre-existing duplicate canonical accounts from before last4+orgDomain fix:
+    // Account A: PDF Fidelity (****7434) linked to SnapTrade
+    // Account B: SimpleFIN "Fidelity Investments Sahil" / "Individual - TOD (7434)" with blank last4
+    const pdfAcct = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Fidelity (****7434)',
+      account_last4: '7434',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      source_kind: 'document',
+    });
+    const dupSfAcct = await db.upsertAccount({
+      institution: 'Fidelity Investments Sahil',
+      account_label: 'Individual - TOD (7434)',
+      account_last4: '',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:ACT-dup-7434',
+    });
+
+    const sfConn = (
+      await service.claimSimplefinToken({
+        label: 'SimpleFIN (Sahil)',
+        defaultOwner: 'user',
+        setupToken: 'valid-token',
+      })
+    ).connection;
+    // Point existing SimpleFIN provider account at the duplicate account (pre-fix state)
+    await db.upsertWealthProviderAccount({
+      connection_id: sfConn.id,
+      provider: 'simplefin',
+      external_account_id: 'ACT-dup-7434',
+      institution_name: 'Fidelity Investments Sahil',
+      account_name: 'Individual - TOD (7434)',
+      account_number_last4: '',
+      canonical_account_id: dupSfAcct.id,
+      sync_status: 'linked',
+      raw_balance_cents: 3064,
+    });
+
+    const stConn = await service.registerSnaptradeUser({
+      label: 'SnapTrade (Sahil)',
+      defaultOwner: 'user',
+    });
+    snapTrade.accounts = [
+      makeSnapTradeAccount({
+        id: 'st-7434',
+        institutionName: 'Fidelity',
+        name: 'Individual - TOD',
+        accountNumberLast4: '7434',
+        balanceCents: 3064,
+      }),
+    ];
+    snapTrade.balancesByAccount.set('st-7434', [
+      { currency: 'USD', cashCents: 3064, buyingPowerCents: 3064, totalCents: 3064 },
+    ]);
+    await service.syncConnection(stConn.id, 'manual');
+
+    // Now SimpleFIN re-syncs with extracted last4 "7434" and org.domain "www.fidelity.com"
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'ACT-dup-7434',
+          name: 'Individual - TOD (7434)',
+          accountNumberLast4: '7434',
+          org: {
+            id: 'www.fidelity.com',
+            name: 'Fidelity Investments Sahil',
+            domain: 'www.fidelity.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 3064,
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+    const res = await service.syncConnection(sfConn.id, 'scheduled');
+    assert.equal(res.status, 'success');
+
+    // Duplicate SimpleFIN account should be merged into pdfAcct and deactivated
+    const activeAccts = await db.listAccounts({ activeOnly: true });
+    assert.equal(
+      activeAccts.filter((a) => a.account_last4 === '7434').length,
+      1,
+      'Expected exactly one active canonical account for Fidelity 7434',
+    );
+    const deactivatedDup = await db.getAccount(dupSfAcct.id);
+    assert.equal(deactivatedDup?.is_active, false);
+
+    // Both SimpleFIN and SnapTrade provider accounts now point to pdfAcct
+    const links = await db.listWealthProviderAccounts({ canonicalAccountId: pdfAcct.id });
+    assert.deepEqual(links.map((l) => l.provider).sort(), ['simplefin', 'snaptrade']);
+  });
+
   it('auto-detects opposite-sign equal transfers within ±2 days across accounts while respecting user_edited', async () => {
     const { db, simpleFin, service } = makeService({
       now: () => new Date('2026-12-28T16:00:00Z'),

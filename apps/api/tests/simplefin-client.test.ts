@@ -373,6 +373,52 @@ describe('SimpleFinClient.fetchAccounts', () => {
     assert.equal(acct.holdings[1]!.costBasisCents, null);
   });
 
+  it('extracts accountNumberLast4 from SimpleFIN account names when extra account_number is absent', async () => {
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () =>
+        makeJsonResponse({
+          errors: [],
+          accounts: [
+            {
+              org: { domain: 'www.fidelity.com', name: 'Fidelity Investments Sahil' },
+              id: 'ACT-1',
+              name: 'Individual - TOD (7434)',
+              currency: 'USD',
+              balance: '30.64',
+            },
+            {
+              org: { domain: 'www.citi.com', name: 'Citibank Sahil' },
+              id: 'ACT-2',
+              name: 'Citi Custom Cash® Card-4838',
+              currency: 'USD',
+              balance: '-1459.86',
+            },
+            {
+              org: { domain: 'www.chase.com', name: 'Chase Bank Sahil' },
+              id: 'ACT-3',
+              name: 'Checking ****9156',
+              currency: 'USD',
+              balance: '7385.79',
+            },
+            {
+              org: { domain: 'card.apple.com', name: 'Apple Card (Updated Monthly)' },
+              id: 'ACT-4',
+              name: 'Sahil',
+              currency: 'USD',
+              balance: '-784.15',
+            },
+          ],
+        }),
+    });
+
+    const result = await client.fetchAccounts('https://key:secret@bridge.simplefin.org/simplefin');
+    assert.equal(result.accounts[0]!.accountNumberLast4, '7434');
+    assert.equal(result.accounts[1]!.accountNumberLast4, '4838');
+    assert.equal(result.accounts[2]!.accountNumberLast4, '9156');
+    assert.equal(result.accounts[3]!.accountNumberLast4, '');
+  });
+
   it('rejects responses exceeding maxResponseBytes via content-length and streaming chunks', async () => {
     const contentLengthClient = new SimpleFinClient({
       allowedHosts: ['bridge.simplefin.org'],

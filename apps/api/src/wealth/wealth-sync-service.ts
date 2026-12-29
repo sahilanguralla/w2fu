@@ -101,7 +101,60 @@ const INSTITUTION_ALIASES = new Map<string, string>([
   ['charles schwab', 'schwab'],
   ['bofa', 'bank of america'],
   ['american express', 'amex'],
+  ['citibank', 'citi'],
+  ['fidelity netbenefits', 'fidelity'],
+  ['netbenefits', 'fidelity'],
+  ['goldman sachs apple card', 'apple card'],
 ]);
+
+const INSTITUTION_DOMAIN_MAP = new Map<string, string>([
+  ['fidelity.com', 'fidelity'],
+  ['netbenefits.com', 'fidelity'],
+  ['chase.com', 'chase'],
+  ['citi.com', 'citi'],
+  ['citibank.com', 'citi'],
+  ['americanexpress.com', 'amex'],
+  ['amex.com', 'amex'],
+  ['card.apple.com', 'apple card'],
+  ['vanguard.com', 'vanguard'],
+  ['schwab.com', 'schwab'],
+  ['bankofamerica.com', 'bank of america'],
+  ['wellsfargo.com', 'wells fargo'],
+  ['capitalone.com', 'capital one'],
+  ['discover.com', 'discover'],
+  ['robinhood.com', 'robinhood'],
+  ['etrade.com', 'etrade'],
+  ['wealthfront.com', 'wealthfront'],
+  ['betterment.com', 'betterment'],
+  ['sofi.com', 'sofi'],
+  ['ally.com', 'ally'],
+  ['coinbase.com', 'coinbase'],
+  ['interactivebrokers.com', 'interactive brokers'],
+  ['ibkr.com', 'interactive brokers'],
+  ['marcus.com', 'marcus'],
+  ['shareworks.com', 'shareworks'],
+  ['solium.com', 'shareworks'],
+]);
+
+function normalizeInstitutionFromDomain(rawDomain: string | null | undefined): string {
+  if (typeof rawDomain !== 'string') return '';
+  const cleaned = rawDomain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/^www\./, '');
+  if (!cleaned) return '';
+  const direct = INSTITUTION_DOMAIN_MAP.get(cleaned);
+  if (direct) return direct;
+  const parts = cleaned.split('.');
+  if (parts.length >= 2) {
+    const root = parts.slice(-2).join('.');
+    const fromRoot = INSTITUTION_DOMAIN_MAP.get(root);
+    if (fromRoot) return fromRoot;
+  }
+  return '';
+}
 
 const TRANSFER_KEYWORD_RE =
   /\b(transfer|xfer|zelle|venmo|ach transfer|wire transfer|credit card payment|autopay|online payment|payment thank you|thank you - payment)\b/i;
@@ -176,9 +229,18 @@ export class WealthSyncError extends Error {
 /**
  * Normalize an institution name into a stable comparison key across aggregators.
  */
-export function normalizeInstitutionKey(raw: string): string {
-  const base = raw
+export function normalizeInstitutionKey(
+  raw: string,
+  opts?: { orgDomain?: string | null; ownerKeywords?: readonly string[] },
+): string {
+  const fromDomain = normalizeInstitutionFromDomain(opts?.orgDomain);
+  if (fromDomain) {
+    return fromDomain;
+  }
+
+  let base = raw
     .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -186,6 +248,29 @@ export function normalizeInstitutionKey(raw: string): string {
 
   if (!base) {
     return '';
+  }
+
+  // Strip custom household owner suffixes appended in aggregator labels
+  // (e.g. "Fidelity Investments Sahil", "American Express Monali").
+  if (opts?.ownerKeywords && opts.ownerKeywords.length > 0) {
+    const ownerTokens = opts.ownerKeywords
+      .map((kw) =>
+        kw
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim(),
+      )
+      .filter((kw) => kw.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    for (const token of ownerTokens) {
+      if (base.endsWith(` ${token}`)) {
+        const candidate = base.slice(0, -(token.length + 1)).trim();
+        if (candidate.length > 0) {
+          base = candidate;
+        }
+      }
+    }
   }
 
   let normalized = base.startsWith('the ') ? base.slice(4).trim() : base;
@@ -220,6 +305,7 @@ export function inferAccountClassification(
   institution: string,
   accountName: string,
   rawType: string,
+  rawBalanceCents?: number | null,
 ): { taxWrapper: TaxWrapper; accountKind: AccountKind; accountSubtype: AccountSubtype } {
   // Intentionally inspect account name + raw type separately from institution name
   // so terms like "Credit Union" do not trigger credit_card liability classification.
@@ -232,11 +318,16 @@ export function inferAccountClassification(
     rawTypeLower === 'credit' ||
     rawTypeLower === 'credit_card' ||
     rawTypeLower === 'cc' ||
-    /\b(credit card|creditcard|visa|mastercard|amex|sapphire|freedom|platinum card|gold card|double cash|venture card)\b/.test(
+    /\b(credit card|creditcard|visa|mastercard|amex|sapphire|freedom|platinum card|gold card|green card|blue cash|custom cash|double cash|venture card|united explorer|quicksilver|savor|active cash|autograph|everyday card)\b/.test(
       text,
     ) ||
     (/\bcredit\b/.test(text) && !/\bcredit union\b/.test(text)) ||
-    (instLower.includes('american express') && !/\b(checking|savings|hysa)\b/.test(text))
+    instLower.includes('apple card') ||
+    (instLower.includes('american express') && !/\b(checking|savings|hysa)\b/.test(text)) ||
+    (typeof rawBalanceCents === 'number' &&
+      rawBalanceCents < 0 &&
+      (/\bcard\b/.test(text) || /\bexplorer\b/.test(text)) &&
+      !/\b(debit|checking|savings)\b/.test(text))
   ) {
     return { taxWrapper: 'credit_card', accountKind: 'liability', accountSubtype: 'credit_card' };
   }
@@ -1135,6 +1226,7 @@ export class WealthSyncService implements WealthSyncServicePort {
         existingPa.institution_name,
         existingPa.account_name,
         existingPa.account_type_raw,
+        existingPa.raw_balance_cents,
       );
       const labelSuffix = existingPa.account_number_last4
         ? ` (****${existingPa.account_number_last4})`
@@ -1156,13 +1248,26 @@ export class WealthSyncService implements WealthSyncServicePort {
         is_active: true,
       });
 
-      const updatedPa = await this.db.updateWealthProviderAccountLink(existingPa.id, {
+      const updatedPa = await this.db.upsertWealthProviderAccount({
+        connection_id: existingPa.connection_id,
+        provider: existingPa.provider,
+        external_account_id: existingPa.external_account_id,
+        institution_name: existingPa.institution_name,
+        account_name: existingPa.account_name,
+        account_number_last4: existingPa.account_number_last4,
+        account_type_raw: existingPa.account_type_raw,
+        currency: existingPa.currency,
         canonical_account_id: createdAccount.id,
         sync_status: 'linked',
+        raw_balance_cents: existingPa.raw_balance_cents,
+        available_balance_cents: existingPa.available_balance_cents,
+        balance_as_of: existingPa.balance_as_of,
+        last_synced_at: existingPa.last_synced_at,
+        metadata_json: {
+          ...(existingPa.metadata_json ?? {}),
+          user_detached: true,
+        },
       });
-      if (!updatedPa) {
-        throw new WealthSyncError('Provider account not found', 404);
-      }
       await this.maybeWriteInitialSnapshotForLinkedAccount(updatedPa, createdAccount);
       return { providerAccount: updatedPa, canonicalAccount: createdAccount };
     }
@@ -1231,6 +1336,30 @@ export class WealthSyncService implements WealthSyncServicePort {
     return out;
   }
 
+  private async getHouseholdOwnerKeywords(): Promise<string[]> {
+    try {
+      const settings = await this.db.getHouseholdSettings();
+      const keywords: string[] = [];
+      for (const role of ['user', 'spouse', 'joint'] as const) {
+        const entry = settings.owners?.[role];
+        if (!entry) continue;
+        if (typeof entry.display_name === 'string' && entry.display_name.trim()) {
+          keywords.push(entry.display_name.trim());
+        }
+        if (Array.isArray(entry.keywords)) {
+          for (const kw of entry.keywords) {
+            if (typeof kw === 'string' && kw.trim()) {
+              keywords.push(kw.trim());
+            }
+          }
+        }
+      }
+      return keywords;
+    } catch {
+      return [];
+    }
+  }
+
   private async resolveOrLinkProviderAccount(
     connection: WealthConnectionRecord,
     desc: RemoteAccountDescriptor,
@@ -1240,11 +1369,23 @@ export class WealthSyncService implements WealthSyncServicePort {
     canonicalAccount: AccountRecord | null;
     isPendingReview: boolean;
   }> {
-    const connLinks = await this.db.listWealthProviderAccounts({ connectionId: connection.id });
+    const [connLinks, ownerKeywords] = await Promise.all([
+      this.db.listWealthProviderAccounts({ connectionId: connection.id }),
+      this.getHouseholdOwnerKeywords(),
+    ]);
     const existing = connLinks.find((pa) => pa.external_account_id === desc.externalAccountId);
+    const orgDomain =
+      typeof desc.metadataJson.org_domain === 'string' ? desc.metadataJson.org_domain : null;
+    const normInst = normalizeInstitutionKey(desc.institutionName, { orgDomain, ownerKeywords });
+    const remoteCurrency = desc.currency.toUpperCase();
 
     if (existing) {
-      const updated = await this.db.upsertWealthProviderAccount({
+      const preservedUserDetached = existing.metadata_json?.user_detached === true;
+      const mergedMeta: Record<string, unknown> = preservedUserDetached
+        ? { ...desc.metadataJson, user_detached: true }
+        : desc.metadataJson;
+
+      let updated = await this.db.upsertWealthProviderAccount({
         connection_id: connection.id,
         provider: connection.provider,
         external_account_id: desc.externalAccountId,
@@ -1252,14 +1393,14 @@ export class WealthSyncService implements WealthSyncServicePort {
         account_name: desc.accountName,
         account_number_last4: desc.accountNumberLast4,
         account_type_raw: desc.accountTypeRaw,
-        currency: desc.currency,
+        currency: remoteCurrency,
         canonical_account_id: existing.canonical_account_id,
         sync_status: existing.sync_status,
         raw_balance_cents: desc.rawBalanceCents,
         available_balance_cents: desc.availableBalanceCents,
         balance_as_of: desc.balanceAsOfIso,
         last_synced_at: syncedAtIso,
-        metadata_json: desc.metadataJson,
+        metadata_json: mergedMeta,
       });
 
       if (updated.sync_status !== 'linked' || updated.canonical_account_id === null) {
@@ -1269,6 +1410,74 @@ export class WealthSyncService implements WealthSyncServicePort {
           isPendingReview: updated.sync_status === 'pending_review',
         };
       }
+
+      // Self-heal previously duplicated canonical accounts (e.g. SimpleFIN created a separate
+      // account before last4/org_domain extraction existed, while SnapTrade or PDF holds the
+      // canonical account with matching institution + last4 + owner + currency).
+      if (!preservedUserDetached && normInst && desc.accountNumberLast4) {
+        const currentCanonical = await this.db.getAccount(updated.canonical_account_id);
+        const currentLinks = await this.db.listWealthProviderAccounts({
+          canonicalAccountId: updated.canonical_account_id,
+        });
+        const activeCurrentLinks = currentLinks.filter((l) => l.sync_status === 'linked');
+        if (
+          currentCanonical &&
+          currentCanonical.source_kind === connection.provider &&
+          activeCurrentLinks.length === 1
+        ) {
+          const allActive = await this.db.listAccounts({ activeOnly: true });
+          const allLinks = await this.db.listWealthProviderAccounts();
+          const linkedProviderCountByAcct = new Map<number, number>();
+          for (const link of allLinks) {
+            if (link.sync_status === 'linked' && link.canonical_account_id !== null) {
+              linkedProviderCountByAcct.set(
+                link.canonical_account_id,
+                (linkedProviderCountByAcct.get(link.canonical_account_id) ?? 0) + 1,
+              );
+            }
+          }
+          const dupTargets = allActive.filter((acc) => {
+            if (acc.id === currentCanonical.id) return false;
+            if (normalizeInstitutionKey(acc.institution, { ownerKeywords }) !== normInst) {
+              return false;
+            }
+            if (acc.account_last4 !== desc.accountNumberLast4) return false;
+            if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
+            return (
+              acc.owner === connection.default_owner ||
+              acc.owner === 'joint' ||
+              connection.default_owner === 'joint'
+            );
+          });
+          dupTargets.sort((a, b) => {
+            const aDocOrSnap =
+              a.source_kind === 'document' || a.source_kind === 'snaptrade' ? 0 : 1;
+            const bDocOrSnap =
+              b.source_kind === 'document' || b.source_kind === 'snaptrade' ? 0 : 1;
+            if (aDocOrSnap !== bDocOrSnap) return aDocOrSnap - bDocOrSnap;
+            const aLinks = linkedProviderCountByAcct.get(a.id) ?? 0;
+            const bLinks = linkedProviderCountByAcct.get(b.id) ?? 0;
+            if (aLinks !== bLinks) return bLinks - aLinks;
+            return a.id - b.id;
+          });
+
+          const mergeTarget = dupTargets[0];
+          if (mergeTarget) {
+            await this.db.mergeCanonicalAccounts(currentCanonical.id, mergeTarget.id);
+            const refreshedPa = await this.db.getWealthProviderAccount(updated.id);
+            if (refreshedPa) {
+              updated = refreshedPa;
+            }
+            const freshTarget = (await this.db.getAccount(mergeTarget.id)) ?? mergeTarget;
+            return {
+              providerAccount: updated,
+              canonicalAccount: freshTarget,
+              isPendingReview: false,
+            };
+          }
+        }
+      }
+
       const canonical = await this.db.getAccount(updated.canonical_account_id);
       return {
         providerAccount: updated,
@@ -1278,13 +1487,12 @@ export class WealthSyncService implements WealthSyncServicePort {
     }
 
     const activeAccounts = await this.db.listAccounts({ activeOnly: true });
-    const normInst = normalizeInstitutionKey(desc.institutionName);
     const classification = inferAccountClassification(
       desc.institutionName,
       desc.accountName,
       desc.accountTypeRaw,
+      desc.rawBalanceCents,
     );
-    const remoteCurrency = desc.currency.toUpperCase();
     const signedRemoteBalance =
       desc.rawBalanceCents !== null
         ? normalizeSignedCents(desc.rawBalanceCents, classification.accountKind === 'liability')
@@ -1293,7 +1501,7 @@ export class WealthSyncService implements WealthSyncServicePort {
     // 1. Exact auto-link: normalized institution + non-empty last4 + compatible owner + currency
     if (normInst && desc.accountNumberLast4) {
       const exactCandidates = activeAccounts.filter((acc) => {
-        if (normalizeInstitutionKey(acc.institution) !== normInst) return false;
+        if (normalizeInstitutionKey(acc.institution, { ownerKeywords }) !== normInst) return false;
         if (acc.account_last4 !== desc.accountNumberLast4) return false;
         if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
         return (
@@ -1338,7 +1546,7 @@ export class WealthSyncService implements WealthSyncServicePort {
       const sameInstOwner = activeAccounts.filter(
         (acc) =>
           (!desc.accountNumberLast4 || !acc.account_last4) &&
-          normalizeInstitutionKey(acc.institution) === normInst &&
+          normalizeInstitutionKey(acc.institution, { ownerKeywords }) === normInst &&
           acc.owner === connection.default_owner &&
           (acc.currency ?? 'USD').toUpperCase() === remoteCurrency,
       );

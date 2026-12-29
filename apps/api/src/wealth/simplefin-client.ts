@@ -461,6 +461,25 @@ function extractAccountLast4(
       }
     }
   }
+
+  // SimpleFIN Bridge commonly embeds trailing last-4 digits inside account.name,
+  // e.g. "Individual - TOD (7434)", "Citi Custom Cash® Card-4838", "Checking ****9156".
+  const name = optionalTrimmedString(rawAccount.name);
+  if (name) {
+    const parenMatch = /\((\d{4})\)\s*$/.exec(name);
+    if (parenMatch?.[1]) {
+      return parenMatch[1];
+    }
+    const maskedMatch = /(?:\*{2,}|x{2,}|•{2,})(\d{4})\b/i.exec(name);
+    if (maskedMatch?.[1]) {
+      return maskedMatch[1];
+    }
+    const dashMatch = /-(\d{4})\s*$/.exec(name);
+    if (dashMatch?.[1]) {
+      return dashMatch[1];
+    }
+  }
+
   return '';
 }
 
