@@ -17,6 +17,10 @@ export const EXCLUDED_WRAPPERS: ReadonlySet<string> = new Set([
   'roth',
   '529',
   'credit_card',
+  'real_estate',
+  'loan_mortgage',
+  'other_asset',
+  'other_liability',
 ]);
 
 export const EXCLUDED_DOC_CATEGORIES: ReadonlySet<string> = new Set([

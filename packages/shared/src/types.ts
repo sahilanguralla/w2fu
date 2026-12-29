@@ -3,7 +3,32 @@
 export type OwnerRole = 'user' | 'spouse' | 'joint';
 export type GrantOwnerRole = 'user' | 'spouse';
 export type TaxWrapper =
-  'taxable' | 'hsa' | 'tax_deferred_401k_ira' | 'roth' | '529' | 'credit_card';
+  | 'taxable'
+  | 'hsa'
+  | 'tax_deferred_401k_ira'
+  | 'roth'
+  | '529'
+  | 'credit_card'
+  | 'real_estate'
+  | 'loan_mortgage'
+  | 'other_asset'
+  | 'other_liability';
+export type AccountKind = 'asset' | 'liability';
+export type AccountSubtype =
+  | 'checking'
+  | 'savings'
+  | 'money_market'
+  | 'brokerage'
+  | 'retirement'
+  | 'hsa'
+  | '529'
+  | 'credit_card'
+  | 'mortgage'
+  | 'loan'
+  | 'real_estate'
+  | 'general';
+export type AccountSourceKind = 'document' | 'simplefin' | 'snaptrade' | 'manual';
+export type SourcePriority = 'snaptrade_first' | 'simplefin_first' | 'manual_only';
 export type FilingStatus = 'mfj' | 'single' | 'mfs' | 'hoh';
 export type DocumentSource = 'nextcloud' | 'ui_upload';
 export type DocumentStatus =
@@ -449,6 +474,15 @@ export interface AccountRecord {
   plan_number: string;
   is_active: boolean;
   assumptions_json: Record<string, unknown>;
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  disambiguator?: string;
+  source_kind?: AccountSourceKind;
+  include_in_net_worth?: boolean;
+  currency?: string;
+  balance_source_priority?: SourcePriority;
+  holdings_source_priority?: SourcePriority;
+  transactions_source_priority?: SourcePriority;
   created_at: string;
   updated_at: string;
 }
@@ -1256,4 +1290,352 @@ export interface WithholdingPlanResponse {
   rsu_projection: RsuYearProjection;
   state_summary: StateResolution;
   household_settings: HouseholdSettings;
+}
+
+// --- Total Wealth Monitoring ---
+export type WealthProvider = 'simplefin' | 'snaptrade';
+export type WealthDataSource = 'simplefin' | 'snaptrade' | 'manual';
+export type WealthPeriod = '1D' | '1W' | '1M' | '1Y';
+export type WealthOwnerScope = 'overall' | 'user' | 'spouse' | 'joint';
+export type HistoryCoverage = 'full' | 'partial' | 'none';
+export type CostBasisMode = 'auto' | 'per_share' | 'total' | 'manual' | 'unavailable';
+export type WealthTxType =
+  'income' | 'expense' | 'dividend' | 'interest' | 'trade' | 'tax' | 'transfer' | 'other';
+export type ProviderAccountSyncStatus = 'linked' | 'ignored' | 'pending_review';
+export type WealthConnectionStatus = 'active' | 'error' | 'disabled';
+export type WealthSyncTrigger = 'scheduled' | 'manual';
+export type WealthSyncStatus = 'running' | 'success' | 'partial' | 'error';
+
+export interface WealthConnectionRecord {
+  id: number;
+  provider: WealthProvider;
+  label: string;
+  default_owner: OwnerRole;
+  status: WealthConnectionStatus;
+  external_user_id: string | null;
+  last_synced_at: string | null;
+  last_error: string | null;
+  requests_today_count: number;
+  requests_today_date: string | null;
+  daily_request_limit?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WealthProviderAccountRecord {
+  id: number;
+  connection_id: number;
+  provider: WealthProvider;
+  external_account_id: string;
+  institution_name: string;
+  account_name: string;
+  account_number_last4: string;
+  account_type_raw: string;
+  currency: string;
+  canonical_account_id: number | null;
+  sync_status: ProviderAccountSyncStatus;
+  raw_balance_cents: number | null;
+  available_balance_cents: number | null;
+  balance_as_of: string | null;
+  last_synced_at: string | null;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WealthBalanceSnapshotRecord {
+  id: number;
+  account_id: number;
+  snapshot_date: string;
+  balance_cents: number;
+  available_balance_cents: number | null;
+  source: WealthDataSource;
+  captured_at: string;
+}
+
+export interface WealthHoldingRecord {
+  id: number;
+  account_id: number;
+  source: WealthDataSource;
+  external_holding_key: string;
+  symbol: string;
+  security_name: string;
+  asset_type: string;
+  currency: string;
+  shares: string;
+  market_price_cents: number | null;
+  market_value_cents: number;
+  raw_cost_basis_cents: number | null;
+  cost_basis_total_cents: number | null;
+  cost_basis_per_share_cents: number | null;
+  cost_basis_mode: CostBasisMode;
+  cost_basis_needs_review: boolean;
+  as_of: string | null;
+  updated_at: string;
+}
+
+export interface WealthHoldingSnapshotRecord {
+  id: number;
+  account_id: number;
+  snapshot_date: string;
+  holding_key: string;
+  symbol: string;
+  shares: string;
+  market_value_cents: number;
+  cost_basis_total_cents: number | null;
+}
+
+export interface WealthTransactionRecord {
+  id: number;
+  account_id: number;
+  provider: WealthDataSource;
+  external_tx_id: string;
+  posted_date: string;
+  transacted_at: string | null;
+  amount_cents: number;
+  currency: string;
+  payee: string;
+  description: string;
+  tx_type: WealthTxType;
+  is_pending: boolean;
+  is_transfer: boolean;
+  user_edited: boolean;
+  tag: string;
+  raw_metadata_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WealthSyncRunRecord {
+  id: number;
+  connection_id: number | null;
+  provider: WealthProvider | 'all';
+  trigger: WealthSyncTrigger;
+  status: WealthSyncStatus;
+  stats_json: Record<string, unknown>;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface StockPeriodReturnRecord {
+  ticker: string;
+  current_price_cents: number | null;
+  currency: string;
+  as_of_date: string | null;
+  change_1d_cents: number | null;
+  change_1d_pct: number | null;
+  change_1w_cents: number | null;
+  change_1w_pct: number | null;
+  change_1m_cents: number | null;
+  change_1m_pct: number | null;
+  change_1y_cents: number | null;
+  change_1y_pct: number | null;
+  reference_prices?: Partial<Record<WealthPeriod, number | null>>;
+  source: 'yahoo' | 'cache' | 'unavailable';
+  fetched_at: string | null;
+}
+
+export interface StockHistoricalPoint {
+  date: string;
+  close_cents: number;
+}
+
+export interface StockHistoricalSeriesRecord {
+  ticker: string;
+  currency: string;
+  points: StockHistoricalPoint[];
+  fetched_at: string;
+  source: string;
+}
+
+export interface WealthTrendPoint {
+  date: string;
+  net_worth_cents: number;
+  assets_cents: number;
+  liabilities_cents: number;
+  rsu_after_tax_cents?: number;
+  unpaid_tax_cents?: number;
+}
+
+export interface WealthIndividualBreakdown {
+  owner: OwnerRole;
+  display_name: string;
+  net_worth_cents: number;
+  assets_cents: number;
+  liabilities_cents: number;
+  delta_cents: number | null;
+  delta_pct: number | null;
+  coverage: HistoryCoverage;
+  baseline_date: string | null;
+  rsu_after_tax_cents: number;
+  unpaid_tax_cents: number;
+}
+
+export interface WealthRsuOverlaySummary {
+  included: boolean;
+  after_tax_rsu_value_cents: number;
+  gross_rsu_value_cents: number;
+  estimated_rsu_tax_cents: number;
+  unvested_shares_count: string;
+}
+
+export interface WealthTaxOverlaySummary {
+  included: boolean;
+  tax_year: number;
+  unpaid_tax_cents: number;
+  annual_accrued_tax_cents: number;
+  ytd_withholding_cents: number;
+  estimated_payments_cents: number;
+}
+
+export interface WealthLiquidCashSummary {
+  liquid_cash_cents: number;
+  checking_savings_mm_cents: number;
+  brokerage_cash_sweep_cents: number;
+  estimated_unpaid_tax_cents: number;
+  net_cash_after_tax_cents: number;
+  coverage_ratio: number | null;
+}
+
+export interface WealthWrapperAllocationItem {
+  tax_wrapper: TaxWrapper;
+  label: string;
+  total_cents: number;
+  share_pct: number;
+  account_count: number;
+}
+
+export interface WealthAccountTreeItem {
+  account: AccountRecord;
+  balance_cents: number;
+  available_balance_cents: number | null;
+  delta_cents: number | null;
+  delta_pct: number | null;
+  coverage: HistoryCoverage;
+  baseline_date: string | null;
+  last_snapshot_date: string | null;
+  sources: WealthDataSource[];
+  holdings_count: number;
+}
+
+export interface WealthNonUsdAccountSummary {
+  account_id: number;
+  account_label: string;
+  currency: string;
+  balance_cents: number;
+}
+
+export interface WealthSyncFreshness {
+  last_synced_at: string | null;
+  latest_run: WealthSyncRunRecord | null;
+  has_errors: boolean;
+  warnings: string[];
+}
+
+export interface WealthOverviewResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  period: WealthPeriod;
+  include_rsu: boolean;
+  include_tax: boolean;
+  tax_year: number;
+  account_id: number | null;
+  as_of_date: string;
+  net_worth_cents: number;
+  assets_cents: number;
+  liabilities_cents: number;
+  delta_cents: number | null;
+  delta_pct: number | null;
+  coverage: HistoryCoverage;
+  baseline_date: string | null;
+  trend: WealthTrendPoint[];
+  individuals: Record<OwnerRole, WealthIndividualBreakdown>;
+  rsu_overlay: WealthRsuOverlaySummary;
+  tax_overlay: WealthTaxOverlaySummary;
+  liquid_cash_vs_tax: WealthLiquidCashSummary;
+  wrapper_allocation: WealthWrapperAllocationItem[];
+  accounts: WealthAccountTreeItem[];
+  pending_review_count: number;
+  non_usd_excluded_summary: WealthNonUsdAccountSummary[];
+  sync_freshness: WealthSyncFreshness;
+}
+
+export interface WealthHoldingDetail extends WealthHoldingRecord {
+  account_label: string;
+  account_owner: OwnerRole;
+  tax_wrapper: TaxWrapper;
+  ownership_multiplier: number;
+  effective_shares: string;
+  effective_market_value_cents: number;
+  effective_cost_basis_total_cents: number | null;
+  unrealized_gain_cents: number | null;
+  unrealized_gain_pct: number | null;
+  period_delta_cents: number | null;
+  period_delta_pct: number | null;
+  price_source: 'yahoo' | 'snapshot' | 'manual' | 'unavailable';
+}
+
+export interface WealthHoldingsResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  period: WealthPeriod;
+  account_id: number | null;
+  total_market_value_cents: number;
+  total_cost_basis_cents: number | null;
+  total_unrealized_gain_cents: number | null;
+  total_unrealized_gain_pct: number | null;
+  period_delta_cents: number | null;
+  period_delta_pct: number | null;
+  needs_review_count: number;
+  non_usd_excluded_count: number;
+  holdings: WealthHoldingDetail[];
+}
+
+export interface WealthTransactionItem extends WealthTransactionRecord {
+  account_label: string;
+  account_owner: OwnerRole;
+  tax_wrapper: TaxWrapper;
+}
+
+export interface WealthTransactionsResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  period: WealthPeriod;
+  account_id: number | null;
+  inflows_cents: number;
+  outflows_cents: number;
+  net_cash_flow_cents: number;
+  total_count: number;
+  limit: number;
+  offset: number;
+  transactions: WealthTransactionItem[];
+}
+
+export interface WealthProviderAccountWithAccount extends WealthProviderAccountRecord {
+  canonical_account?: AccountRecord | null;
+}
+
+export interface WealthConnectionsResponse {
+  wealth_sync_enabled: boolean;
+  encryption_key_configured: boolean;
+  snaptrade_configured: boolean;
+  simplefin_allowed_hosts: string[];
+  simplefin_daily_limit: number;
+  connections: WealthConnectionRecord[];
+  provider_accounts: WealthProviderAccountWithAccount[];
+  recent_sync_runs: WealthSyncRunRecord[];
+  pending_review_count: number;
+}
+
+export interface WealthSyncResult {
+  runs: WealthSyncRunRecord[];
+  status: 'success' | 'partial' | 'error';
+  accounts_synced: number;
+  snapshots_written: number;
+  holdings_synced: number;
+  transactions_synced: number;
+  pending_review_count: number;
+  warnings: string[];
+  errors: { connection_id: number; provider: WealthProvider; error: string }[];
 }

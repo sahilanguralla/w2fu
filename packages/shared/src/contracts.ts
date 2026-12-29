@@ -25,9 +25,19 @@ import type {
   ParseStatus,
   PdfTable,
   ReconciliationStatus,
+  StockHistoricalSeriesRecord,
+  StockPeriodReturnRecord,
   StockQuoteRecord,
   SyncRunResult,
   TaxWrapper,
+  WealthConnectionRecord,
+  WealthHoldingsResponse,
+  WealthOwnerScope,
+  WealthOverviewResponse,
+  WealthPeriod,
+  WealthProviderAccountRecord,
+  WealthSyncResult,
+  WealthTransactionsResponse,
 } from './types.js';
 
 export interface AppConfig {
@@ -57,6 +67,14 @@ export interface AppConfig {
   readonly appOrigin: string;
   readonly stockPriceEnabled?: boolean;
   readonly autoMigrateOnStartup?: boolean;
+  readonly wealthSyncEnabled?: boolean;
+  readonly wealthEncryptionKey?: string | null;
+  readonly simplefinAllowedHosts?: string[];
+  readonly simplefinSyncIntervalSeconds?: number;
+  readonly snaptradeClientId?: string | null;
+  readonly snaptradeConsumerKey?: string | null;
+  readonly snaptradeSyncIntervalSeconds?: number;
+  readonly snaptradeBaseUrl?: string;
 }
 
 export interface StockPriceServicePort {
@@ -73,6 +91,14 @@ export interface StockPriceServicePort {
     quotes: Record<string, StockQuoteRecord>;
     errors: { ticker: string; error: string }[];
   }>;
+  getPeriodReturns?(
+    tickers: string[],
+    opts?: { forceRefresh?: boolean },
+  ): Promise<Record<string, StockPeriodReturnRecord>>;
+  getHistoricalSeries?(
+    tickers: string[],
+    opts?: { forceRefresh?: boolean },
+  ): Promise<Record<string, StockHistoricalSeriesRecord>>;
 }
 
 export interface RemotePdfEntry {
@@ -248,3 +274,75 @@ export type ReconcileFn = (
   lineItems: LineItemRecord[],
   accountsById: Map<number, AccountRecord> | Record<number, AccountRecord>,
 ) => ReconciliationReport;
+
+export interface WealthSyncServicePort {
+  claimSimplefinToken(opts: {
+    label: string;
+    defaultOwner: OwnerRole;
+    setupToken: string;
+  }): Promise<{ connection: WealthConnectionRecord; syncResult: WealthSyncResult }>;
+  registerSnaptradeUser(opts: {
+    label: string;
+    defaultOwner: OwnerRole;
+  }): Promise<WealthConnectionRecord>;
+  createSnaptradePortalUrl(
+    connectionId: number,
+    opts?: { customRedirect?: string },
+  ): Promise<{ redirectUrl: string }>;
+  deleteConnection(
+    connectionId: number,
+    opts?: { forceLocalDelete?: boolean },
+  ): Promise<{ deleted: boolean; upstreamDeleted: boolean }>;
+  linkProviderAccount(
+    providerAccountId: number,
+    opts: {
+      action: 'link_existing' | 'create_new' | 'ignore';
+      canonicalAccountId?: number | null;
+      confirmMerge?: boolean;
+    },
+  ): Promise<{
+    providerAccount: WealthProviderAccountRecord;
+    canonicalAccount: AccountRecord | null;
+  }>;
+  syncAll(opts?: {
+    connectionId?: number;
+    trigger?: 'scheduled' | 'manual';
+  }): Promise<WealthSyncResult>;
+  runBackgroundLoop(signal: AbortSignal): Promise<void>;
+}
+
+export interface WealthOverviewQuery {
+  owner?: WealthOwnerScope;
+  includeHalfJoint?: boolean;
+  period?: WealthPeriod;
+  includeRsu?: boolean;
+  includeTax?: boolean;
+  taxYear?: number;
+  accountId?: number | null;
+}
+
+export interface WealthHoldingsQuery {
+  owner?: WealthOwnerScope;
+  includeHalfJoint?: boolean;
+  period?: WealthPeriod;
+  accountId?: number | null;
+  sort?: string;
+}
+
+export interface WealthTransactionsQuery {
+  owner?: WealthOwnerScope;
+  includeHalfJoint?: boolean;
+  period?: WealthPeriod;
+  accountId?: number | null;
+  q?: string;
+  includeTransfers?: boolean;
+  includeTrades?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface WealthAnalyticsServicePort {
+  getOverview(query?: WealthOverviewQuery): Promise<WealthOverviewResponse>;
+  getHoldings(query?: WealthHoldingsQuery): Promise<WealthHoldingsResponse>;
+  getTransactions(query?: WealthTransactionsQuery): Promise<WealthTransactionsResponse>;
+}

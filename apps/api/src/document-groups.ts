@@ -70,7 +70,16 @@ const NON_TAXABLE_DOC_CATEGORIES = new Set([
   'plan_529',
   'credit_card',
 ]);
-const NON_TAXABLE_WRAPPERS = new Set(['tax_deferred_401k_ira', 'roth', '529', 'credit_card']);
+const NON_TAXABLE_WRAPPERS = new Set([
+  'tax_deferred_401k_ira',
+  'roth',
+  '529',
+  'credit_card',
+  'real_estate',
+  'loan_mortgage',
+  'other_asset',
+  'other_liability',
+]);
 const YEAR_END_1099_CATEGORIES = new Set([
   'form_1099_int',
   'form_1099_div',
