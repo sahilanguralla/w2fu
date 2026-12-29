@@ -17,7 +17,7 @@ import type {
 import type { ActiveSessionRecord, DatabasePort } from './types/db.js';
 import { AccountRegistry } from './account-registry.js';
 import { AutoFiler } from './auto-filer.js';
-import { loadConfig } from './config.js';
+import { DEFAULT_SIMPLEFIN_ALLOWED_HOSTS, loadConfig } from './config.js';
 import {
   loadMigrateConfig,
   runDatabaseMigration,
@@ -294,7 +294,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
 
   const allowHttpWealthForTests = (process.env.ALLOW_HTTP_WEALTH_FOR_TESTS ?? '').trim() === '1';
   const simpleFinClient = new SimpleFinClient({
-    allowedHosts: opts.config.simplefinAllowedHosts ?? ['bridge.simplefin.org'],
+    allowedHosts: opts.config.simplefinAllowedHosts ?? [...DEFAULT_SIMPLEFIN_ALLOWED_HOSTS],
     allowHttpForTests: allowHttpWealthForTests,
   });
   const snapTradeClient =

@@ -744,8 +744,13 @@ export default function IntegrationsSection({
                 >
                   <Typography variant="caption" color="text.secondary">
                     Tokens are exchanged server-side against{' '}
-                    {(data?.simplefin_allowed_hosts ?? ['bridge.simplefin.org']).join(', ')},
-                    encrypted with AES-256-GCM, and cleared from this form immediately on submit.
+                    {(
+                      data?.simplefin_allowed_hosts ?? [
+                        'bridge.simplefin.org',
+                        'beta-bridge.simplefin.org',
+                      ]
+                    ).join(', ')}
+                    , encrypted with AES-256-GCM, and cleared from this form immediately on submit.
                   </Typography>
                   <Button
                     type="submit"

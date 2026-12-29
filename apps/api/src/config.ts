@@ -4,6 +4,11 @@ import { parseEncryptionKey } from './crypto-secrets.js';
 
 export type { AppConfig };
 
+export const DEFAULT_SIMPLEFIN_ALLOWED_HOSTS: readonly string[] = [
+  'bridge.simplefin.org',
+  'beta-bridge.simplefin.org',
+];
+
 const SAFE_UNQUOTE_RE = /(%[0-9A-Fa-f]{2})+/g;
 
 function safeDecodeURIComponent(raw: string): string {
@@ -234,9 +239,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     parseEncryptionKey(rawWealthKey);
     wealthEncryptionKey = rawWealthKey;
   }
-  const simplefinAllowedHosts = parseAllowedHosts(env.SIMPLEFIN_ALLOWED_HOSTS, [
-    'bridge.simplefin.org',
-  ]);
+  const simplefinAllowedHosts = parseAllowedHosts(
+    env.SIMPLEFIN_ALLOWED_HOSTS,
+    DEFAULT_SIMPLEFIN_ALLOWED_HOSTS,
+  );
   const simplefinSyncIntervalSeconds = parseIntStrict(
     env.SIMPLEFIN_SYNC_INTERVAL_SECONDS,
     21600,

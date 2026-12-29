@@ -34,6 +34,7 @@ import {
   type SimpleFinTransactionPayload,
 } from './simplefin-client.js';
 import {
+  isSnapTradePersonalKeyError,
   SnapTradeConfigError,
   SnapTradeUpstreamError,
   type SnapTradeAccountPayload,
@@ -44,6 +45,8 @@ import {
 
 export const SIMPLEFIN_DAILY_REQUEST_LIMIT = 20;
 export const SIMPLEFIN_MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
+const SNAPTRADE_PERSONAL_EXTERNAL_USER_ID = 'personal';
+const SNAPTRADE_PERSONAL_SECRET_SENTINEL = '__snaptrade_personal_key__';
 const INITIAL_LOOKBACK_DAYS = 90;
 const INCREMENTAL_LOOKBACK_DAYS = 14;
 const TRANSFER_MATCH_WINDOW_DAYS = 2;
@@ -118,25 +121,28 @@ export interface SimpleFinClientLike {
 export interface SnapTradeClientLike {
   registerUser(userId: string): Promise<{ userId: string; userSecret: string }>;
   createConnectionPortalUrl(
-    userId: string,
-    userSecret: string,
+    userId?: string | null,
+    userSecret?: string | null,
     opts?: { customRedirect?: string },
   ): Promise<string>;
   deleteUser(userId: string): Promise<{ deleted: boolean; alreadyMissing: boolean }>;
-  listAccounts(userId: string, userSecret: string): Promise<SnapTradeAccountPayload[]>;
+  listAccounts(
+    userId?: string | null,
+    userSecret?: string | null,
+  ): Promise<SnapTradeAccountPayload[]>;
   getAccountBalances(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradeBalancePayload[]>;
   getAccountPositions(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradePositionPayload[]>;
   getAccountActivities(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
     opts?: { startDate?: string; endDate?: string },
   ): Promise<SnapTradeActivityPayload[]>;
@@ -899,28 +905,65 @@ export class WealthSyncService implements WealthSyncServicePort {
     this.assertValidOwner(opts.defaultOwner);
 
     const proposedUserId = `w2fu-${opts.defaultOwner}-${randomUUID().slice(0, 8)}`;
-    let registered: { userId: string; userSecret: string };
+    let externalUserId: string;
+    let secretPlaintext: string;
     try {
-      registered = await this.snapTradeClient.registerUser(proposedUserId);
+      const registered = await this.snapTradeClient.registerUser(proposedUserId);
+      externalUserId = registered.userId;
+      secretPlaintext = registered.userSecret;
     } catch (err) {
-      const msg = this.sanitize(err instanceof Error ? err.message : String(err));
-      if (err instanceof SnapTradeConfigError) {
-        throw new WealthSyncError(msg, 503);
-      }
-      if (err instanceof SnapTradeUpstreamError) {
+      if (isSnapTradePersonalKeyError(err)) {
+        // Personal SnapTrade keys already have a user bound to the API key;
+        // verify credentials with a Personal-mode listAccounts call before persisting.
+        try {
+          await this.snapTradeClient.listAccounts(null, null);
+        } catch (verifyErr) {
+          const msg = this.sanitize(
+            verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+          );
+          if (verifyErr instanceof SnapTradeConfigError) {
+            throw new WealthSyncError(msg, 503);
+          }
+          throw new WealthSyncError(msg, 502);
+        }
+        externalUserId = SNAPTRADE_PERSONAL_EXTERNAL_USER_ID;
+        secretPlaintext = SNAPTRADE_PERSONAL_SECRET_SENTINEL;
+      } else {
+        const msg = this.sanitize(err instanceof Error ? err.message : String(err));
+        if (err instanceof SnapTradeConfigError) {
+          throw new WealthSyncError(msg, 503);
+        }
+        if (err instanceof SnapTradeUpstreamError) {
+          throw new WealthSyncError(msg, 502);
+        }
         throw new WealthSyncError(msg, 502);
       }
-      throw new WealthSyncError(msg, 502);
     }
 
     return this.persistConnectionWithEncryptedSecret({
       provider: 'snaptrade',
       label,
       defaultOwner: opts.defaultOwner,
-      externalUserId: registered.userId,
-      secretPlaintext: registered.userSecret,
+      externalUserId,
+      secretPlaintext,
       key,
     });
+  }
+
+  private resolveSnapTradeAuth(
+    externalUserId: string | null,
+    decryptedSecret: string,
+  ): { userId: string | null; userSecret: string | null; isPersonal: boolean } {
+    if (
+      externalUserId === SNAPTRADE_PERSONAL_EXTERNAL_USER_ID ||
+      decryptedSecret === SNAPTRADE_PERSONAL_SECRET_SENTINEL
+    ) {
+      return { userId: null, userSecret: null, isPersonal: true };
+    }
+    if (!externalUserId) {
+      throw new WealthSyncError('SnapTrade connection is missing external_user_id', 500);
+    }
+    return { userId: externalUserId, userSecret: decryptedSecret, isPersonal: false };
   }
 
   async createSnaptradePortalUrl(
@@ -940,26 +983,27 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (conn.provider !== 'snaptrade') {
       throw new WealthSyncError('Connection portal URL is only supported for SnapTrade', 400);
     }
-    if (!conn.external_user_id) {
-      throw new WealthSyncError('SnapTrade connection is missing external_user_id', 500);
-    }
 
-    const userSecret = this.decryptConnectionSecret(
+    const decryptedSecret = this.decryptConnectionSecret(
       'snaptrade',
       conn.id,
       conn.encrypted_credentials,
       key,
     );
+    const auth = this.resolveSnapTradeAuth(conn.external_user_id, decryptedSecret);
 
     try {
       const redirectUrl = await this.snapTradeClient.createConnectionPortalUrl(
-        conn.external_user_id,
-        userSecret,
+        auth.userId,
+        auth.userSecret,
         opts,
       );
       return { redirectUrl };
     } catch (err) {
-      const msg = this.sanitize(err instanceof Error ? err.message : String(err), [userSecret]);
+      const msg = this.sanitize(
+        err instanceof Error ? err.message : String(err),
+        auth.userSecret ? [auth.userSecret] : [],
+      );
       if (err instanceof SnapTradeConfigError) {
         throw new WealthSyncError(msg, 400);
       }
@@ -977,7 +1021,10 @@ export class WealthSyncService implements WealthSyncServicePort {
     }
 
     let upstreamDeleted = false;
-    if (conn.provider === 'snaptrade' && conn.external_user_id) {
+    const isPersonalSnapTrade =
+      conn.provider === 'snaptrade' &&
+      conn.external_user_id === SNAPTRADE_PERSONAL_EXTERNAL_USER_ID;
+    if (conn.provider === 'snaptrade' && conn.external_user_id && !isPersonalSnapTrade) {
       if (!this.snapTradeClient) {
         if (!opts?.forceLocalDelete) {
           throw new WealthSyncError(
@@ -1765,8 +1812,8 @@ export class WealthSyncService implements WealthSyncServicePort {
 
   private async syncSnapTradeAccount(
     connection: WealthConnectionRecord,
-    userId: string,
-    userSecret: string,
+    userId: string | null,
+    userSecret: string | null,
     remote: SnapTradeAccountPayload,
     startDate: string,
     endDate: string,
@@ -1876,16 +1923,14 @@ export class WealthSyncService implements WealthSyncServicePort {
 
   private async syncSnapTradeConnection(
     connection: WealthConnectionRecord,
-    userSecret: string,
+    decryptedSecret: string,
     nowDate: Date,
     acc: SyncAccumulator,
   ): Promise<void> {
     if (!this.snapTradeClient) {
       throw new WealthSyncError('SnapTrade client is not configured', 503);
     }
-    if (!connection.external_user_id) {
-      throw new WealthSyncError('SnapTrade connection is missing external_user_id', 500);
-    }
+    const auth = this.resolveSnapTradeAuth(connection.external_user_id, decryptedSecret);
 
     const lookbackDays = connection.last_synced_at
       ? INCREMENTAL_LOOKBACK_DAYS
@@ -1894,15 +1939,12 @@ export class WealthSyncService implements WealthSyncServicePort {
     const startDate = shiftIsoDate(endDate, -lookbackDays);
     const nowIso = nowDate.toISOString();
 
-    const accounts = await this.snapTradeClient.listAccounts(
-      connection.external_user_id,
-      userSecret,
-    );
+    const accounts = await this.snapTradeClient.listAccounts(auth.userId, auth.userSecret);
     for (const remoteAccount of accounts) {
       await this.syncSnapTradeAccount(
         connection,
-        connection.external_user_id,
-        userSecret,
+        auth.userId,
+        auth.userSecret,
         remoteAccount,
         startDate,
         endDate,

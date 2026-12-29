@@ -223,7 +223,10 @@ describe('Config and Schema Tests', () => {
     const defaultCfg = loadConfig(base);
     assert.equal(defaultCfg.wealthSyncEnabled, true);
     assert.equal(defaultCfg.wealthEncryptionKey, null);
-    assert.deepEqual(defaultCfg.simplefinAllowedHosts, ['bridge.simplefin.org']);
+    assert.deepEqual(defaultCfg.simplefinAllowedHosts, [
+      'bridge.simplefin.org',
+      'beta-bridge.simplefin.org',
+    ]);
     assert.equal(defaultCfg.simplefinSyncIntervalSeconds, 21600);
     assert.equal(defaultCfg.snaptradeClientId, null);
     assert.equal(defaultCfg.snaptradeConsumerKey, null);

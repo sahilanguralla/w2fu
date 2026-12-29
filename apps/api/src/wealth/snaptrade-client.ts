@@ -35,6 +35,23 @@ export class SnapTradeUpstreamError extends Error {
   }
 }
 
+const PERSONAL_KEY_ERROR_CODE_RE = /"code"\s*:\s*"?1012"?/;
+const PERSONAL_KEY_ERROR_TEXT_RE =
+  /personal snaptrade keys|registerUser is not available for personal/i;
+
+/**
+ * Returns true when an upstream SnapTrade error indicates a Personal API key
+ * (HTTP 400 code 1012: user is pre-provisioned with the key and `registerUser` is disabled).
+ */
+export function isSnapTradePersonalKeyError(err: unknown): boolean {
+  if (!(err instanceof SnapTradeUpstreamError) || err.statusCode !== 400) {
+    return false;
+  }
+  return (
+    PERSONAL_KEY_ERROR_CODE_RE.test(err.message) || PERSONAL_KEY_ERROR_TEXT_RE.test(err.message)
+  );
+}
+
 export interface SnapTradeAccountPayload {
   id: string;
   brokerageAuthorizationId: string;
@@ -158,7 +175,9 @@ export function signSnapTradeRequest(opts: {
     path: opts.path,
     query: opts.query,
   });
-  return createHmac('sha256', opts.consumerKey).update(sigContent, 'utf8').digest('base64');
+  return createHmac('sha256', encodeURI(opts.consumerKey))
+    .update(sigContent, 'utf8')
+    .digest('base64');
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -668,6 +687,27 @@ function assertNonEmptyParam(value: string, name: string): string {
   return value.trim();
 }
 
+function buildUserAuthQuery(
+  userId?: string | null,
+  userSecret?: string | null,
+): { queryParams: Record<string, string>; userSecret?: string } {
+  const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+  const cleanSecret = typeof userSecret === 'string' ? userSecret.trim() : '';
+  if (!cleanUserId && !cleanSecret) {
+    // Personal API key mode: user is pre-provisioned with the API key; omit userId & userSecret.
+    return { queryParams: {} };
+  }
+  if (!cleanUserId || !cleanSecret) {
+    throw new SnapTradeConfigError(
+      'Both userId and userSecret must be provided together, or both omitted for SnapTrade Personal API keys',
+    );
+  }
+  return {
+    queryParams: { userId: cleanUserId, userSecret: cleanSecret },
+    userSecret: cleanSecret,
+  };
+}
+
 function assertAccountId(accountId: string): string {
   const trimmed = assertNonEmptyParam(accountId, 'accountId');
   if (trimmed === '.' || trimmed === '..') {
@@ -934,14 +974,14 @@ export class SnapTradeClient {
 
   /**
    * Generate a short-lived strictly read-only SnapTrade Connection Portal URL.
+   * Omit `userId` and `userSecret` (or pass `null`) for SnapTrade Personal API keys.
    */
   async createConnectionPortalUrl(
-    userId: string,
-    userSecret: string,
+    userId?: string | null,
+    userSecret?: string | null,
     opts?: { customRedirect?: string },
   ): Promise<string> {
-    const cleanUserId = assertNonEmptyParam(userId, 'userId');
-    const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
+    const auth = buildUserAuthQuery(userId, userSecret);
 
     const body: Record<string, unknown> = {
       connectionType: 'read',
@@ -966,12 +1006,9 @@ export class SnapTradeClient {
     const { bodyText } = await this.requestJson({
       method: 'POST',
       path: '/api/v1/snapTrade/login',
-      queryParams: {
-        userId: cleanUserId,
-        userSecret: cleanSecret,
-      },
+      queryParams: auth.queryParams,
       body,
-      userSecret: cleanSecret,
+      userSecret: auth.userSecret,
     });
 
     const parsed = asPlainObject(
@@ -1019,17 +1056,19 @@ export class SnapTradeClient {
   }
 
   /**
-   * List all brokerage accounts connected to a SnapTrade user.
+   * List all brokerage accounts connected to a SnapTrade user (or Personal API key).
    */
-  async listAccounts(userId: string, userSecret: string): Promise<SnapTradeAccountPayload[]> {
-    const cleanUserId = assertNonEmptyParam(userId, 'userId');
-    const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
+  async listAccounts(
+    userId?: string | null,
+    userSecret?: string | null,
+  ): Promise<SnapTradeAccountPayload[]> {
+    const auth = buildUserAuthQuery(userId, userSecret);
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
       path: '/api/v1/accounts',
-      queryParams: { userId: cleanUserId, userSecret: cleanSecret },
-      userSecret: cleanSecret,
+      queryParams: auth.queryParams,
+      userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'listAccounts');
@@ -1043,19 +1082,18 @@ export class SnapTradeClient {
    * Fetch cash, buying power, and total balances for a SnapTrade account.
    */
   async getAccountBalances(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradeBalancePayload[]> {
-    const cleanUserId = assertNonEmptyParam(userId, 'userId');
-    const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
+    const auth = buildUserAuthQuery(userId, userSecret);
     const cleanAccountId = assertAccountId(accountId);
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
       path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/balances`,
-      queryParams: { userId: cleanUserId, userSecret: cleanSecret },
-      userSecret: cleanSecret,
+      queryParams: auth.queryParams,
+      userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'getAccountBalances');
@@ -1071,19 +1109,18 @@ export class SnapTradeClient {
    * Fetch normalized security positions for a SnapTrade account.
    */
   async getAccountPositions(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradePositionPayload[]> {
-    const cleanUserId = assertNonEmptyParam(userId, 'userId');
-    const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
+    const auth = buildUserAuthQuery(userId, userSecret);
     const cleanAccountId = assertAccountId(accountId);
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
       path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/positions`,
-      queryParams: { userId: cleanUserId, userSecret: cleanSecret },
-      userSecret: cleanSecret,
+      queryParams: auth.queryParams,
+      userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'getAccountPositions');
@@ -1099,20 +1136,18 @@ export class SnapTradeClient {
    * Fetch investment activities (trades, dividends, transfers, fees) for a SnapTrade account.
    */
   async getAccountActivities(
-    userId: string,
-    userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
     opts?: { startDate?: string; endDate?: string },
   ): Promise<SnapTradeActivityPayload[]> {
-    const cleanUserId = assertNonEmptyParam(userId, 'userId');
-    const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
+    const auth = buildUserAuthQuery(userId, userSecret);
     const cleanAccountId = assertAccountId(accountId);
     const startDate = assertOptionalIsoDate(opts?.startDate, 'startDate');
     const endDate = assertOptionalIsoDate(opts?.endDate, 'endDate');
 
     const queryParams: Record<string, string> = {
-      userId: cleanUserId,
-      userSecret: cleanSecret,
+      ...auth.queryParams,
     };
     if (startDate !== undefined) {
       queryParams.startDate = startDate;
@@ -1125,7 +1160,7 @@ export class SnapTradeClient {
       method: 'GET',
       path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/activities`,
       queryParams,
-      userSecret: cleanSecret,
+      userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'getAccountActivities');
