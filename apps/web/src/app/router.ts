@@ -1,12 +1,14 @@
-export type AppTab = 'dashboard' | 'documents' | 'rsu' | 'planner' | 'settings';
+export type AppTab = 'dashboard' | 'wealth' | 'documents' | 'rsu' | 'planner' | 'settings';
 export type OverviewSubTab = 'summary' | 'quarterly' | 'waterfall';
-export type SettingsSectionId = 'household' | 'accounts' | 'prior' | 'config' | 'mappings';
+export type SettingsSectionId =
+  'household' | 'accounts' | 'prior' | 'config' | 'mappings' | 'integrations';
 
 export interface AppRouteState {
   tab: AppTab;
   overviewSubTab: OverviewSubTab;
   settingsSection: SettingsSectionId;
   documentId: string | null;
+  wealthAccountId: number | null;
 }
 
 const VALID_OVERVIEW_SUBTABS = new Set<OverviewSubTab>(['summary', 'quarterly', 'waterfall']);
@@ -16,14 +18,25 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'prior',
   'config',
   'mappings',
+  'integrations',
 ]);
 const SAFE_DOC_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
+
+function parsePositiveAccountId(raw: string | undefined): number | null {
+  if (!raw || !POSITIVE_INT_RE.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
 
 export const DEFAULT_ROUTE_STATE: AppRouteState = {
   tab: 'dashboard',
   overviewSubTab: 'summary',
   settingsSection: 'household',
   documentId: null,
+  wealthAccountId: null,
 };
 
 export function parseAppRoute(pathname: string): AppRouteState {
@@ -48,6 +61,15 @@ export function parseAppRoute(pathname: string): AppRouteState {
       ...DEFAULT_ROUTE_STATE,
       tab: 'dashboard',
       overviewSubTab: subTab,
+    };
+  }
+
+  if (head === 'wealth') {
+    const wealthAccountId = second === 'accounts' ? parsePositiveAccountId(segments[2]) : null;
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'wealth',
+      wealthAccountId,
     };
   }
 
@@ -106,6 +128,16 @@ export function buildAppRoutePath(route: Partial<AppRouteState>): string {
         ? route.overviewSubTab
         : 'summary';
     return `/overview/${subTab}`;
+  }
+  if (tab === 'wealth') {
+    if (
+      typeof route.wealthAccountId === 'number' &&
+      Number.isSafeInteger(route.wealthAccountId) &&
+      route.wealthAccountId > 0
+    ) {
+      return `/wealth/accounts/${route.wealthAccountId}`;
+    }
+    return '/wealth';
   }
   if (tab === 'documents') {
     if (route.documentId && SAFE_DOC_ID_RE.test(route.documentId)) {

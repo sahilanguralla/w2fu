@@ -36,6 +36,18 @@ export const DEFAULT_ASSUMPTIONS_BY_WRAPPER: Record<TaxWrapper, Record<string, u
   credit_card: {
     notes: 'Credit card statement: non-taxable debt/purchase activity and IRS purchase rebates.',
   },
+  real_estate: {
+    notes: 'Real estate asset: non-taxable wealth account excluded from income reconciliation.',
+  },
+  loan_mortgage: {
+    notes: 'Loan or mortgage liability: non-taxable debt excluded from income reconciliation.',
+  },
+  other_asset: {
+    notes: 'Other non-taxable asset: excluded from current-year taxable income.',
+  },
+  other_liability: {
+    notes: 'Other non-taxable liability: excluded from current-year taxable income.',
+  },
 };
 
 const VALID_OWNERS = new Set<OwnerRole>(['user', 'spouse', 'joint']);
@@ -46,6 +58,10 @@ const VALID_WRAPPERS = new Set<TaxWrapper>([
   'roth',
   '529',
   'credit_card',
+  'real_estate',
+  'loan_mortgage',
+  'other_asset',
+  'other_liability',
 ]);
 
 /**

@@ -1351,4 +1351,41 @@ describe('ParserBaseAndReconciliationTests', () => {
       false,
     );
   });
+
+  it('excludes real_estate, loan_mortgage, other_asset, and other_liability wrappers from taxable income', () => {
+    const wrappers = ['real_estate', 'loan_mortgage', 'other_asset', 'other_liability'] as const;
+    const docs: DocumentRecord[] = wrappers.map((w, idx) =>
+      makeDoc({
+        id: `doc-${w}`,
+        status: 'active',
+        tax_year: 2026,
+        doc_owner: 'joint',
+        doc_category: 'bank_statement',
+        account_id: 100 + idx,
+        parse_status: 'parsed',
+      }),
+    );
+    const accounts: Record<number, AccountRecord> = Object.fromEntries(
+      wrappers.map((w, idx) => [100 + idx, makeAccount({ id: 100 + idx, tax_wrapper: w })]),
+    );
+    const items: LineItemRecord[] = wrappers.map((w, idx) =>
+      makeItem({
+        id: 900 + idx,
+        document_id: `doc-${w}`,
+        account_id: 100 + idx,
+        tax_year: 2026,
+        owner: 'joint',
+        category: 'interest_income',
+        amount_cents: 50000,
+        amount_scope: 'period',
+        confidence_status: 'confirmed',
+      }),
+    );
+
+    const report = reconcileTaxYear(docs, items, accounts);
+    for (const [idx, w] of wrappers.entries()) {
+      const update = report.statusUpdates.get(900 + idx);
+      assert.equal(update?.[0], 'excluded_wrapper', `Expected ${w} to be excluded_wrapper`);
+    }
+  });
 });

@@ -1,9 +1,12 @@
 import type {
+  AccountKind,
   AccountRecord,
+  AccountSubtype,
   AuthSessionResponse,
   AutoFilingApplyResponse,
   AutoFilingPreviewItem,
   AutoFilingUndoResponse,
+  CostBasisMode,
   DocumentArchiveResponse,
   DocumentDeleteResponse,
   DocumentDetailResponse,
@@ -38,6 +41,7 @@ import type {
   RsuPricesResponse,
   RsuVestRecord,
   SingleRsuQuoteResponse,
+  SourcePriority,
   SyncRunResult,
   TaxConfig,
   TaxConfigResponse,
@@ -46,6 +50,19 @@ import type {
   TaxWrapper,
   UnignoreMissingPeriodRequest,
   VestStatus,
+  WealthBalanceSnapshotRecord,
+  WealthConnectionRecord,
+  WealthConnectionsResponse,
+  WealthHoldingRecord,
+  WealthHoldingsResponse,
+  WealthOverviewResponse,
+  WealthOwnerScope,
+  WealthPeriod,
+  WealthProviderAccountRecord,
+  WealthSyncResult,
+  WealthTransactionRecord,
+  WealthTransactionsResponse,
+  WealthTxType,
   WithholdingPlanResponse,
 } from '@w2fu/shared';
 
@@ -747,4 +764,352 @@ export async function updateHouseholdSettings(
   payload: HouseholdSettings,
 ): Promise<HouseholdSettingsResponse> {
   return postJson<HouseholdSettingsResponse>('/api/settings/household', payload);
+}
+
+// --- Total Wealth Monitoring ---
+
+export interface WealthOverviewQuery {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  period?: WealthPeriod;
+  include_rsu?: boolean;
+  include_tax?: boolean;
+  tax_year?: number | null;
+  account_id?: number | null;
+}
+
+export async function getWealthOverview(
+  query: WealthOverviewQuery = {},
+): Promise<WealthOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.period) qs.set('period', query.period);
+  if (query.include_rsu !== undefined) {
+    qs.set('include_rsu', query.include_rsu ? '1' : '0');
+  }
+  if (query.include_tax !== undefined) {
+    qs.set('include_tax', query.include_tax ? '1' : '0');
+  }
+  if (typeof query.tax_year === 'number' && Number.isInteger(query.tax_year)) {
+    qs.set('tax_year', String(query.tax_year));
+  }
+  if (typeof query.account_id === 'number' && Number.isInteger(query.account_id)) {
+    qs.set('account_id', String(query.account_id));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<WealthOverviewResponse>(`/api/wealth/overview${suffix}`);
+}
+
+export type WealthHoldingsSort = 'value' | 'period' | 'gain';
+
+export interface WealthHoldingsQuery {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  period?: WealthPeriod;
+  account_id?: number | null;
+  sort?: WealthHoldingsSort;
+}
+
+export async function getWealthHoldings(
+  query: WealthHoldingsQuery = {},
+): Promise<WealthHoldingsResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.period) qs.set('period', query.period);
+  if (typeof query.account_id === 'number' && Number.isInteger(query.account_id)) {
+    qs.set('account_id', String(query.account_id));
+  }
+  if (query.sort) qs.set('sort', query.sort);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<WealthHoldingsResponse>(`/api/wealth/holdings${suffix}`);
+}
+
+export interface WealthTransactionsQuery {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  period?: WealthPeriod;
+  account_id?: number | null;
+  q?: string;
+  include_transfers?: boolean;
+  include_trades?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export async function getWealthTransactions(
+  query: WealthTransactionsQuery = {},
+): Promise<WealthTransactionsResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.period) qs.set('period', query.period);
+  if (typeof query.account_id === 'number' && Number.isInteger(query.account_id)) {
+    qs.set('account_id', String(query.account_id));
+  }
+  if (query.q !== undefined && query.q !== '') qs.set('q', query.q);
+  if (query.include_transfers !== undefined) {
+    qs.set('include_transfers', query.include_transfers ? '1' : '0');
+  }
+  if (query.include_trades !== undefined) {
+    qs.set('include_trades', query.include_trades ? '1' : '0');
+  }
+  if (typeof query.limit === 'number' && Number.isInteger(query.limit)) {
+    qs.set('limit', String(query.limit));
+  }
+  if (typeof query.offset === 'number' && Number.isInteger(query.offset)) {
+    qs.set('offset', String(query.offset));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<WealthTransactionsResponse>(`/api/wealth/transactions${suffix}`);
+}
+
+export interface CreateManualWealthAccountPayload {
+  institution: string;
+  account_label: string;
+  account_last4?: string;
+  owner?: OwnerRole;
+  tax_wrapper?: TaxWrapper;
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  currency?: string;
+  include_in_net_worth?: boolean;
+  balance_source_priority?: SourcePriority;
+  holdings_source_priority?: SourcePriority;
+  transactions_source_priority?: SourcePriority;
+  initial_balance_cents?: number | null;
+  balance_cents?: number | null;
+  balance_date?: string | null;
+}
+
+export async function createManualWealthAccount(
+  payload: CreateManualWealthAccountPayload,
+): Promise<{ account: AccountRecord; snapshot: WealthBalanceSnapshotRecord | null }> {
+  return postJson<{ account: AccountRecord; snapshot: WealthBalanceSnapshotRecord | null }>(
+    '/api/wealth/accounts/manual',
+    payload,
+  );
+}
+
+export interface RecordWealthAccountBalancePayload {
+  balance_cents: number;
+  available_balance_cents?: number | null;
+  snapshot_date?: string | null;
+}
+
+export async function recordWealthAccountBalance(
+  accountId: number,
+  payload: RecordWealthAccountBalancePayload,
+): Promise<{ snapshot: WealthBalanceSnapshotRecord }> {
+  return postJson<{ snapshot: WealthBalanceSnapshotRecord }>(
+    `/api/wealth/accounts/${encodeURIComponent(accountId)}/balance`,
+    payload,
+  );
+}
+
+export interface WealthHistoryPointInput {
+  date: string;
+  balance_cents: number;
+  available_balance_cents?: number | null;
+}
+
+export interface ImportWealthAccountHistoryPayload {
+  points: WealthHistoryPointInput[];
+}
+
+export async function importWealthAccountHistory(
+  accountId: number,
+  payload: ImportWealthAccountHistoryPayload,
+): Promise<{ imported_count: number; snapshots: WealthBalanceSnapshotRecord[] }> {
+  return postJson<{ imported_count: number; snapshots: WealthBalanceSnapshotRecord[] }>(
+    `/api/wealth/accounts/${encodeURIComponent(accountId)}/history`,
+    payload,
+  );
+}
+
+export interface UpdateWealthAccountSettingsPayload {
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  include_in_net_worth?: boolean;
+  balance_source_priority?: SourcePriority;
+  holdings_source_priority?: SourcePriority;
+  transactions_source_priority?: SourcePriority;
+}
+
+export async function updateWealthAccountSettings(
+  accountId: number,
+  payload: UpdateWealthAccountSettingsPayload,
+): Promise<{ account: AccountRecord }> {
+  return postJson<{ account: AccountRecord }>(
+    `/api/wealth/accounts/${encodeURIComponent(accountId)}/wealth-settings`,
+    payload,
+  );
+}
+
+export interface CreateManualWealthHoldingPayload {
+  account_id: number;
+  symbol?: string;
+  security_name?: string;
+  asset_type?: string;
+  currency?: string;
+  shares: string | number;
+  market_price_cents?: number | null;
+  market_value_cents?: number | null;
+  cost_basis_total_cents?: number | null;
+  cost_basis_per_share_cents?: number | null;
+  as_of?: string | null;
+}
+
+export async function createManualWealthHolding(
+  payload: CreateManualWealthHoldingPayload,
+): Promise<{ holding: WealthHoldingRecord }> {
+  return postJson<{ holding: WealthHoldingRecord }>('/api/wealth/holdings/manual', payload);
+}
+
+export interface UpdateWealthHoldingPayload {
+  symbol?: string;
+  security_name?: string;
+  asset_type?: string;
+  currency?: string;
+  shares?: string | number;
+  market_price_cents?: number | null;
+  market_value_cents?: number | null;
+  cost_basis_mode?: CostBasisMode;
+  cost_basis_total_cents?: number | null;
+  cost_basis_per_share_cents?: number | null;
+  as_of?: string | null;
+}
+
+export async function updateWealthHolding(
+  holdingId: number,
+  payload: UpdateWealthHoldingPayload,
+): Promise<{ holding: WealthHoldingRecord }> {
+  return postJson<{ holding: WealthHoldingRecord }>(
+    `/api/wealth/holdings/${encodeURIComponent(holdingId)}/update`,
+    payload,
+  );
+}
+
+export async function deleteManualWealthHolding(
+  holdingId: number,
+): Promise<{ status: string; deleted: boolean }> {
+  return postJson<{ status: string; deleted: boolean }>(
+    `/api/wealth/holdings/${encodeURIComponent(holdingId)}/delete`,
+    {},
+  );
+}
+
+export interface UpdateWealthTransactionPayload {
+  is_transfer?: boolean;
+  tag?: string;
+  tx_type?: WealthTxType;
+}
+
+export async function updateWealthTransaction(
+  txId: number,
+  payload: UpdateWealthTransactionPayload,
+): Promise<{ transaction: WealthTransactionRecord }> {
+  return postJson<{ transaction: WealthTransactionRecord }>(
+    `/api/wealth/transactions/${encodeURIComponent(txId)}/update`,
+    payload,
+  );
+}
+
+export async function getWealthConnections(): Promise<WealthConnectionsResponse> {
+  return request<WealthConnectionsResponse>('/api/wealth/connections');
+}
+
+export interface ClaimSimpleFinConnectionPayload {
+  label: string;
+  default_owner: OwnerRole;
+  setup_token: string;
+}
+
+export async function claimSimpleFinConnection(
+  payload: ClaimSimpleFinConnectionPayload,
+): Promise<{ connection: WealthConnectionRecord; sync_result: WealthSyncResult }> {
+  return postJson<{ connection: WealthConnectionRecord; sync_result: WealthSyncResult }>(
+    '/api/wealth/connections/simplefin/claim',
+    payload,
+  );
+}
+
+export interface RegisterSnapTradeConnectionPayload {
+  label: string;
+  default_owner: OwnerRole;
+}
+
+export async function registerSnapTradeConnection(
+  payload: RegisterSnapTradeConnectionPayload,
+): Promise<{ connection: WealthConnectionRecord }> {
+  return postJson<{ connection: WealthConnectionRecord }>(
+    '/api/wealth/connections/snaptrade/register',
+    payload,
+  );
+}
+
+export interface CreateSnapTradePortalUrlPayload {
+  custom_redirect?: string;
+}
+
+export async function createSnapTradePortalUrl(
+  connectionId: number,
+  payload: CreateSnapTradePortalUrlPayload = {},
+): Promise<{ redirect_url: string }> {
+  return postJson<{ redirect_url: string }>(
+    `/api/wealth/connections/snaptrade/${encodeURIComponent(connectionId)}/portal`,
+    payload,
+  );
+}
+
+export interface DeleteWealthConnectionPayload {
+  force_local_delete?: boolean;
+}
+
+export async function deleteWealthConnection(
+  connectionId: number,
+  payload: DeleteWealthConnectionPayload = {},
+): Promise<{ deleted: boolean; upstream_deleted: boolean }> {
+  return postJson<{ deleted: boolean; upstream_deleted: boolean }>(
+    `/api/wealth/connections/${encodeURIComponent(connectionId)}/delete`,
+    payload,
+  );
+}
+
+export type LinkProviderAccountAction = 'link_existing' | 'create_new' | 'ignore';
+
+export interface LinkWealthProviderAccountPayload {
+  action: LinkProviderAccountAction;
+  canonical_account_id?: number | null;
+  confirm_merge?: boolean;
+}
+
+export async function linkWealthProviderAccount(
+  providerAccountId: number,
+  payload: LinkWealthProviderAccountPayload,
+): Promise<{
+  provider_account: WealthProviderAccountRecord;
+  canonical_account: AccountRecord | null;
+}> {
+  return postJson<{
+    provider_account: WealthProviderAccountRecord;
+    canonical_account: AccountRecord | null;
+  }>(`/api/wealth/provider-accounts/${encodeURIComponent(providerAccountId)}/link`, payload);
+}
+
+export interface TriggerWealthSyncPayload {
+  connection_id?: number;
+}
+
+export async function triggerWealthSync(
+  payload: TriggerWealthSyncPayload = {},
+): Promise<WealthSyncResult> {
+  return postJson<WealthSyncResult>('/api/wealth/sync', payload);
 }

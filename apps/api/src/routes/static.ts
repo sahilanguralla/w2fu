@@ -140,8 +140,10 @@ export const SPA_ROUTE_PATTERNS: readonly RegExp[] = [
   /^\/documents\/[A-Za-z0-9_-]{1,64}\/?$/,
   /^\/rsu\/?$/,
   /^\/planner\/?$/,
+  /^\/wealth\/?$/,
+  /^\/wealth\/accounts\/[A-Za-z0-9_-]{1,64}\/?$/,
   /^\/settings\/?$/,
-  /^\/settings\/(?:household|accounts|prior|config|mappings)\/?$/,
+  /^\/settings\/(?:household|accounts|prior|config|mappings|integrations)\/?$/,
 ];
 
 export function isSpaRoutePath(reqPath: string): boolean {
@@ -162,12 +164,15 @@ export function createStaticRouter(ctx: AppContext): Router {
       '/documents/:doc_id',
       '/rsu',
       '/planner',
+      '/wealth',
+      '/wealth/accounts/:account_id',
       '/settings',
       '/settings/household',
       '/settings/accounts',
       '/settings/prior',
       '/settings/config',
       '/settings/mappings',
+      '/settings/integrations',
     ],
     (req, res, next) => {
       const reqPath = (req.originalUrl.split('?')[0] ?? req.path) || '/';

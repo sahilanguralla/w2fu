@@ -7,8 +7,11 @@ import type {
   SafePdfCachePort,
   StockPriceServicePort,
   SyncServicePort,
+  WealthAnalyticsServicePort,
+  WealthSyncServicePort,
 } from '@w2fu/shared';
 import type { ActiveSessionRecord, DatabasePort } from '../types/db.js';
+import { redactUrlCredentials } from '../crypto-secrets.js';
 import { Decimal, type DecimalValue } from '../decimal.js';
 import { maskPii, SlidingWindowRateLimiter } from '../security.js';
 import { TaxSummaryService } from '../tax-summary-service.js';
@@ -26,6 +29,8 @@ export interface AppContext {
   autoFiler: AutoFilerPort;
   taxSummaryService: TaxSummaryService;
   stockPriceService: StockPriceServicePort;
+  wealthSyncService: WealthSyncServicePort;
+  wealthAnalyticsService: WealthAnalyticsServicePort;
   pdfCache: SafePdfCachePort;
   nextcloudClient: NextcloudClientPort;
   staticRoot: string;
@@ -133,7 +138,7 @@ function quotePlus(value: string): string {
 }
 
 export function sanitizeLogMessage(message: string, config: AppConfig): string {
-  let sanitized = String(message).replace(/\s+/g, ' ').trim();
+  let sanitized = redactUrlCredentials(String(message).replace(/\s+/g, ' ').trim());
   const candidates = new Set<string>();
   if (config.databaseDsn) {
     candidates.add(config.databaseDsn);
@@ -142,6 +147,8 @@ export function sanitizeLogMessage(message: string, config: AppConfig): string {
     config.databasePassword,
     config.nextcloudAppPassword,
     config.adminPassword ?? '',
+    config.wealthEncryptionKey ?? '',
+    config.snaptradeConsumerKey ?? '',
   ]) {
     if (secret) {
       candidates.add(secret);

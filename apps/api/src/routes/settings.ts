@@ -18,6 +18,10 @@ const ALLOWED_WRAPPERS = new Set<string>([
   'roth',
   '529',
   'credit_card',
+  'real_estate',
+  'loan_mortgage',
+  'other_asset',
+  'other_liability',
 ]);
 
 function collectRepoDetectedStates(docs: DocumentRecord[], grants: RsuGrantRecord[]): string[] {

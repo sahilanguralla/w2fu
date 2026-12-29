@@ -70,6 +70,7 @@ import {
   updateHouseholdSettings,
 } from '../../api/client';
 import { useUiTheme } from '../../app/Providers';
+import type { SettingsSectionId } from '../../app/router';
 import {
   ResponsiveTableBox,
   SectionHeader,
@@ -77,6 +78,7 @@ import {
 } from '../../shared/components/UiPrimitives';
 import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
 import { UI_THEMES } from '../../theme';
+import IntegrationsSection, { type IntegrationsSummary } from './IntegrationsSection';
 
 const OWNER_OPTIONS: { value: OwnerRole; label: string }[] = [
   { value: 'user', label: 'Primary (user)' },
@@ -91,6 +93,10 @@ const WRAPPER_OPTIONS: { value: TaxWrapper; label: string }[] = [
   { value: 'roth', label: 'Roth' },
   { value: '529', label: '529' },
   { value: 'credit_card', label: 'Credit Card' },
+  { value: 'real_estate', label: 'Real Estate' },
+  { value: 'loan_mortgage', label: 'Mortgage / Loan' },
+  { value: 'other_asset', label: 'Other Asset' },
+  { value: 'other_liability', label: 'Other Liability' },
 ];
 
 const WRAPPER_LABELS: Record<string, string> = Object.fromEntries(
@@ -136,7 +142,7 @@ const COMMON_CATEGORIES = [
   'other_income_misc',
 ];
 
-export type SettingsSectionId = 'household' | 'accounts' | 'prior' | 'config' | 'mappings';
+export type { SettingsSectionId };
 
 const SECTION_TABS: { id: SettingsSectionId; label: string }[] = [
   { id: 'household', label: 'Household & States' },
@@ -144,6 +150,7 @@ const SECTION_TABS: { id: SettingsSectionId; label: string }[] = [
   { id: 'prior', label: 'Prior-Year Return' },
   { id: 'config', label: 'Tax Brackets & Rules' },
   { id: 'mappings', label: 'Label Mappings' },
+  { id: 'integrations', label: 'Integrations' },
 ];
 
 interface NewAccountDraft {
@@ -684,6 +691,9 @@ export default function SettingsView({
   const [mappingForm, setMappingForm] = useState<MappingFormState>(INITIAL_MAPPING_FORM);
   const [savingMapping, setSavingMapping] = useState(false);
 
+  // 5. Integrations summary state
+  const [integrationsSummary, setIntegrationsSummary] = useState<IntegrationsSummary | null>(null);
+
   const notifyChanged = useCallback(() => {
     onConfigChanged?.();
     onSettingsChanged?.();
@@ -1155,6 +1165,13 @@ export default function SettingsView({
     prior: priorForm.confirmed ? `${priorYear} Confirmed` : `${priorYear} Unconfirmed`,
     config: `${cfgYear} rules`,
     mappings: `${labelMappings.length} rule${labelMappings.length === 1 ? '' : 's'}`,
+    integrations: integrationsSummary
+      ? `${integrationsSummary.connectionCount} connected${
+          integrationsSummary.pendingReviewCount > 0
+            ? ` · ${integrationsSummary.pendingReviewCount} review`
+            : ''
+        }`
+      : 'SimpleFIN & SnapTrade',
   };
 
   const uncertainFields = Array.isArray(rawTaxConfig?.uncertain_fields)
@@ -3017,6 +3034,23 @@ export default function SettingsView({
                 </AccordionDetails>
               </Accordion>
             </Stack>
+          ) : null}
+
+          {/* 5. Wealth Integrations & Account Linking */}
+          {showSection('integrations') ? (
+            <IntegrationsSection
+              ownerLabels={{
+                user: householdForm.userDisplayName || propOwnerLabels?.user || 'Primary',
+                spouse: householdForm.spouseDisplayName || propOwnerLabels?.spouse || 'Spouse',
+                joint: householdForm.jointDisplayName || propOwnerLabels?.joint || 'Joint',
+              }}
+              accounts={accounts}
+              onAccountsChanged={async () => {
+                await refreshAccounts();
+                notifyChanged();
+              }}
+              onSummaryChange={setIntegrationsSummary}
+            />
           ) : null}
         </Box>
       </Box>

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AccountKind,
   AccountRecord,
+  AccountSubtype,
   DocumentPageRecord,
   DocumentRecord,
   DuplicateResolveAction,
@@ -19,15 +21,35 @@ import type {
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
+  TaxWrapper,
+  WealthBalanceSnapshotRecord,
+  WealthConnectionRecord,
+  WealthDataSource,
+  WealthHoldingRecord,
+  WealthHoldingSnapshotRecord,
+  WealthProviderAccountRecord,
+  WealthSyncRunRecord,
+  WealthTransactionRecord,
 } from '@w2fu/shared';
 import type {
   ActiveSessionRecord,
   CreateEstimatedPaymentInput,
+  CreateWealthConnectionInput,
+  CreateWealthSyncRunInput,
   DatabasePort,
   DocumentPageInput,
+  FinishWealthSyncRunInput,
   LineItemInsertInput,
   ListDocumentsOptions,
   ListLineItemsOptions,
+  ListWealthBalanceSnapshotsOptions,
+  ListWealthConnectionsOptions,
+  ListWealthHoldingSnapshotsOptions,
+  ListWealthHoldingsOptions,
+  ListWealthProviderAccountsOptions,
+  ListWealthSyncRunsOptions,
+  ListWealthTransactionsOptions,
+  ListWealthTransactionsResult,
   OverrideLineItemDbInput,
   RecordMoveLogInput,
   SaveDocumentParseInput,
@@ -38,14 +60,24 @@ import type {
   UpdateDocumentPathInput,
   UpdateRsuGrantInput,
   UpdateRsuVestInput,
+  UpdateWealthConnectionSyncStateInput,
+  UpdateWealthHoldingInput,
+  UpdateWealthProviderAccountLinkInput,
+  UpdateWealthTransactionInput,
   UpsertAccountInput,
   UpsertDocumentInput,
   UpsertLabelMappingInput,
   UpsertPriorYearInput,
   UpsertRsuGrantInput,
   UpsertRsuVestInput,
+  UpsertWealthBalanceSnapshotInput,
+  UpsertWealthHoldingInput,
+  UpsertWealthHoldingSnapshotInput,
+  UpsertWealthProviderAccountInput,
+  UpsertWealthTransactionInput,
   UserRecord,
   UserWithPasswordRecord,
+  WealthConnectionWithCredentialsRecord,
 } from '../../src/types/db.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -105,6 +137,41 @@ function defaultHouseholdSettings(): HouseholdSettings {
   };
 }
 
+function defaultAccountKindForWrapper(wrapper: TaxWrapper): AccountKind {
+  if (wrapper === 'credit_card' || wrapper === 'loan_mortgage' || wrapper === 'other_liability') {
+    return 'liability';
+  }
+  return 'asset';
+}
+
+function defaultAccountSubtypeForWrapper(wrapper: TaxWrapper): AccountSubtype {
+  switch (wrapper) {
+    case 'credit_card':
+      return 'credit_card';
+    case 'hsa':
+      return 'hsa';
+    case '529':
+      return '529';
+    case 'tax_deferred_401k_ira':
+    case 'roth':
+      return 'retirement';
+    case 'real_estate':
+      return 'real_estate';
+    case 'loan_mortgage':
+      return 'loan';
+    default:
+      return 'general';
+  }
+}
+
+function stripEncryptedCredentials(
+  row: WealthConnectionWithCredentialsRecord,
+): WealthConnectionRecord {
+  const safe = clone(row) as Partial<WealthConnectionWithCredentialsRecord>;
+  delete safe.encrypted_credentials;
+  return safe as WealthConnectionRecord;
+}
+
 export class FakeDatabase implements DatabasePort {
   public users = new Map<string, UserWithPasswordRecord>();
 
@@ -142,6 +209,20 @@ export class FakeDatabase implements DatabasePort {
 
   public ignoredMissingPeriods: IgnoredMissingPeriodRecord[] = [];
 
+  public wealthConnections = new Map<number, WealthConnectionWithCredentialsRecord>();
+
+  public wealthProviderAccounts = new Map<number, WealthProviderAccountRecord>();
+
+  public wealthBalanceSnapshots = new Map<string, WealthBalanceSnapshotRecord>();
+
+  public wealthHoldings = new Map<number, WealthHoldingRecord>();
+
+  public wealthHoldingSnapshots = new Map<string, WealthHoldingSnapshotRecord>();
+
+  public wealthTransactions = new Map<number, WealthTransactionRecord>();
+
+  public wealthSyncRuns = new Map<number, WealthSyncRunRecord>();
+
   public householdSettings: HouseholdSettings = defaultHouseholdSettings();
 
   public raiseOnList: Error | null = null;
@@ -177,6 +258,20 @@ export class FakeDatabase implements DatabasePort {
   private nextPaymentId = 1;
 
   private nextPageId = 1;
+
+  private nextWealthConnectionId = 1;
+
+  private nextWealthProviderAccountId = 1;
+
+  private nextWealthBalanceSnapshotId = 1;
+
+  private nextWealthHoldingId = 1;
+
+  private nextWealthHoldingSnapshotId = 1;
+
+  private nextWealthTransactionId = 1;
+
+  private nextWealthSyncRunId = 1;
 
   async open(): Promise<void> {
     this.closed = false;
@@ -563,6 +658,7 @@ export class FakeDatabase implements DatabasePort {
     const cleanLabel = stripNul(input.account_label.trim());
     const cleanLast4 = stripNul((input.account_last4 ?? '').trim());
     const cleanPlan = stripNul((input.plan_number ?? '').trim());
+    const cleanDisambiguator = stripNul((input.disambiguator ?? '').trim());
     const owner = input.owner ?? 'joint';
     const taxWrapper = input.tax_wrapper ?? 'taxable';
 
@@ -571,7 +667,8 @@ export class FakeDatabase implements DatabasePort {
         existing.institution.toLowerCase() === cleanInst.toLowerCase() &&
         existing.account_last4 === cleanLast4 &&
         existing.owner === owner &&
-        existing.plan_number === cleanPlan
+        existing.plan_number === cleanPlan &&
+        (existing.disambiguator ?? '') === cleanDisambiguator
       ) {
         return clone(existing);
       }
@@ -586,8 +683,17 @@ export class FakeDatabase implements DatabasePort {
       owner,
       tax_wrapper: taxWrapper,
       plan_number: cleanPlan,
+      disambiguator: cleanDisambiguator,
       is_active: input.is_active ?? true,
       assumptions_json: stripNulJson(input.assumptions_json ?? {}),
+      account_kind: input.account_kind ?? defaultAccountKindForWrapper(taxWrapper),
+      account_subtype: input.account_subtype ?? defaultAccountSubtypeForWrapper(taxWrapper),
+      source_kind: input.source_kind ?? 'document',
+      include_in_net_worth: input.include_in_net_worth ?? true,
+      currency: stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD',
+      balance_source_priority: input.balance_source_priority ?? 'snaptrade_first',
+      holdings_source_priority: input.holdings_source_priority ?? 'snaptrade_first',
+      transactions_source_priority: input.transactions_source_priority ?? 'snaptrade_first',
       created_at: now,
       updated_at: now,
     };
@@ -612,6 +718,36 @@ export class FakeDatabase implements DatabasePort {
     }
     if (input.is_active !== undefined && input.is_active !== null) {
       existing.is_active = Boolean(input.is_active);
+    }
+    if (input.account_kind !== undefined && input.account_kind !== null) {
+      existing.account_kind = input.account_kind;
+    }
+    if (input.account_subtype !== undefined && input.account_subtype !== null) {
+      existing.account_subtype = input.account_subtype;
+    }
+    if (input.disambiguator !== undefined && input.disambiguator !== null) {
+      existing.disambiguator = stripNul(input.disambiguator.trim());
+    }
+    if (input.source_kind !== undefined && input.source_kind !== null) {
+      existing.source_kind = input.source_kind;
+    }
+    if (input.include_in_net_worth !== undefined && input.include_in_net_worth !== null) {
+      existing.include_in_net_worth = Boolean(input.include_in_net_worth);
+    }
+    if (input.currency !== undefined && input.currency !== null) {
+      existing.currency = stripNul(input.currency.trim().toUpperCase()) || 'USD';
+    }
+    if (input.balance_source_priority !== undefined && input.balance_source_priority !== null) {
+      existing.balance_source_priority = input.balance_source_priority;
+    }
+    if (input.holdings_source_priority !== undefined && input.holdings_source_priority !== null) {
+      existing.holdings_source_priority = input.holdings_source_priority;
+    }
+    if (
+      input.transactions_source_priority !== undefined &&
+      input.transactions_source_priority !== null
+    ) {
+      existing.transactions_source_priority = input.transactions_source_priority;
     }
     existing.updated_at = new Date().toISOString();
     return clone(existing);
@@ -1605,5 +1741,905 @@ export class FakeDatabase implements DatabasePort {
       (r) => !(r.series_key === seriesKey && r.tax_year === taxYear && r.period_key === periodKey),
     );
     return this.ignoredMissingPeriods.length < before;
+  }
+
+  // --- Total Wealth Monitoring ---
+
+  async createWealthConnection(
+    input: CreateWealthConnectionInput,
+  ): Promise<WealthConnectionRecord> {
+    const now = new Date().toISOString();
+    const row: WealthConnectionWithCredentialsRecord = {
+      id: this.nextWealthConnectionId++,
+      provider: input.provider,
+      label: stripNul(input.label.trim()),
+      default_owner: input.default_owner ?? 'joint',
+      status: input.status ?? 'active',
+      external_user_id:
+        input.external_user_id !== undefined && input.external_user_id !== null
+          ? stripNul(input.external_user_id)
+          : null,
+      encrypted_credentials: stripNul(input.encrypted_credentials),
+      last_synced_at: null,
+      last_error: null,
+      requests_today_count: 0,
+      requests_today_date: null,
+      created_at: now,
+      updated_at: now,
+    };
+    this.wealthConnections.set(row.id, row);
+    return stripEncryptedCredentials(row);
+  }
+
+  async getWealthConnection(connectionId: number): Promise<WealthConnectionRecord | null> {
+    const row = this.wealthConnections.get(Math.trunc(connectionId));
+    return row ? stripEncryptedCredentials(row) : null;
+  }
+
+  async getWealthConnectionWithCredentials(
+    connectionId: number,
+  ): Promise<WealthConnectionWithCredentialsRecord | null> {
+    const row = this.wealthConnections.get(Math.trunc(connectionId));
+    return row ? clone(row) : null;
+  }
+
+  async listWealthConnections(
+    opts?: ListWealthConnectionsOptions,
+  ): Promise<WealthConnectionRecord[]> {
+    const rows = Array.from(this.wealthConnections.values()).filter((row) => {
+      if (opts?.provider && row.provider !== opts.provider) return false;
+      if (opts?.status && row.status !== opts.status) return false;
+      return true;
+    });
+    rows.sort((a, b) => a.id - b.id);
+    return rows.map((row) => stripEncryptedCredentials(row));
+  }
+
+  async updateWealthConnectionSyncState(
+    connectionId: number,
+    input: UpdateWealthConnectionSyncStateInput,
+  ): Promise<WealthConnectionRecord | null> {
+    const existing = this.wealthConnections.get(Math.trunc(connectionId));
+    if (!existing) return null;
+    if (input.label !== undefined && input.label !== null) {
+      existing.label = stripNul(input.label.trim());
+    }
+    if (input.default_owner !== undefined && input.default_owner !== null) {
+      existing.default_owner = input.default_owner;
+    }
+    if (input.status !== undefined && input.status !== null) {
+      existing.status = input.status;
+    }
+    if ('external_user_id' in input && input.external_user_id !== undefined) {
+      existing.external_user_id =
+        input.external_user_id !== null ? stripNul(input.external_user_id) : null;
+    }
+    if (input.encrypted_credentials !== undefined && input.encrypted_credentials !== null) {
+      existing.encrypted_credentials = stripNul(input.encrypted_credentials);
+    }
+    if ('last_synced_at' in input && input.last_synced_at !== undefined) {
+      existing.last_synced_at = toIsoTs(input.last_synced_at);
+    }
+    if ('last_error' in input && input.last_error !== undefined) {
+      existing.last_error = input.last_error !== null ? stripNul(input.last_error) : null;
+    }
+    if (input.requests_today_count !== undefined && input.requests_today_count !== null) {
+      existing.requests_today_count = Math.max(0, Math.trunc(input.requests_today_count));
+    }
+    if ('requests_today_date' in input && input.requests_today_date !== undefined) {
+      existing.requests_today_date = toIsoDate(input.requests_today_date);
+    }
+    existing.updated_at = new Date().toISOString();
+    return stripEncryptedCredentials(existing);
+  }
+
+  async incrementWealthConnectionRequestCount(
+    connectionId: number,
+    utcDate?: string,
+  ): Promise<WealthConnectionRecord | null> {
+    const existing = this.wealthConnections.get(Math.trunc(connectionId));
+    if (!existing) return null;
+    const targetDate = toIsoDate(utcDate) ?? new Date().toISOString().slice(0, 10);
+    if (existing.requests_today_date === targetDate) {
+      existing.requests_today_count += 1;
+    } else {
+      existing.requests_today_count = 1;
+      existing.requests_today_date = targetDate;
+    }
+    existing.updated_at = new Date().toISOString();
+    return stripEncryptedCredentials(existing);
+  }
+
+  async deleteWealthConnection(connectionId: number): Promise<boolean> {
+    const id = Math.trunc(connectionId);
+    const existed = this.wealthConnections.delete(id);
+    if (existed) {
+      for (const [paId, pa] of this.wealthProviderAccounts.entries()) {
+        if (pa.connection_id === id) {
+          this.wealthProviderAccounts.delete(paId);
+        }
+      }
+      for (const run of this.wealthSyncRuns.values()) {
+        if (run.connection_id === id) {
+          run.connection_id = null;
+        }
+      }
+    }
+    return existed;
+  }
+
+  async upsertWealthProviderAccount(
+    input: UpsertWealthProviderAccountInput,
+  ): Promise<WealthProviderAccountRecord> {
+    const connId = Math.trunc(input.connection_id);
+    const extId = stripNul(input.external_account_id.trim());
+    const now = new Date().toISOString();
+
+    let existing: WealthProviderAccountRecord | undefined;
+    for (const pa of this.wealthProviderAccounts.values()) {
+      if (pa.connection_id === connId && pa.external_account_id === extId) {
+        existing = pa;
+        break;
+      }
+    }
+
+    if (existing) {
+      existing.institution_name = stripNul((input.institution_name ?? '').trim());
+      existing.account_name = stripNul((input.account_name ?? '').trim());
+      existing.account_number_last4 = stripNul((input.account_number_last4 ?? '').trim());
+      existing.account_type_raw = stripNul((input.account_type_raw ?? '').trim());
+      existing.currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
+      if (input.canonical_account_id !== undefined && input.canonical_account_id !== null) {
+        existing.canonical_account_id = Math.trunc(input.canonical_account_id);
+      }
+      if (input.sync_status !== undefined && input.sync_status !== null) {
+        existing.sync_status = input.sync_status;
+      }
+      existing.raw_balance_cents =
+        input.raw_balance_cents !== undefined && input.raw_balance_cents !== null
+          ? Math.trunc(input.raw_balance_cents)
+          : null;
+      existing.available_balance_cents =
+        input.available_balance_cents !== undefined && input.available_balance_cents !== null
+          ? Math.trunc(input.available_balance_cents)
+          : null;
+      existing.balance_as_of = toIsoTs(input.balance_as_of);
+      existing.last_synced_at = toIsoTs(input.last_synced_at);
+      existing.metadata_json = stripNulJson(input.metadata_json ?? {});
+      existing.updated_at = now;
+      return clone(existing);
+    }
+
+    const row: WealthProviderAccountRecord = {
+      id: this.nextWealthProviderAccountId++,
+      connection_id: connId,
+      provider: input.provider,
+      external_account_id: extId,
+      institution_name: stripNul((input.institution_name ?? '').trim()),
+      account_name: stripNul((input.account_name ?? '').trim()),
+      account_number_last4: stripNul((input.account_number_last4 ?? '').trim()),
+      account_type_raw: stripNul((input.account_type_raw ?? '').trim()),
+      currency: stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD',
+      canonical_account_id:
+        input.canonical_account_id !== undefined && input.canonical_account_id !== null
+          ? Math.trunc(input.canonical_account_id)
+          : null,
+      sync_status: input.sync_status ?? 'linked',
+      raw_balance_cents:
+        input.raw_balance_cents !== undefined && input.raw_balance_cents !== null
+          ? Math.trunc(input.raw_balance_cents)
+          : null,
+      available_balance_cents:
+        input.available_balance_cents !== undefined && input.available_balance_cents !== null
+          ? Math.trunc(input.available_balance_cents)
+          : null,
+      balance_as_of: toIsoTs(input.balance_as_of),
+      last_synced_at: toIsoTs(input.last_synced_at),
+      metadata_json: stripNulJson(input.metadata_json ?? {}),
+      created_at: now,
+      updated_at: now,
+    };
+    this.wealthProviderAccounts.set(row.id, row);
+    return clone(row);
+  }
+
+  async getWealthProviderAccount(
+    providerAccountId: number,
+  ): Promise<WealthProviderAccountRecord | null> {
+    const row = this.wealthProviderAccounts.get(Math.trunc(providerAccountId));
+    return row ? clone(row) : null;
+  }
+
+  async listWealthProviderAccounts(
+    opts?: ListWealthProviderAccountsOptions,
+  ): Promise<WealthProviderAccountRecord[]> {
+    const rows = Array.from(this.wealthProviderAccounts.values()).filter((pa) => {
+      if (
+        opts?.connectionId !== undefined &&
+        opts.connectionId !== null &&
+        pa.connection_id !== opts.connectionId
+      ) {
+        return false;
+      }
+      if (
+        opts?.canonicalAccountId !== undefined &&
+        opts.canonicalAccountId !== null &&
+        pa.canonical_account_id !== opts.canonicalAccountId
+      ) {
+        return false;
+      }
+      if (opts?.provider && pa.provider !== opts.provider) return false;
+      if (opts?.syncStatus && pa.sync_status !== opts.syncStatus) return false;
+      return true;
+    });
+    rows.sort((a, b) => {
+      if (a.connection_id !== b.connection_id) return a.connection_id - b.connection_id;
+      if (a.institution_name !== b.institution_name) {
+        return a.institution_name < b.institution_name ? -1 : 1;
+      }
+      if (a.account_name !== b.account_name) return a.account_name < b.account_name ? -1 : 1;
+      return a.id - b.id;
+    });
+    return clone(rows);
+  }
+
+  async updateWealthProviderAccountLink(
+    providerAccountId: number,
+    input: UpdateWealthProviderAccountLinkInput,
+  ): Promise<WealthProviderAccountRecord | null> {
+    const existing = this.wealthProviderAccounts.get(Math.trunc(providerAccountId));
+    if (!existing) return null;
+    if ('canonical_account_id' in input) {
+      existing.canonical_account_id =
+        input.canonical_account_id !== null && input.canonical_account_id !== undefined
+          ? Math.trunc(input.canonical_account_id)
+          : null;
+    }
+    if (input.sync_status !== undefined && input.sync_status !== null) {
+      existing.sync_status = input.sync_status;
+    }
+    existing.updated_at = new Date().toISOString();
+    return clone(existing);
+  }
+
+  async mergeCanonicalAccounts(sourceAccountId: number, targetAccountId: number): Promise<void> {
+    const sourceId = Math.trunc(sourceAccountId);
+    const targetId = Math.trunc(targetAccountId);
+    if (sourceId === targetId) {
+      throw new Error('Cannot merge an account into the same account');
+    }
+    const source = this.accounts.get(sourceId);
+    const target = this.accounts.get(targetId);
+    if (!source || !target) {
+      throw new Error('Source or target canonical account not found');
+    }
+
+    const now = new Date().toISOString();
+
+    // 1. Repoint provider accounts
+    for (const pa of this.wealthProviderAccounts.values()) {
+      if (pa.canonical_account_id === sourceId) {
+        pa.canonical_account_id = targetId;
+        pa.updated_at = now;
+      }
+    }
+
+    // 2. Merge non-overlapping balance snapshots (keep target on date collisions)
+    const sourceSnapshots = Array.from(this.wealthBalanceSnapshots.values()).filter(
+      (s) => s.account_id === sourceId,
+    );
+    for (const snap of sourceSnapshots) {
+      const targetKey = `${targetId}|${snap.snapshot_date}`;
+      if (!this.wealthBalanceSnapshots.has(targetKey)) {
+        this.wealthBalanceSnapshots.set(targetKey, {
+          ...clone(snap),
+          id: this.nextWealthBalanceSnapshotId++,
+          account_id: targetId,
+        });
+      }
+    }
+
+    // 3a. Repoint holdings (target wins on unique-key conflict)
+    const targetHoldingKeys = new Set<string>();
+    for (const h of this.wealthHoldings.values()) {
+      if (h.account_id === targetId) {
+        targetHoldingKeys.add(`${h.source}|${h.external_holding_key}`);
+      }
+    }
+    for (const [hId, h] of this.wealthHoldings.entries()) {
+      if (h.account_id === sourceId) {
+        const uniq = `${h.source}|${h.external_holding_key}`;
+        if (targetHoldingKeys.has(uniq)) {
+          this.wealthHoldings.delete(hId);
+        } else {
+          h.account_id = targetId;
+          h.updated_at = now;
+          targetHoldingKeys.add(uniq);
+        }
+      }
+    }
+
+    // 3b. Repoint holding snapshots (target wins on unique-key conflict)
+    const sourceHSnaps = Array.from(this.wealthHoldingSnapshots.entries()).filter(
+      ([, s]) => s.account_id === sourceId,
+    );
+    for (const [oldKey, snap] of sourceHSnaps) {
+      const targetKey = `${targetId}|${snap.snapshot_date}|${snap.holding_key}`;
+      this.wealthHoldingSnapshots.delete(oldKey);
+      if (!this.wealthHoldingSnapshots.has(targetKey)) {
+        snap.account_id = targetId;
+        this.wealthHoldingSnapshots.set(targetKey, snap);
+      }
+    }
+
+    // 3c. Repoint transactions (target wins on unique-key conflict)
+    const targetTxKeys = new Set<string>();
+    for (const tx of this.wealthTransactions.values()) {
+      if (tx.account_id === targetId) {
+        targetTxKeys.add(`${tx.provider}|${tx.external_tx_id}`);
+      }
+    }
+    for (const [txId, tx] of this.wealthTransactions.entries()) {
+      if (tx.account_id === sourceId) {
+        const uniq = `${tx.provider}|${tx.external_tx_id}`;
+        if (targetTxKeys.has(uniq)) {
+          this.wealthTransactions.delete(txId);
+        } else {
+          tx.account_id = targetId;
+          tx.updated_at = now;
+          targetTxKeys.add(uniq);
+        }
+      }
+    }
+
+    // 4. Repoint documents and line items
+    for (const doc of this.documents.values()) {
+      if (doc.account_id === sourceId) {
+        doc.account_id = targetId;
+        doc.updated_at = now;
+      }
+    }
+    for (const li of this.lineItems.values()) {
+      if (li.account_id === sourceId) {
+        li.account_id = targetId;
+        li.updated_at = now;
+      }
+    }
+
+    // 5. Deactivate source account
+    source.is_active = false;
+    source.include_in_net_worth = false;
+    source.updated_at = now;
+  }
+
+  async upsertWealthBalanceSnapshot(
+    input: UpsertWealthBalanceSnapshotInput,
+  ): Promise<WealthBalanceSnapshotRecord> {
+    const accountId = Math.trunc(input.account_id);
+    const snapshotDate = toIsoDate(input.snapshot_date)!;
+    const key = `${accountId}|${snapshotDate}`;
+    const existing = this.wealthBalanceSnapshots.get(key);
+    const capturedAt = toIsoTs(input.captured_at) ?? new Date().toISOString();
+
+    if (existing) {
+      existing.balance_cents = Math.trunc(input.balance_cents);
+      existing.available_balance_cents =
+        input.available_balance_cents !== undefined && input.available_balance_cents !== null
+          ? Math.trunc(input.available_balance_cents)
+          : null;
+      existing.source = input.source;
+      existing.captured_at = capturedAt;
+      return clone(existing);
+    }
+
+    const row: WealthBalanceSnapshotRecord = {
+      id: this.nextWealthBalanceSnapshotId++,
+      account_id: accountId,
+      snapshot_date: snapshotDate,
+      balance_cents: Math.trunc(input.balance_cents),
+      available_balance_cents:
+        input.available_balance_cents !== undefined && input.available_balance_cents !== null
+          ? Math.trunc(input.available_balance_cents)
+          : null,
+      source: input.source,
+      captured_at: capturedAt,
+    };
+    this.wealthBalanceSnapshots.set(key, row);
+    return clone(row);
+  }
+
+  async batchUpsertWealthBalanceSnapshots(
+    inputs: UpsertWealthBalanceSnapshotInput[],
+  ): Promise<WealthBalanceSnapshotRecord[]> {
+    const out: WealthBalanceSnapshotRecord[] = [];
+    for (const input of inputs) {
+      out.push(await this.upsertWealthBalanceSnapshot(input));
+    }
+    return out;
+  }
+
+  async listWealthBalanceSnapshots(
+    opts?: ListWealthBalanceSnapshotsOptions,
+  ): Promise<WealthBalanceSnapshotRecord[]> {
+    if (opts?.accountIds !== undefined && opts.accountIds.length === 0) {
+      return [];
+    }
+    const idSet = opts?.accountIds ? new Set(opts.accountIds.map((id) => Math.trunc(id))) : null;
+    const fromDate = toIsoDate(opts?.fromDate);
+    const toDate = toIsoDate(opts?.toDate);
+    const rows = Array.from(this.wealthBalanceSnapshots.values()).filter((s) => {
+      if (idSet && !idSet.has(s.account_id)) return false;
+      if (fromDate && s.snapshot_date < fromDate) return false;
+      if (toDate && s.snapshot_date > toDate) return false;
+      return true;
+    });
+    rows.sort((a, b) => {
+      if (a.snapshot_date !== b.snapshot_date) return a.snapshot_date < b.snapshot_date ? -1 : 1;
+      return a.account_id - b.account_id;
+    });
+    return clone(rows);
+  }
+
+  async upsertWealthHolding(input: UpsertWealthHoldingInput): Promise<WealthHoldingRecord> {
+    const accountId = Math.trunc(input.account_id);
+    const extKey = stripNul(input.external_holding_key.trim());
+    const now = new Date().toISOString();
+
+    let existing: WealthHoldingRecord | undefined;
+    for (const h of this.wealthHoldings.values()) {
+      if (
+        h.account_id === accountId &&
+        h.source === input.source &&
+        h.external_holding_key === extKey
+      ) {
+        existing = h;
+        break;
+      }
+    }
+
+    if (existing) {
+      existing.symbol = stripNul((input.symbol ?? '').trim());
+      existing.security_name = stripNul((input.security_name ?? '').trim());
+      existing.asset_type = stripNul((input.asset_type ?? 'equity').trim()) || 'equity';
+      existing.currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
+      existing.shares = String(input.shares);
+      existing.market_price_cents =
+        input.market_price_cents !== undefined && input.market_price_cents !== null
+          ? Math.trunc(input.market_price_cents)
+          : null;
+      existing.market_value_cents = Math.trunc(input.market_value_cents);
+      existing.raw_cost_basis_cents =
+        input.raw_cost_basis_cents !== undefined && input.raw_cost_basis_cents !== null
+          ? Math.trunc(input.raw_cost_basis_cents)
+          : null;
+      if (existing.cost_basis_mode !== 'manual') {
+        existing.cost_basis_total_cents =
+          input.cost_basis_total_cents !== undefined && input.cost_basis_total_cents !== null
+            ? Math.trunc(input.cost_basis_total_cents)
+            : null;
+        existing.cost_basis_per_share_cents =
+          input.cost_basis_per_share_cents !== undefined &&
+          input.cost_basis_per_share_cents !== null
+            ? Math.trunc(input.cost_basis_per_share_cents)
+            : null;
+        existing.cost_basis_needs_review = Boolean(input.cost_basis_needs_review ?? false);
+      }
+      existing.as_of = toIsoTs(input.as_of);
+      existing.updated_at = now;
+      return clone(existing);
+    }
+
+    const row: WealthHoldingRecord = {
+      id: this.nextWealthHoldingId++,
+      account_id: accountId,
+      source: input.source,
+      external_holding_key: extKey,
+      symbol: stripNul((input.symbol ?? '').trim()),
+      security_name: stripNul((input.security_name ?? '').trim()),
+      asset_type: stripNul((input.asset_type ?? 'equity').trim()) || 'equity',
+      currency: stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD',
+      shares: String(input.shares),
+      market_price_cents:
+        input.market_price_cents !== undefined && input.market_price_cents !== null
+          ? Math.trunc(input.market_price_cents)
+          : null,
+      market_value_cents: Math.trunc(input.market_value_cents),
+      raw_cost_basis_cents:
+        input.raw_cost_basis_cents !== undefined && input.raw_cost_basis_cents !== null
+          ? Math.trunc(input.raw_cost_basis_cents)
+          : null,
+      cost_basis_total_cents:
+        input.cost_basis_total_cents !== undefined && input.cost_basis_total_cents !== null
+          ? Math.trunc(input.cost_basis_total_cents)
+          : null,
+      cost_basis_per_share_cents:
+        input.cost_basis_per_share_cents !== undefined && input.cost_basis_per_share_cents !== null
+          ? Math.trunc(input.cost_basis_per_share_cents)
+          : null,
+      cost_basis_mode: input.cost_basis_mode ?? 'auto',
+      cost_basis_needs_review: Boolean(input.cost_basis_needs_review ?? false),
+      as_of: toIsoTs(input.as_of),
+      updated_at: now,
+    };
+    this.wealthHoldings.set(row.id, row);
+    return clone(row);
+  }
+
+  async deleteMissingProviderHoldings(
+    accountId: number,
+    source: WealthDataSource,
+    keepKeys: string[],
+  ): Promise<number> {
+    const keepSet = new Set(keepKeys.map((k) => stripNul(k.trim())));
+    let deleted = 0;
+    for (const [hId, h] of this.wealthHoldings.entries()) {
+      if (
+        h.account_id === Math.trunc(accountId) &&
+        h.source === source &&
+        !keepSet.has(h.external_holding_key)
+      ) {
+        this.wealthHoldings.delete(hId);
+        deleted += 1;
+      }
+    }
+    return deleted;
+  }
+
+  async listWealthHoldings(opts?: ListWealthHoldingsOptions): Promise<WealthHoldingRecord[]> {
+    if (opts?.accountIds !== undefined && opts.accountIds.length === 0) {
+      return [];
+    }
+    if (opts?.sources !== undefined && opts.sources.length === 0) {
+      return [];
+    }
+    const idSet = opts?.accountIds ? new Set(opts.accountIds.map((id) => Math.trunc(id))) : null;
+    const sourceSet = opts?.sources ? new Set(opts.sources) : null;
+    const rows = Array.from(this.wealthHoldings.values()).filter((h) => {
+      if (idSet && !idSet.has(h.account_id)) return false;
+      if (sourceSet && !sourceSet.has(h.source)) return false;
+      if (opts?.needsReviewOnly && !h.cost_basis_needs_review) return false;
+      return true;
+    });
+    rows.sort((a, b) => {
+      if (a.market_value_cents !== b.market_value_cents) {
+        return b.market_value_cents - a.market_value_cents;
+      }
+      if (a.symbol !== b.symbol) return a.symbol < b.symbol ? -1 : 1;
+      return a.id - b.id;
+    });
+    return clone(rows);
+  }
+
+  async getWealthHolding(holdingId: number): Promise<WealthHoldingRecord | null> {
+    const row = this.wealthHoldings.get(Math.trunc(holdingId));
+    return row ? clone(row) : null;
+  }
+
+  async updateWealthHolding(
+    holdingId: number,
+    input: UpdateWealthHoldingInput,
+  ): Promise<WealthHoldingRecord | null> {
+    const existing = this.wealthHoldings.get(Math.trunc(holdingId));
+    if (!existing) return null;
+    if (input.symbol !== undefined && input.symbol !== null) {
+      existing.symbol = stripNul(input.symbol.trim());
+    }
+    if (input.security_name !== undefined && input.security_name !== null) {
+      existing.security_name = stripNul(input.security_name.trim());
+    }
+    if (input.asset_type !== undefined && input.asset_type !== null) {
+      existing.asset_type = stripNul(input.asset_type.trim());
+    }
+    if (input.currency !== undefined && input.currency !== null) {
+      existing.currency = stripNul(input.currency.trim().toUpperCase());
+    }
+    if (input.shares !== undefined && input.shares !== null) {
+      existing.shares = String(input.shares);
+    }
+    if ('market_price_cents' in input) {
+      existing.market_price_cents =
+        input.market_price_cents !== null && input.market_price_cents !== undefined
+          ? Math.trunc(input.market_price_cents)
+          : null;
+    }
+    if (input.market_value_cents !== undefined && input.market_value_cents !== null) {
+      existing.market_value_cents = Math.trunc(input.market_value_cents);
+    }
+    if ('raw_cost_basis_cents' in input) {
+      existing.raw_cost_basis_cents =
+        input.raw_cost_basis_cents !== null && input.raw_cost_basis_cents !== undefined
+          ? Math.trunc(input.raw_cost_basis_cents)
+          : null;
+    }
+    if ('cost_basis_total_cents' in input) {
+      existing.cost_basis_total_cents =
+        input.cost_basis_total_cents !== null && input.cost_basis_total_cents !== undefined
+          ? Math.trunc(input.cost_basis_total_cents)
+          : null;
+    }
+    if ('cost_basis_per_share_cents' in input) {
+      existing.cost_basis_per_share_cents =
+        input.cost_basis_per_share_cents !== null && input.cost_basis_per_share_cents !== undefined
+          ? Math.trunc(input.cost_basis_per_share_cents)
+          : null;
+    }
+    if (input.cost_basis_mode !== undefined && input.cost_basis_mode !== null) {
+      existing.cost_basis_mode = input.cost_basis_mode;
+    }
+    if (input.cost_basis_needs_review !== undefined && input.cost_basis_needs_review !== null) {
+      existing.cost_basis_needs_review = Boolean(input.cost_basis_needs_review);
+    }
+    if ('as_of' in input) {
+      existing.as_of = toIsoTs(input.as_of);
+    }
+    existing.updated_at = new Date().toISOString();
+    return clone(existing);
+  }
+
+  async deleteManualWealthHolding(holdingId: number): Promise<boolean> {
+    const id = Math.trunc(holdingId);
+    const existing = this.wealthHoldings.get(id);
+    if (!existing || existing.source !== 'manual') {
+      return false;
+    }
+    return this.wealthHoldings.delete(id);
+  }
+
+  async upsertWealthHoldingSnapshot(
+    input: UpsertWealthHoldingSnapshotInput,
+  ): Promise<WealthHoldingSnapshotRecord> {
+    const accountId = Math.trunc(input.account_id);
+    const snapshotDate = toIsoDate(input.snapshot_date)!;
+    const holdingKey = stripNul(input.holding_key.trim());
+    const key = `${accountId}|${snapshotDate}|${holdingKey}`;
+    const existing = this.wealthHoldingSnapshots.get(key);
+
+    if (existing) {
+      existing.symbol = stripNul((input.symbol ?? '').trim());
+      existing.shares = String(input.shares);
+      existing.market_value_cents = Math.trunc(input.market_value_cents);
+      existing.cost_basis_total_cents =
+        input.cost_basis_total_cents !== undefined && input.cost_basis_total_cents !== null
+          ? Math.trunc(input.cost_basis_total_cents)
+          : null;
+      return clone(existing);
+    }
+
+    const row: WealthHoldingSnapshotRecord = {
+      id: this.nextWealthHoldingSnapshotId++,
+      account_id: accountId,
+      snapshot_date: snapshotDate,
+      holding_key: holdingKey,
+      symbol: stripNul((input.symbol ?? '').trim()),
+      shares: String(input.shares),
+      market_value_cents: Math.trunc(input.market_value_cents),
+      cost_basis_total_cents:
+        input.cost_basis_total_cents !== undefined && input.cost_basis_total_cents !== null
+          ? Math.trunc(input.cost_basis_total_cents)
+          : null,
+    };
+    this.wealthHoldingSnapshots.set(key, row);
+    return clone(row);
+  }
+
+  async listWealthHoldingSnapshots(
+    opts?: ListWealthHoldingSnapshotsOptions,
+  ): Promise<WealthHoldingSnapshotRecord[]> {
+    if (opts?.accountIds !== undefined && opts.accountIds.length === 0) {
+      return [];
+    }
+    if (opts?.holdingKeys !== undefined && opts.holdingKeys.length === 0) {
+      return [];
+    }
+    const idSet = opts?.accountIds ? new Set(opts.accountIds.map((id) => Math.trunc(id))) : null;
+    const keySet = opts?.holdingKeys
+      ? new Set(opts.holdingKeys.map((k) => stripNul(k.trim())))
+      : null;
+    const fromDate = toIsoDate(opts?.fromDate);
+    const toDate = toIsoDate(opts?.toDate);
+    const rows = Array.from(this.wealthHoldingSnapshots.values()).filter((s) => {
+      if (idSet && !idSet.has(s.account_id)) return false;
+      if (keySet && !keySet.has(s.holding_key)) return false;
+      if (fromDate && s.snapshot_date < fromDate) return false;
+      if (toDate && s.snapshot_date > toDate) return false;
+      return true;
+    });
+    rows.sort((a, b) => {
+      if (a.snapshot_date !== b.snapshot_date) return a.snapshot_date < b.snapshot_date ? -1 : 1;
+      if (a.account_id !== b.account_id) return a.account_id - b.account_id;
+      return a.holding_key < b.holding_key ? -1 : a.holding_key > b.holding_key ? 1 : 0;
+    });
+    return clone(rows);
+  }
+
+  async upsertWealthTransactions(
+    inputs: UpsertWealthTransactionInput[],
+  ): Promise<WealthTransactionRecord[]> {
+    const out: WealthTransactionRecord[] = [];
+    const now = new Date().toISOString();
+    for (const input of inputs) {
+      const accountId = Math.trunc(input.account_id);
+      const extId = stripNul(input.external_tx_id.trim());
+      let existing: WealthTransactionRecord | undefined;
+      for (const tx of this.wealthTransactions.values()) {
+        if (
+          tx.account_id === accountId &&
+          tx.provider === input.provider &&
+          tx.external_tx_id === extId
+        ) {
+          existing = tx;
+          break;
+        }
+      }
+
+      if (existing) {
+        existing.posted_date = toIsoDate(input.posted_date)!;
+        existing.transacted_at = toIsoTs(input.transacted_at);
+        existing.amount_cents = Math.trunc(input.amount_cents);
+        existing.currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
+        existing.payee = stripNul((input.payee ?? '').trim());
+        existing.description = stripNul((input.description ?? '').trim());
+        existing.is_pending = Boolean(input.is_pending ?? false);
+        if (!existing.user_edited) {
+          existing.tx_type = input.tx_type ?? 'other';
+          existing.is_transfer = Boolean(input.is_transfer ?? false);
+          const cleanTag = stripNul((input.tag ?? '').trim());
+          if (cleanTag) {
+            existing.tag = cleanTag;
+          }
+        }
+        existing.raw_metadata_json = stripNulJson(input.raw_metadata_json ?? {});
+        existing.updated_at = now;
+        out.push(clone(existing));
+      } else {
+        const row: WealthTransactionRecord = {
+          id: this.nextWealthTransactionId++,
+          account_id: accountId,
+          provider: input.provider,
+          external_tx_id: extId,
+          posted_date: toIsoDate(input.posted_date)!,
+          transacted_at: toIsoTs(input.transacted_at),
+          amount_cents: Math.trunc(input.amount_cents),
+          currency: stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD',
+          payee: stripNul((input.payee ?? '').trim()),
+          description: stripNul((input.description ?? '').trim()),
+          tx_type: input.tx_type ?? 'other',
+          is_pending: Boolean(input.is_pending ?? false),
+          is_transfer: Boolean(input.is_transfer ?? false),
+          user_edited: false,
+          tag: stripNul((input.tag ?? '').trim()),
+          raw_metadata_json: stripNulJson(input.raw_metadata_json ?? {}),
+          created_at: now,
+          updated_at: now,
+        };
+        this.wealthTransactions.set(row.id, row);
+        out.push(clone(row));
+      }
+    }
+    return out;
+  }
+
+  async listWealthTransactions(
+    opts?: ListWealthTransactionsOptions,
+  ): Promise<ListWealthTransactionsResult> {
+    if (opts?.accountIds !== undefined && opts.accountIds.length === 0) {
+      return { transactions: [], totalCount: 0 };
+    }
+    if (opts?.providers !== undefined && opts.providers.length === 0) {
+      return { transactions: [], totalCount: 0 };
+    }
+    const idSet = opts?.accountIds ? new Set(opts.accountIds.map((id) => Math.trunc(id))) : null;
+    const providerSet = opts?.providers ? new Set(opts.providers) : null;
+    const fromDate = toIsoDate(opts?.fromDate);
+    const toDate = toIsoDate(opts?.toDate);
+    const q = opts?.q ? stripNul(opts.q.trim()).toLowerCase() : '';
+    const includeTransfers = opts?.includeTransfers ?? true;
+    const includeTrades = opts?.includeTrades ?? true;
+    const limit = Math.max(1, Math.min(Math.trunc(opts?.limit ?? 50), 500));
+    const offset = Math.max(0, Math.trunc(opts?.offset ?? 0));
+
+    const filtered = Array.from(this.wealthTransactions.values()).filter((tx) => {
+      if (idSet && !idSet.has(tx.account_id)) return false;
+      if (providerSet && !providerSet.has(tx.provider)) return false;
+      if (fromDate && tx.posted_date < fromDate) return false;
+      if (toDate && tx.posted_date > toDate) return false;
+      if (!includeTransfers && tx.is_transfer) return false;
+      if (!includeTrades && tx.tx_type === 'trade') return false;
+      if (q) {
+        const hay = `${tx.payee}\0${tx.description}\0${tx.tag}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    filtered.sort((a, b) => {
+      if (a.posted_date !== b.posted_date) return a.posted_date < b.posted_date ? 1 : -1;
+      return b.id - a.id;
+    });
+    return {
+      transactions: clone(filtered.slice(offset, offset + limit)),
+      totalCount: filtered.length,
+    };
+  }
+
+  async getWealthTransaction(txId: number): Promise<WealthTransactionRecord | null> {
+    const row = this.wealthTransactions.get(Math.trunc(txId));
+    return row ? clone(row) : null;
+  }
+
+  async updateWealthTransaction(
+    txId: number,
+    input: UpdateWealthTransactionInput,
+  ): Promise<WealthTransactionRecord | null> {
+    const existing = this.wealthTransactions.get(Math.trunc(txId));
+    if (!existing) return null;
+    if (input.is_transfer !== undefined && input.is_transfer !== null) {
+      existing.is_transfer = Boolean(input.is_transfer);
+    }
+    if (input.tag !== undefined && input.tag !== null) {
+      existing.tag = stripNul(input.tag.trim());
+    }
+    if (input.tx_type !== undefined && input.tx_type !== null) {
+      existing.tx_type = input.tx_type;
+    }
+    existing.user_edited =
+      input.user_edited !== undefined && input.user_edited !== null
+        ? Boolean(input.user_edited)
+        : true;
+    existing.updated_at = new Date().toISOString();
+    return clone(existing);
+  }
+
+  async createWealthSyncRun(input: CreateWealthSyncRunInput): Promise<WealthSyncRunRecord> {
+    const row: WealthSyncRunRecord = {
+      id: this.nextWealthSyncRunId++,
+      connection_id:
+        input.connection_id !== undefined && input.connection_id !== null
+          ? Math.trunc(input.connection_id)
+          : null,
+      provider: input.provider,
+      trigger: input.trigger,
+      status: 'running',
+      stats_json: stripNulJson(input.stats_json ?? {}),
+      error_message: null,
+      started_at: new Date().toISOString(),
+      finished_at: null,
+    };
+    this.wealthSyncRuns.set(row.id, row);
+    return clone(row);
+  }
+
+  async finishWealthSyncRun(
+    runId: number,
+    input: FinishWealthSyncRunInput,
+  ): Promise<WealthSyncRunRecord | null> {
+    const existing = this.wealthSyncRuns.get(Math.trunc(runId));
+    if (!existing) return null;
+    existing.status = input.status;
+    if (input.stats_json !== undefined && input.stats_json !== null) {
+      existing.stats_json = stripNulJson(input.stats_json);
+    }
+    existing.error_message =
+      input.error_message !== undefined && input.error_message !== null
+        ? stripNul(input.error_message)
+        : null;
+    existing.finished_at = new Date().toISOString();
+    return clone(existing);
+  }
+
+  async listWealthSyncRuns(opts?: ListWealthSyncRunsOptions): Promise<WealthSyncRunRecord[]> {
+    const limit = Math.max(1, Math.min(Math.trunc(opts?.limit ?? 20), 200));
+    const rows = Array.from(this.wealthSyncRuns.values()).filter((run) => {
+      if (
+        opts?.connectionId !== undefined &&
+        opts.connectionId !== null &&
+        run.connection_id !== opts.connectionId
+      ) {
+        return false;
+      }
+      if (opts?.provider && run.provider !== opts.provider) return false;
+      return true;
+    });
+    rows.sort((a, b) => b.id - a.id);
+    return clone(rows.slice(0, limit));
   }
 }

@@ -83,6 +83,7 @@ import TaxDashboardView from '../features/overview/TaxDashboardView';
 import WithholdingPlannerView from '../features/planner/WithholdingPlannerView';
 import RsuGrantsView from '../features/rsu/RsuGrantsView';
 import SettingsView from '../features/settings/SettingsView';
+import WealthView from '../features/wealth/WealthView';
 import BrandIcon from '../shared/components/BrandIcon';
 import { buildTaxEngineYearOptions, formatTimestamp } from '../shared/formatters';
 import {
@@ -100,6 +101,7 @@ interface BannerState {
 
 const APP_TABS: { id: AppTab; label: string }[] = [
   { id: 'dashboard', label: 'Overview' },
+  { id: 'wealth', label: 'Wealth' },
   { id: 'documents', label: 'Documents' },
   { id: 'rsu', label: 'RSU Grants' },
   { id: 'planner', label: 'Withholding Planner' },
@@ -138,6 +140,9 @@ export default function App() {
 
   const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(initialRoute.documentId);
+  const [wealthAccountId, setWealthAccountId] = useState<number | null>(
+    initialRoute.wealthAccountId,
+  );
   const [docDetail, setDocDetail] = useState<DocumentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [revealUnmasked, setRevealUnmasked] = useState(false);
@@ -161,6 +166,7 @@ export default function App() {
 
   const selectedDocIdRef = useRef<string | null>(initialRoute.documentId);
   const selectedSeriesKeyRef = useRef<string | null>(null);
+  const wealthAccountIdRef = useRef<number | null>(initialRoute.wealthAccountId);
   const docsReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
 
@@ -187,6 +193,7 @@ export default function App() {
         overviewSubTab?: OverviewSubTab;
         settingsSection?: SettingsSectionId;
         documentId?: string | null;
+        wealthAccountId?: number | null;
       },
       mode: 'push' | 'replace' = 'push',
     ) => {
@@ -195,6 +202,8 @@ export default function App() {
         overviewSubTab: next.overviewSubTab ?? overviewSubTab,
         settingsSection: next.settingsSection ?? settingsSection,
         documentId: next.documentId !== undefined ? next.documentId : selectedDocIdRef.current,
+        wealthAccountId:
+          next.wealthAccountId !== undefined ? next.wealthAccountId : wealthAccountIdRef.current,
       });
       if (window.location.pathname === nextPath) {
         return;
@@ -238,6 +247,24 @@ export default function App() {
     [activeTab, syncBrowserUrl],
   );
 
+  const handleSelectWealthAccount = useCallback(
+    (nextAccountId: number | null) => {
+      const normalized =
+        typeof nextAccountId === 'number' &&
+        Number.isSafeInteger(nextAccountId) &&
+        nextAccountId > 0
+          ? nextAccountId
+          : null;
+      wealthAccountIdRef.current = normalized;
+      setWealthAccountId(normalized);
+      if (activeTab !== 'wealth') {
+        setActiveTab('wealth');
+      }
+      syncBrowserUrl({ tab: 'wealth', wealthAccountId: normalized }, 'push');
+    },
+    [activeTab, syncBrowserUrl],
+  );
+
   useEffect(() => {
     if (!user) {
       return undefined;
@@ -248,6 +275,9 @@ export default function App() {
       setActiveTab(parsed.tab);
       if (parsed.tab === 'dashboard') {
         setOverviewSubTab(parsed.overviewSubTab);
+      } else if (parsed.tab === 'wealth') {
+        wealthAccountIdRef.current = parsed.wealthAccountId;
+        setWealthAccountId(parsed.wealthAccountId);
       } else if (parsed.tab === 'settings') {
         setSettingsSection(parsed.settingsSection);
       } else if (parsed.tab === 'documents') {
@@ -265,8 +295,10 @@ export default function App() {
     detailReqIdRef.current += 1;
     selectedDocIdRef.current = null;
     selectedSeriesKeyRef.current = null;
+    wealthAccountIdRef.current = null;
     clearAuthState();
     setUser(null);
+    setWealthAccountId(null);
     setDocumentGroups([]);
     setAvailableYears([]);
     setHasUnassignedYear(false);
@@ -1302,6 +1334,16 @@ export default function App() {
               onInspectItem={(itemId) => setInspectItemId(itemId)}
               onOpenDocument={handleOpenDocumentAtPage}
               refreshToken={dashboardRefreshToken}
+            />
+          </Box>
+        ) : activeTab === 'wealth' ? (
+          <Box component="main">
+            <WealthView
+              selectedAccountId={wealthAccountId}
+              onSelectAccount={handleSelectWealthAccount}
+              ownerLabels={ownerLabels}
+              onNavigateIntegrations={() => handleSettingsSectionChange('integrations')}
+              onUnauthorized={() => handleUnauthorized()}
             />
           </Box>
         ) : activeTab === 'documents' ? (
