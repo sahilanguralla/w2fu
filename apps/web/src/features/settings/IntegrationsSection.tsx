@@ -138,6 +138,7 @@ export default function IntegrationsSection({
 }: IntegrationsSectionProps) {
   const [data, setData] = useState<WealthConnectionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [banner, setBanner] = useState<BannerState | null>(null);
 
   // SimpleFIN claim form (never persisted; Setup Token cleared immediately on submit)
@@ -167,6 +168,7 @@ export default function IntegrationsSection({
   // Merge confirmation dialog state
   const [pendingMerge, setPendingMerge] = useState<PendingMergeState | null>(null);
   const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   // Disconnect confirmation dialog state
   const [disconnectTarget, setDisconnectTarget] = useState<WealthConnectionRecord | null>(null);
@@ -189,12 +191,17 @@ export default function IntegrationsSection({
       getWealthConnections()
         .then((res) => {
           setData(res);
+          setLoadError(null);
           reportSummary(res);
         })
         .catch((err: unknown) => {
-          setBanner({
-            type: 'error',
-            text: getErrorMessage(err, 'Failed to load wealth integrations.'),
+          const message = getErrorMessage(err, 'Failed to load wealth integrations.');
+          setLoadError(message);
+          setData((current) => {
+            if (current !== null) {
+              setBanner({ type: 'error', text: message });
+            }
+            return current;
           });
         })
         .finally(() => {
@@ -204,8 +211,16 @@ export default function IntegrationsSection({
   );
 
   const refreshConnections = useCallback(async () => {
+    setLoadError(null);
     await loadConnections();
   }, [loadConnections]);
+
+  const handleRetryConnections = useCallback(async () => {
+    setLoading(true);
+    setBanner(null);
+    setLoadError(null);
+    await refreshConnections();
+  }, [refreshConnections]);
 
   useEffect(() => {
     let cancelled = false;
@@ -213,15 +228,13 @@ export default function IntegrationsSection({
       .then((res) => {
         if (!cancelled) {
           setData(res);
+          setLoadError(null);
           reportSummary(res);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setBanner({
-            type: 'error',
-            text: getErrorMessage(err, 'Failed to load wealth integrations.'),
-          });
+          setLoadError(getErrorMessage(err, 'Failed to load wealth integrations.'));
         }
       })
       .finally(() => {
@@ -472,6 +485,9 @@ export default function IntegrationsSection({
   ) {
     setLinkingProviderAcctId(pa.id);
     setBanner(null);
+    if (confirmMerge) {
+      setMergeError(null);
+    }
     try {
       await linkWealthProviderAccount(pa.id, {
         action,
@@ -479,6 +495,7 @@ export default function IntegrationsSection({
         confirm_merge: confirmMerge,
       });
       setPendingMerge(null);
+      setMergeError(null);
       await refreshConnections();
       await onAccountsChanged?.();
       const actionDesc =
@@ -491,13 +508,21 @@ export default function IntegrationsSection({
               : `Linked "${pa.account_name}".`;
       setBanner({ type: 'success', text: actionDesc });
     } catch (err: unknown) {
-      setBanner({
-        type: 'error',
-        text: getErrorMessage(err, 'Failed to update provider account link.'),
-      });
+      const message = getErrorMessage(err, 'Failed to update provider account link.');
+      if (confirmMerge) {
+        setMergeError(message);
+      } else {
+        setBanner({ type: 'error', text: message });
+      }
     } finally {
       setLinkingProviderAcctId(null);
     }
+  }
+
+  function handleCloseMergeDialog() {
+    if (merging) return;
+    setPendingMerge(null);
+    setMergeError(null);
   }
 
   function handleRequestLinkExisting(pa: WealthProviderAccountWithAccount) {
@@ -511,6 +536,7 @@ export default function IntegrationsSection({
     }
     // Re-linking an already-linked provider account onto a different canonical account requires merge confirmation.
     if (pa.canonical_account_id !== null && targetId !== pa.canonical_account_id) {
+      setMergeError(null);
       setPendingMerge({ providerAccount: pa, targetAccountId: targetId });
       return;
     }
@@ -567,6 +593,36 @@ export default function IntegrationsSection({
           </Stack>
         </CardContent>
       </Card>
+    );
+  }
+
+  if (data === null) {
+    return (
+      <Stack component="section" spacing={2.5} aria-labelledby="settings-integrations-heading">
+        <Typography id="settings-integrations-heading" variant="h6">
+          Wealth Integrations &amp; Account Linking
+        </Typography>
+        <Alert
+          severity="error"
+          role="alert"
+          data-testid="integrations-load-error"
+          action={
+            <Button
+              type="button"
+              color="inherit"
+              size="small"
+              data-testid="integrations-retry-btn"
+              onClick={() => {
+                void handleRetryConnections();
+              }}
+            >
+              Retry
+            </Button>
+          }
+        >
+          {loadError || 'Failed to load wealth integrations.'}
+        </Alert>
+      </Stack>
     );
   }
 
@@ -1446,9 +1502,7 @@ export default function IntegrationsSection({
       {/* Confirm Merge Dialog */}
       <Dialog
         open={Boolean(pendingMerge)}
-        onClose={() => {
-          if (!merging) setPendingMerge(null);
-        }}
+        onClose={handleCloseMergeDialog}
         maxWidth="sm"
         fullWidth
         aria-labelledby="confirm-merge-dialog-title"
@@ -1485,6 +1539,11 @@ export default function IntegrationsSection({
                 will move to the target account, and the previous canonical account will be
                 deactivated to prevent double-counting.
               </Alert>
+              {mergeError ? (
+                <Alert severity="error" role="alert" data-testid="confirm-merge-error">
+                  {mergeError}
+                </Alert>
+              ) : null}
             </Stack>
           ) : null}
         </DialogContent>
@@ -1493,7 +1552,7 @@ export default function IntegrationsSection({
             type="button"
             variant="outlined"
             disabled={merging}
-            onClick={() => setPendingMerge(null)}
+            onClick={handleCloseMergeDialog}
           >
             Cancel
           </Button>

@@ -532,6 +532,8 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
   };
 
   const postCalls: { path: string; body: Record<string, unknown> }[] = [];
+  let failNextConnectionsGet = true;
+  let failNextMerge = true;
   let failNextSnapTradeDelete = true;
 
   const server = createServer((req, res) => {
@@ -630,6 +632,11 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
             return;
           }
           if (path === '/api/wealth/provider-accounts/102/link') {
+            if (failNextMerge && body.confirm_merge === true) {
+              failNextMerge = false;
+              send({ error: 'Canonical account merge conflict (500)' }, 500);
+              return;
+            }
             send({
               provider_account: {
                 ...connectionsPayload.provider_accounts[1]!,
@@ -737,6 +744,12 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
         return;
       }
       if (path === '/api/wealth/connections') {
+        if (failNextConnectionsGet) {
+          failNextConnectionsGet = false;
+          res.writeHead(500, { 'Content-Type': 'application/json', Connection: 'close' });
+          res.end(JSON.stringify({ error: 'Database temporarily unavailable' }));
+          return;
+        }
         sendGet(connectionsPayload);
         return;
       }
@@ -825,6 +838,53 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
   });
 
   await cdp.call('Page.navigate', { url: `http://127.0.0.1:${port}/settings/integrations` });
+
+  // Initial GET /api/wealth/connections fails -> show error + Retry without false-positive env warnings
+  const loadErrorState = await waitFor<{
+    errorText: string;
+    hasRetry: boolean;
+    bodyText: string;
+  }>(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `(() => {
+        const err = document.querySelector('[data-testid="integrations-load-error"]');
+        const retry = document.querySelector('[data-testid="integrations-retry-btn"]');
+        if (!err || !retry) return null;
+        return {
+          errorText: err.textContent || '',
+          hasRetry: true,
+          bodyText: document.body?.innerText || '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+    return (
+      r.result as { value?: { errorText: string; hasRetry: boolean; bodyText: string } | null }
+    )?.value;
+  }, 'initial connections load error state');
+
+  assert.match(loadErrorState.errorText, /Database temporarily unavailable/);
+  assert.equal(loadErrorState.hasRetry, true);
+  assert.equal(
+    loadErrorState.bodyText.includes('WEALTH_ENCRYPTION_KEY'),
+    false,
+    'Must not show false-positive WEALTH_ENCRYPTION_KEY warning on load failure',
+  );
+  assert.equal(
+    loadErrorState.bodyText.includes('Not Configured'),
+    false,
+    'Must not show false-positive SnapTrade Not Configured badge on load failure',
+  );
+  assert.equal(
+    loadErrorState.bodyText.includes('Claim & Connect SimpleFIN'),
+    false,
+    'Must defer forms/tables until connections load succeeds',
+  );
+
+  // Click Retry -> loads full Integrations UI
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="integrations-retry-btn"]').click()`,
+  });
 
   const initialText = await waitFor<string>(async () => {
     const r = await pageCdp.call('Runtime.evaluate', {
@@ -947,15 +1007,36 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
     return (r.result as { value?: boolean })?.value || false;
   }, 'confirm_merge dialog');
 
+  // First Confirm Merge submit fails with 500 -> show inline error inside dialog while staying open
   await cdp.call('Runtime.evaluate', {
     expression: `document.querySelector('[data-testid="confirm-merge-submit-btn"]').click()`,
   });
-  await waitFor(
-    async () =>
-      postCalls.some(
-        (c) => c.path === '/api/wealth/provider-accounts/102/link' && c.body.confirm_merge === true,
-      ) || false,
-    'confirm_merge POST',
+  const mergeErrorText = await waitFor<string>(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="confirm-merge-dialog"] [data-testid="confirm-merge-error"]')?.textContent || ''`,
+      returnByValue: true,
+    });
+    const val = (r.result as { value?: string })?.value;
+    return val || false;
+  }, 'inline confirm merge error');
+  assert.match(mergeErrorText, /Canonical account merge conflict \(500\)/);
+
+  // Retry Confirm Merge -> succeeds and closes dialog
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="confirm-merge-submit-btn"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `!document.querySelector('[data-testid="confirm-merge-dialog"]')`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'confirm_merge dialog to close after retry');
+  assert.ok(
+    postCalls.filter(
+      (c) => c.path === '/api/wealth/provider-accounts/102/link' && c.body.confirm_merge === true,
+    ).length >= 2,
+    'Expected Confirm Merge to retry POST with confirm_merge: true',
   );
 
   // SnapTrade disconnect fails with 502 -> shows force_local_delete escape hatch
