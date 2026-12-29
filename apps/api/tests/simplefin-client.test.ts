@@ -1,0 +1,479 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { describe, it } from 'node:test';
+import {
+  SimpleFinClient,
+  SimpleFinUpstreamError,
+  SimpleFinValidationError,
+  normalizeSignedBalanceCents,
+} from '../src/wealth/simplefin-client.js';
+
+function encodeSetupToken(url: string): string {
+  return Buffer.from(url, 'utf8').toString('base64');
+}
+
+function makeJsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...(headers ?? {}) },
+  });
+}
+
+describe('normalizeSignedBalanceCents', () => {
+  it('converts positive and negative asset balances using exact Decimal cents', () => {
+    assert.equal(normalizeSignedBalanceCents('1234.56', false), 123456);
+    assert.equal(normalizeSignedBalanceCents('-50.25', false), -5025);
+    assert.equal(normalizeSignedBalanceCents('0.00', false), 0);
+    assert.equal(normalizeSignedBalanceCents('-0.00', false), 0);
+    assert.equal(normalizeSignedBalanceCents('10.005', false), 1001);
+  });
+
+  it('normalizes positive and negative liability magnitudes to negative cents', () => {
+    assert.equal(normalizeSignedBalanceCents('4850.00', true), -485000);
+    assert.equal(normalizeSignedBalanceCents('-4850.00', true), -485000);
+    assert.equal(normalizeSignedBalanceCents(4850, true), -485000);
+    assert.equal(normalizeSignedBalanceCents('0.00', true), 0);
+  });
+
+  it('rejects non-numeric or non-finite balance values', () => {
+    assert.throws(() => normalizeSignedBalanceCents('', false), SimpleFinValidationError);
+    assert.throws(
+      () => normalizeSignedBalanceCents('not-a-number', false),
+      SimpleFinValidationError,
+    );
+    assert.throws(() => normalizeSignedBalanceCents(Number.NaN, false), SimpleFinValidationError);
+    assert.throws(
+      () => normalizeSignedBalanceCents(Number.POSITIVE_INFINITY, true),
+      SimpleFinValidationError,
+    );
+  });
+});
+
+describe('SimpleFinClient.claimSetupToken', () => {
+  it('claims a valid base64 setup token against an allowed HTTPS host and returns Access URL', async () => {
+    const claimUrl = 'https://bridge.simplefin.org/simplefin/claim/TEST_TOKEN_123';
+    const expectedAccessUrl = 'https://key123:secret456@bridge.simplefin.org/simplefin';
+    const calls: { url: string; init?: RequestInit }[] = [];
+
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async (input, init) => {
+        calls.push({ url: String(input), init });
+        return new Response(expectedAccessUrl, { status: 200 });
+      },
+    });
+
+    const accessUrl = await client.claimSetupToken(encodeSetupToken(claimUrl));
+    assert.equal(accessUrl, expectedAccessUrl);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.url, claimUrl);
+    assert.equal(calls[0]!.init?.method, 'POST');
+    assert.equal(calls[0]!.init?.redirect, 'manual');
+  });
+
+  it('rejects malformed base64 setup tokens without calling upstream', async () => {
+    let called = false;
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () => {
+        called = true;
+        return new Response('never');
+      },
+    });
+
+    const invalidTokens = [
+      '',
+      '   ',
+      'not!valid!base64',
+      'aHR0cHM6Ly9icmlkZ2Uuc2ltcGxlZmluLm9yZw', // missing padding
+      'YWJjZA==', // invalid padding for length
+      Buffer.from([0xff, 0xfe, 0xfd]).toString('base64'), // invalid UTF-8
+    ];
+
+    for (const token of invalidTokens) {
+      await assert.rejects(() => client.claimSetupToken(token), SimpleFinValidationError);
+    }
+    assert.equal(called, false);
+  });
+
+  it('rejects http:// scheme, private/loopback IPs, disallowed hosts, userinfo, and unexpected ports without calling upstream', async () => {
+    let called = false;
+    // Even if private IPs were mistakenly added to allowedHosts, production mode must still block them.
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org', '127.0.0.1', '169.254.169.254', '10.0.0.1'],
+      fetchFn: async () => {
+        called = true;
+        return new Response('never');
+      },
+    });
+
+    const blockedClaimUrls = [
+      'http://bridge.simplefin.org/simplefin/claim/ABC',
+      'https://127.0.0.1/simplefin/claim/ABC',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/claim',
+      'https://192.168.1.10/claim',
+      'https://172.16.5.4/claim',
+      'https://[::1]/claim',
+      'https://[::ffff:127.0.0.1]/claim',
+      'https://2130706433/claim',
+      'https://localhost/claim',
+      'https://evil.example.com/simplefin/claim/ABC',
+      'https://bridge.simplefin.org.evil.com/simplefin/claim/ABC',
+      'https://user:pass@bridge.simplefin.org/simplefin/claim/ABC',
+      'https://@bridge.simplefin.org/simplefin/claim/ABC',
+      'https://bridge.simplefin.org:8443/simplefin/claim/ABC',
+    ];
+
+    for (const badUrl of blockedClaimUrls) {
+      await assert.rejects(
+        () => client.claimSetupToken(encodeSetupToken(badUrl)),
+        SimpleFinValidationError,
+        `Expected ${badUrl} to be rejected`,
+      );
+    }
+    assert.equal(called, false);
+  });
+
+  it('rejects HTTP 302 redirects during claim without following them', async () => {
+    let fetchCount = 0;
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://169.254.169.254/latest/meta-data' },
+        });
+      },
+    });
+
+    const token = encodeSetupToken('https://bridge.simplefin.org/simplefin/claim/ABC');
+    await assert.rejects(() => client.claimSetupToken(token), SimpleFinUpstreamError);
+    assert.equal(fetchCount, 1);
+  });
+
+  it('rejects an invalid Access URL returned by upstream (disallowed host or missing Basic Auth)', async () => {
+    const token = encodeSetupToken('https://bridge.simplefin.org/simplefin/claim/ABC');
+
+    const badHostClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () =>
+        new Response('https://user:secretpass@evil.example.com/simplefin', { status: 200 }),
+    });
+    const err = await badHostClient.claimSetupToken(token).catch((e: unknown) => e);
+    assert.ok(err instanceof SimpleFinValidationError);
+    assert.ok(!err.message.includes('secretpass'), 'Returned error must redact credentials');
+
+    const missingAuthClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () => new Response('https://bridge.simplefin.org/simplefin', { status: 200 }),
+    });
+    await assert.rejects(() => missingAuthClient.claimSetupToken(token), SimpleFinValidationError);
+  });
+});
+
+describe('SimpleFinClient.fetchAccounts', () => {
+  it('strips Basic Auth from the request URL, sends Authorization header, and passes start-date & pending=1', async () => {
+    const accessUrl = 'https://mykey:my%2Bsecret@bridge.simplefin.org/simplefin';
+    const captured: {
+      url: string;
+      authHeader: string | null;
+      redirect?: RequestInit['redirect'];
+    }[] = [];
+
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        captured.push({
+          url: String(input),
+          authHeader: headers.get('authorization'),
+          redirect: init?.redirect,
+        });
+        return makeJsonResponse({ errors: [], accounts: [] });
+      },
+    });
+
+    await client.fetchAccounts(accessUrl, { startDateUnix: 1700000000, includePending: true });
+    assert.equal(captured.length, 1);
+    assert.equal(
+      captured[0]!.url,
+      'https://bridge.simplefin.org/simplefin/accounts?start-date=1700000000&pending=1',
+    );
+    assert.ok(!captured[0]!.url.includes('mykey'));
+    assert.ok(!captured[0]!.url.includes('my%2Bsecret'));
+    assert.equal(
+      captured[0]!.authHeader,
+      `Basic ${Buffer.from('mykey:my+secret', 'utf8').toString('base64')}`,
+    );
+    assert.equal(captured[0]!.redirect, 'manual');
+  });
+
+  it('rejects HTTP 302 redirects on fetchAccounts without following them', async () => {
+    let fetchCount = 0;
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example.com/steal-auth' },
+        });
+      },
+    });
+
+    await assert.rejects(
+      () => client.fetchAccounts('https://user:pass@bridge.simplefin.org/simplefin'),
+      SimpleFinUpstreamError,
+    );
+    assert.equal(fetchCount, 1);
+  });
+
+  it('redacts Basic Auth credentials from upstream error messages when fetchAccounts fails', async () => {
+    const secretUser = 'sfin_user_99';
+    const secretPass = 'super_secret_token_42';
+    const basicB64 = Buffer.from(`${secretUser}:${secretPass}`, 'utf8').toString('base64');
+    const accessUrl = `https://${secretUser}:${secretPass}@bridge.simplefin.org/simplefin`;
+
+    const throwingClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () => {
+        throw new Error(`Connection failed for ${accessUrl} with Authorization: Basic ${basicB64}`);
+      },
+    });
+
+    const networkErr = await throwingClient.fetchAccounts(accessUrl).catch((e: unknown) => e);
+    assert.ok(networkErr instanceof SimpleFinUpstreamError);
+    assert.ok(!networkErr.message.includes(secretPass));
+    assert.ok(!networkErr.message.includes(basicB64));
+
+    const httpErrorClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () =>
+        new Response(`Upstream error for ${accessUrl} (token ${secretPass})`, {
+          status: 502,
+        }),
+    });
+
+    const httpErr = await httpErrorClient.fetchAccounts(accessUrl).catch((e: unknown) => e);
+    assert.ok(httpErr instanceof SimpleFinUpstreamError);
+    assert.ok(!httpErr.message.includes(secretPass));
+    assert.ok(!httpErr.message.includes(secretUser));
+  });
+
+  it('parses accounts, fractional high-precision holdings, transactions, and non-fatal errors[]', async () => {
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async () =>
+        makeJsonResponse({
+          errors: ['Connection to Example Bank needs re-authentication'],
+          accounts: [
+            {
+              org: {
+                domain: 'fidelity.com',
+                name: 'Fidelity Investments',
+                'sfin-url': 'https://bridge.simplefin.org/simplefin',
+                url: 'https://www.fidelity.com',
+                id: 'fidelity.com',
+              },
+              id: 'ACT-FID-1',
+              name: 'Individual Brokerage',
+              currency: 'usd',
+              balance: '125430.89',
+              'available-balance': '12000.10',
+              'balance-date': 1735000000,
+              transactions: [
+                {
+                  id: 'TX-1',
+                  posted: 1734912000,
+                  amount: '-125.50',
+                  description: 'WHOLE FOODS MKT',
+                  payee: 'Whole Foods',
+                  memo: 'Groceries',
+                  transacted_at: 1734910000,
+                  pending: false,
+                },
+                {
+                  id: 'TX-PENDING',
+                  posted: 0,
+                  amount: '-19.99',
+                  description: 'PENDING CHARGE',
+                  transacted_at: 1735000000,
+                  pending: true,
+                },
+              ],
+              holdings: [
+                {
+                  id: 'HLD-VTI',
+                  created: 1735000000,
+                  currency: 'USD',
+                  cost_basis: '50000.00',
+                  description: 'Vanguard Total Stock Market ETF',
+                  market_value: '62500.45',
+                  purchase_price: '250.00',
+                  shares: '215.123456',
+                  symbol: 'VTI',
+                },
+                {
+                  id: 'HLD-FRAC',
+                  currency: 'USD',
+                  description: 'Bitcoin Trust',
+                  market_value: '12.34',
+                  shares: '0.00012575',
+                  symbol: 'FBTC',
+                },
+              ],
+            },
+          ],
+        }),
+    });
+
+    const result = await client.fetchAccounts('https://key:secret@bridge.simplefin.org/simplefin');
+    assert.deepEqual(result.errors, ['Connection to Example Bank needs re-authentication']);
+    assert.equal(result.accounts.length, 1);
+
+    const acct = result.accounts[0]!;
+    assert.equal(acct.id, 'ACT-FID-1');
+    assert.equal(acct.name, 'Individual Brokerage');
+    assert.equal(acct.currency, 'USD');
+    assert.equal(acct.org.name, 'Fidelity Investments');
+    assert.equal(acct.balanceCents, 12543089);
+    assert.equal(acct.availableBalanceCents, 1200010);
+    assert.equal(acct.balanceDateUnix, 1735000000);
+
+    assert.equal(acct.transactions.length, 2);
+    assert.equal(acct.transactions[0]!.amountCents, -12550);
+    assert.equal(acct.transactions[0]!.postedDate, '2024-12-23');
+    assert.equal(acct.transactions[0]!.pending, false);
+    assert.equal(acct.transactions[1]!.id, 'TX-PENDING');
+    assert.equal(acct.transactions[1]!.postedUnix, null);
+    assert.equal(acct.transactions[1]!.postedDate, '2024-12-24');
+    assert.equal(acct.transactions[1]!.pending, true);
+
+    assert.equal(acct.holdings.length, 2);
+    assert.equal(acct.holdings[0]!.symbol, 'VTI');
+    assert.equal(acct.holdings[0]!.shares, '215.123456');
+    assert.equal(acct.holdings[0]!.marketValueCents, 6250045);
+    assert.equal(acct.holdings[0]!.costBasisCents, 5000000);
+    assert.equal(acct.holdings[0]!.purchasePriceCents, 25000);
+    assert.equal(acct.holdings[1]!.symbol, 'FBTC');
+    assert.equal(acct.holdings[1]!.shares, '0.00012575');
+    assert.equal(acct.holdings[1]!.costBasisCents, null);
+  });
+
+  it('rejects responses exceeding maxResponseBytes via content-length and streaming chunks', async () => {
+    const contentLengthClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      maxResponseBytes: 128,
+      fetchFn: async () =>
+        new Response('{"errors":[],"accounts":[]}', {
+          status: 200,
+          headers: { 'content-length': '256', 'content-type': 'application/json' },
+        }),
+    });
+
+    await assert.rejects(
+      () => contentLengthClient.fetchAccounts('https://k:s@bridge.simplefin.org/simplefin'),
+      SimpleFinUpstreamError,
+    );
+
+    const streamingClient = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      maxResponseBytes: 64,
+      fetchFn: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"errors":[],"accounts":['));
+            controller.enqueue(
+              new TextEncoder().encode('{"id":"1","name":"A","balance":"100.00"}]}'),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      },
+    });
+
+    await assert.rejects(
+      () => streamingClient.fetchAccounts('https://k:s@bridge.simplefin.org/simplefin'),
+      SimpleFinUpstreamError,
+    );
+  });
+
+  it('works against a local HTTP test server when allowHttpForTests is true', async () => {
+    const receivedAuths: string[] = [];
+    const server = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/simplefin/claim/TOKEN') {
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(`http://u1:p1@127.0.0.1:${port}/simplefin`);
+        return;
+      }
+      if (req.method === 'GET' && req.url?.startsWith('/simplefin/accounts')) {
+        receivedAuths.push(String(req.headers.authorization ?? ''));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            errors: [],
+            accounts: [
+              {
+                org: { name: 'Test Bank' },
+                id: 'A1',
+                name: 'Savings',
+                currency: 'USD',
+                balance: '250.00',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === 'object');
+      const client = new SimpleFinClient({
+        allowedHosts: ['127.0.0.1'],
+        allowHttpForTests: true,
+      });
+
+      const accessUrl = await client.claimSetupToken(
+        encodeSetupToken(`http://127.0.0.1:${addr.port}/simplefin/claim/TOKEN`),
+      );
+      const res = await client.fetchAccounts(accessUrl);
+      assert.equal(res.accounts.length, 1);
+      assert.equal(res.accounts[0]!.balanceCents, 25000);
+      assert.equal(receivedAuths[0], `Basic ${Buffer.from('u1:p1', 'utf8').toString('base64')}`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('aborts requests exceeding timeoutMs and raises SimpleFinUpstreamError without leaking secrets', async () => {
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      timeoutMs: 25,
+      fetchFn: async (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    });
+
+    const err = await client
+      .fetchAccounts('https://secretUser:secretPass99@bridge.simplefin.org/simplefin')
+      .catch((e: unknown) => e);
+    assert.ok(err instanceof SimpleFinUpstreamError);
+    assert.match(err.message, /timed out/i);
+    assert.ok(!err.message.includes('secretPass99'));
+  });
+});
