@@ -25,6 +25,7 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
 import type {
   OwnerRole,
+  SourcePriority,
   WealthHoldingsResponse,
   WealthOverviewResponse,
   WealthOwnerScope,
@@ -40,6 +41,7 @@ import {
   isUnauthorizedError,
   type OwnerLabels,
   triggerWealthSync,
+  updateWealthAccountSettings,
   type WealthHoldingsSort,
 } from '../../api/client';
 import { formatCurrency, formatTimestamp } from '../../shared/formatters';
@@ -123,6 +125,7 @@ export default function WealthView({
   const [txError, setTxError] = useState<string | null>(null);
 
   const [syncing, setSyncing] = useState(false);
+  const [switchingSource, setSwitchingSource] = useState(false);
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [showManualModal, setShowManualModal] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<AccountModalTab | null>(null);
@@ -268,6 +271,44 @@ export default function WealthView({
   const refreshAll = useCallback(async () => {
     await Promise.all([loadOverview(), loadHoldings(), loadTransactions()]);
   }, [loadHoldings, loadOverview, loadTransactions]);
+
+  const handleSwitchAccountSource = async (
+    accountId: number,
+    accountLabel: string,
+    nextPriority: SourcePriority,
+  ) => {
+    setSwitchingSource(true);
+    setBanner(null);
+    try {
+      await updateWealthAccountSettings(accountId, {
+        balance_source_priority: nextPriority,
+        holdings_source_priority: nextPriority,
+        transactions_source_priority: nextPriority,
+      });
+      await refreshAll();
+      const sourceLabel =
+        nextPriority === 'snaptrade_first'
+          ? 'SnapTrade'
+          : nextPriority === 'simplefin_first'
+            ? 'SimpleFIN'
+            : 'Manual';
+      setBanner({
+        type: 'success',
+        text: `Switched active source for "${accountLabel}" to ${sourceLabel}.`,
+      });
+    } catch (err: unknown) {
+      if (isUnauthorizedError(err)) {
+        onUnauthorized?.();
+        return;
+      }
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to switch account source.'),
+      });
+    } finally {
+      setSwitchingSource(false);
+    }
+  };
 
   const handleSyncNow = async () => {
     setSyncing(true);
@@ -769,6 +810,58 @@ export default function WealthView({
                           </Button>
                         </Stack>
                       </Stack>
+
+                      {selectedAccountItem.sources.length >= 2 ? (
+                        <Stack
+                          direction={{ xs: 'column', sm: 'row' }}
+                          spacing={1}
+                          sx={{
+                            alignItems: { xs: 'flex-start', sm: 'center' },
+                            justifyContent: 'space-between',
+                            px: 1.5,
+                            py: 1,
+                            borderRadius: 1,
+                            bgcolor: 'action.hover',
+                          }}
+                        >
+                          <Typography variant="caption" color="text.secondary">
+                            Multiple providers linked — only the active source is used for this
+                            account:
+                          </Typography>
+                          <ToggleButtonGroup
+                            exclusive
+                            size="small"
+                            disabled={switchingSource}
+                            aria-label="Active source for account"
+                            data-testid="account-active-source-toggle"
+                            value={
+                              selectedAccountItem.account.balance_source_priority ===
+                                selectedAccountItem.account.holdings_source_priority &&
+                              selectedAccountItem.account.balance_source_priority ===
+                                selectedAccountItem.account.transactions_source_priority
+                                ? (selectedAccountItem.account.balance_source_priority ??
+                                  'snaptrade_first')
+                                : null
+                            }
+                            onChange={(_e, next: SourcePriority | null) => {
+                              if (!next) return;
+                              void handleSwitchAccountSource(
+                                selectedAccountItem.account.id,
+                                selectedAccountItem.account.account_label,
+                                next,
+                              );
+                            }}
+                          >
+                            {selectedAccountItem.sources.includes('snaptrade') ? (
+                              <ToggleButton value="snaptrade_first">SnapTrade</ToggleButton>
+                            ) : null}
+                            {selectedAccountItem.sources.includes('simplefin') ? (
+                              <ToggleButton value="simplefin_first">SimpleFIN</ToggleButton>
+                            ) : null}
+                            <ToggleButton value="manual_only">Manual</ToggleButton>
+                          </ToggleButtonGroup>
+                        </Stack>
+                      ) : null}
 
                       <Divider />
 

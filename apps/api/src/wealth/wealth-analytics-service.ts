@@ -754,9 +754,21 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       }
     }
 
+    const holdingsAccountIds = new Set<number>(allHoldings.map((h) => h.account_id));
+    // Exclude pure tax-document-only accounts (e.g. W-2 employers, Tax Return, unlinked PDF statements)
+    // that have no provider links, no balance snapshots, and no wealth holdings.
+    const wealthAccounts = allActiveAccounts.filter((acct) => {
+      if (isAccountScoped && acct.id === accountId) return true;
+      if (acct.source_kind !== 'document') return true;
+      if ((providerSourcesByAccount.get(acct.id)?.size ?? 0) > 0) return true;
+      if ((snapsByAccount.get(acct.id)?.length ?? 0) > 0) return true;
+      if (holdingsAccountIds.has(acct.id)) return true;
+      return false;
+    });
+
     const nonUsdExcludedSummary: WealthNonUsdAccountSummary[] = [];
     const accountTreeItems: WealthAccountTreeItem[] = [];
-    for (const acct of allActiveAccounts) {
+    for (const acct of wealthAccounts) {
       const currency = normalizeCurrency(acct.currency);
       const snaps = snapsByAccount.get(acct.id) ?? [];
       const acctSeries = buildBalanceSeries(
@@ -802,14 +814,12 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     }
 
     // Active USD accounts eligible for household net worth totals
-    const usdNetWorthAccounts = allActiveAccounts.filter(
+    const usdNetWorthAccounts = wealthAccounts.filter(
       (a) => a.include_in_net_worth !== false && normalizeCurrency(a.currency) === 'USD',
     );
 
     const heroRefs: WeightedAccountRef[] = isAccountScoped
-      ? allActiveAccounts
-          .filter((a) => a.id === accountId)
-          .map((account) => ({ account, weight: 1 }))
+      ? wealthAccounts.filter((a) => a.id === accountId).map((account) => ({ account, weight: 1 }))
       : usdNetWorthAccounts
           .map((account) => ({
             account,

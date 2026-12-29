@@ -163,6 +163,35 @@ export class AccountRegistry implements AccountRegistryPort {
     }
 
     const assumptions = { ...(DEFAULT_ASSUMPTIONS_BY_WRAPPER[resolvedWrapper] ?? {}) };
+
+    // Prevent PDF import duplicates when one document includes a plan_number (e.g. "1JU")
+    // and another statement for the exact same institution + last4 + owner omits it.
+    if (cleanLast4) {
+      const activeAccounts = await this.db.listAccounts({ activeOnly: true });
+      const cleanInstLower = cleanInst.toLowerCase();
+      const sameIdentity = activeAccounts.filter(
+        (acc) =>
+          acc.institution.trim().toLowerCase() === cleanInstLower &&
+          acc.account_last4 === cleanLast4 &&
+          acc.owner === resolvedOwner &&
+          (acc.disambiguator ?? '') === '',
+      );
+      const exactPlan = sameIdentity.find((acc) => acc.plan_number === cleanPlan);
+      if (exactPlan) {
+        return exactPlan;
+      }
+      if (!cleanPlan && sameIdentity.length > 0) {
+        // Incoming PDF omitted plan_number; reuse the existing active account for this last4.
+        return sameIdentity.sort((a, b) => a.id - b.id)[0]!;
+      }
+      if (cleanPlan) {
+        const blankPlan = sameIdentity.find((acc) => acc.plan_number === '');
+        if (blankPlan) {
+          return blankPlan;
+        }
+      }
+    }
+
     return this.db.upsertAccount({
       institution: cleanInst,
       account_label: resolvedLabel,

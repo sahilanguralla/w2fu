@@ -1552,6 +1552,40 @@ export function createWealthRouter(ctx: AppContext): Router {
         sendJson(res, { error: 'Account not found' }, 404);
         return;
       }
+
+      // Immediately apply the newly preferred provider's latest raw balance snapshot
+      // so switching sources between SimpleFIN and SnapTrade takes effect right away.
+      if (
+        balancePriority !== null &&
+        balancePriority !== 'manual_only' &&
+        balancePriority !== existing.balance_source_priority
+      ) {
+        const linkedProviders = (
+          await ctx.db.listWealthProviderAccounts({ canonicalAccountId: updated.id })
+        ).filter((pa) => pa.sync_status === 'linked' && pa.raw_balance_cents !== null);
+        const preferredOrder: readonly ('snaptrade' | 'simplefin')[] =
+          balancePriority === 'simplefin_first'
+            ? ['simplefin', 'snaptrade']
+            : ['snaptrade', 'simplefin'];
+        const chosen = preferredOrder
+          .map((prov) => linkedProviders.find((pa) => pa.provider === prov))
+          .find((pa) => pa !== undefined);
+        if (chosen && chosen.raw_balance_cents !== null) {
+          const isLiability = updated.account_kind === 'liability';
+          const rawCents = Math.trunc(chosen.raw_balance_cents);
+          const signedCents = isLiability && rawCents > 0 ? -rawCents : rawCents;
+          const snapshotDate = (chosen.balance_as_of ?? new Date().toISOString()).slice(0, 10);
+          await ctx.db.upsertWealthBalanceSnapshot({
+            account_id: updated.id,
+            snapshot_date: snapshotDate,
+            balance_cents: signedCents === 0 ? 0 : signedCents,
+            available_balance_cents: chosen.available_balance_cents,
+            source: chosen.provider,
+            captured_at: new Date(),
+          });
+        }
+      }
+
       sendJson(res, { account: updated });
     }),
   );

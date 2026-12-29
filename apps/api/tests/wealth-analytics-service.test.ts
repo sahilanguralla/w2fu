@@ -220,6 +220,62 @@ describe('WealthAnalyticsService', () => {
     assert.equal(overview.delta_cents, 500_000);
   });
 
+  it('excludes pure tax-document-only accounts with no wealth data or provider links from Wealth overview', async () => {
+    const db = new FakeDatabase();
+    // Pure tax-only PDF accounts (no snapshots, no holdings, no provider links)
+    await db.upsertAccount({
+      institution: 'Uber Technologies',
+      account_label: 'Uber Technologies',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      source_kind: 'document',
+    });
+    await db.upsertAccount({
+      institution: 'Tax Return',
+      account_label: 'Tax Return',
+      owner: 'joint',
+      tax_wrapper: 'taxable',
+      source_kind: 'document',
+    });
+    // PDF account that HAS a linked SnapTrade balance snapshot -> MUST stay visible
+    const fidLinked = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Fidelity (****7434)',
+      account_last4: '7434',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      source_kind: 'document',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: fidLinked.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 500_000,
+      source: 'snaptrade',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '50.00',
+        spouseSharePct: '50.00',
+      }),
+    });
+
+    const overview = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+    assert.deepEqual(
+      overview.accounts.map((a) => a.account.id),
+      [fidLinked.id],
+    );
+  });
+
   it('reports partial history coverage and computes delta against earliest snapshot (never $0)', async () => {
     const db = new FakeDatabase();
     const acct = await db.upsertAccount({
