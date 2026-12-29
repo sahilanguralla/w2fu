@@ -597,30 +597,96 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       reconciled_years: [2026],
     },
     '/api/tax/2026/summary': {
+      tax_year: 2026,
       annual: {
-        active_states: ['CA'],
+        tax_year: 2026,
+        active_states: ['CA', 'NY'],
         combined: {
-          total_income_tax_cents: 15000000,
-          total_withheld_cents: 13500000,
-          total_balance_due_cents: 1500000,
+          total_income_tax_cents: 15099828,
+          total_withheld_cents: 13510000,
+          total_balance_due_cents: 1589828,
         },
         federal: {
           agi_cents: 45000000,
           total_tax_cents: 11000000,
           withheld_cents: 10000000,
+          excess_oasdi_credit_cents: 0,
           balance_due_cents: 1000000,
         },
         california: {
+          state_code: 'CA',
+          state_name: 'California',
+          role: 'resident',
+          has_income_tax: true,
+          needs_configuration: false,
           agi_cents: 45000000,
           total_tax_cents: 4000000,
           withheld_cents: 3500000,
           balance_due_cents: 500000,
         },
+        new_york: {
+          state_code: 'NY',
+          state_name: 'New York',
+          role: 'non_resident',
+          has_income_tax: true,
+          needs_configuration: false,
+          agi_cents: 45000000,
+          ny_sourced_wages_cents: 1500000,
+          std_deduction_cents: 1605000,
+          base_total_tax_cents: 2994840,
+          ny_income_pct: '0.033333',
+          total_tax_cents: 99828,
+          withheld_cents: 10000,
+          balance_due_cents: 89828,
+        },
+        payroll: {},
+      },
+      projected_annual: {
+        tax_year: 2026,
+        active_states: ['CA', 'NY'],
+        combined: {
+          total_income_tax_cents: 15099983,
+          total_withheld_cents: 13510000,
+          total_balance_due_cents: 1589983,
+        },
+        federal: {
+          agi_cents: 46800000,
+          total_tax_cents: 11000000,
+          withheld_cents: 10000000,
+          excess_oasdi_credit_cents: 0,
+          balance_due_cents: 1000000,
+        },
+        california: {
+          state_code: 'CA',
+          state_name: 'California',
+          role: 'resident',
+          has_income_tax: true,
+          needs_configuration: false,
+          agi_cents: 46800000,
+          total_tax_cents: 4000000,
+          withheld_cents: 3500000,
+          balance_due_cents: 500000,
+        },
+        new_york: {
+          state_code: 'NY',
+          state_name: 'New York',
+          role: 'non_resident',
+          has_income_tax: true,
+          needs_configuration: false,
+          agi_cents: 46800000,
+          ny_sourced_wages_cents: 1500000,
+          std_deduction_cents: 1605000,
+          base_total_tax_cents: 3119470,
+          ny_income_pct: '0.032051',
+          total_tax_cents: 99983,
+          withheld_cents: 10000,
+          balance_due_cents: 89983,
+        },
         payroll: {},
       },
       quarterly: {
         as_of_date: '2026-11-30',
-        active_states: ['CA'],
+        active_states: ['CA', 'NY'],
         jurisdictions: {
           federal: {
             quarterly_weights: ['0.25', '0.25', '0.25', '0.25'],
@@ -630,6 +696,8 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
             safe_harbor: {
               rule_used: '110pct_prior',
               annual_target_cents: 10425000,
+              annual_remaining_shortfall_cents: 425000,
+              next_unpaid_quarter: 4,
               cumulative_catchup_cents: 425000,
               even_remaining_split_cents: 425000,
               quarters: [
@@ -681,10 +749,63 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
               de_minimis_threshold_cents: 100000,
               is_exempt: false,
               exempt_reason: null,
+              safe_harbor_met: false,
+              remaining_shortfall_cents: 425000,
               penalty_saved_by_paying_dues_cents: 7336,
               penalty_accrued_to_date_cents: 4679,
               penalty_if_unpaid_until_filing_cents: 12015,
               already_avoided_by_payments_cents: 18500,
+            },
+          },
+          new_york: {
+            quarterly_weights: ['0.25', '0.25', '0.25', '0.25'],
+            current_total_tax_cents: 99828,
+            withheld_cents: 10000,
+            direct_payments_total_cents: 0,
+            safe_harbor: {
+              rule_used: '90pct_current',
+              annual_target_cents: 89845,
+              annual_remaining_shortfall_cents: 79845,
+              next_unpaid_quarter: 4,
+              cumulative_catchup_cents: 79845,
+              even_remaining_split_cents: 79845,
+              quarters: [
+                {
+                  quarter: 4,
+                  due_date: '2027-01-15',
+                  weight: '0.25',
+                  required_cumulative_cents: 89845,
+                  credited_cumulative_cents: 10000,
+                  cumulative_shortfall_cents: 79845,
+                  cumulative_catchup_cents: 79845,
+                  even_remaining_split_cents: 79845,
+                  penalty_saved_cents: 1500,
+                  penalty_accrued_cents: 0,
+                  penalty_if_unpaid_cents: 1500,
+                  penalty_days_saved: 90,
+                  status: 'upcoming',
+                },
+              ],
+            },
+            projected_actual: {
+              rule_used: '100pct_current',
+              annual_target_cents: 99828,
+              cumulative_catchup_cents: 89828,
+              even_remaining_split_cents: 89828,
+              quarters: [],
+            },
+            penalty_estimate: {
+              annual_rate: '0.075',
+              filing_due_date: '2027-04-15',
+              de_minimis_threshold_cents: 30000,
+              is_exempt: false,
+              exempt_reason: null,
+              safe_harbor_met: false,
+              remaining_shortfall_cents: 79845,
+              penalty_saved_by_paying_dues_cents: 1500,
+              penalty_accrued_to_date_cents: 0,
+              penalty_if_unpaid_until_filing_cents: 1500,
+              already_avoided_by_payments_cents: 0,
             },
           },
         },
@@ -1412,6 +1533,114 @@ test('production ui.js renders authenticated shell and all 5 tabs with zero unca
       spouseText.includes('32.58% share'),
     `Expected Spouse breakdown with 0.00% NY share and 32.58% Federal/CA share, got: ${spouseText}`,
   );
+
+  // Verify 1B Action Plan Hero, 1C Horizontal Agency Rows + Safe Harbor cutoff tick,
+  // Basis Switcher ($898.28 Current So Far <-> $899.83 Year-End Estimate), Details drawer, and Pay Now modal
+  const guidedCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const actionPlanText = document.querySelector('[data-testid="annual-action-plan"]')?.textContent || '';
+      const nyRowBefore = document.querySelector('[data-testid="agency-row-new_york"]')?.textContent || '';
+      const hasNyCutoff = Boolean(document.querySelector('[data-testid="agency-cutoff-new_york"]'));
+      document.querySelector('[data-testid="overview-basis-projected"]')?.click();
+      return { actionPlanText, nyRowBefore, hasNyCutoff };
+    })()`,
+    returnByValue: true,
+  });
+  const guidedVal = (
+    guidedCheck.result as {
+      value?: { actionPlanText?: string; nyRowBefore?: string; hasNyCutoff?: boolean };
+    }
+  )?.value;
+  assert.ok(
+    (guidedVal?.actionPlanText || '').includes('Step 1') &&
+      (guidedVal?.actionPlanText || '').includes('Step 2'),
+    `Expected 1B Next-Step Action Plan with Step 1 and Step 2, got: ${guidedVal?.actionPlanText}`,
+  );
+  assert.ok(
+    (guidedVal?.nyRowBefore || '').includes('You owe') &&
+      (guidedVal?.nyRowBefore || '').includes('$898.28'),
+    `Expected Current So Far NY row to show You owe $898.28, got: ${guidedVal?.nyRowBefore}`,
+  );
+  assert.equal(
+    guidedVal?.hasNyCutoff,
+    true,
+    'Expected visual Safe Harbor cutoff tick on New York horizontal agency row',
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const projectedBasisCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const nyRowProjected = document.querySelector('[data-testid="agency-row-new_york"]')?.textContent || '';
+      const actionPlanProjected = document.querySelector('[data-testid="annual-action-plan"]')?.textContent || '';
+      document.querySelector('[data-testid="agency-details-toggle-new_york"]')?.click();
+      return { nyRowProjected, actionPlanProjected };
+    })()`,
+    returnByValue: true,
+  });
+  const projVal = (
+    projectedBasisCheck.result as {
+      value?: { nyRowProjected?: string; actionPlanProjected?: string };
+    }
+  )?.value;
+  assert.ok(
+    (projVal?.nyRowProjected || '').includes('$899.83'),
+    `Expected Year-End Estimate NY row to update to $899.83, got: ${projVal?.nyRowProjected}`,
+  );
+  assert.ok(
+    (projVal?.actionPlanProjected || '').includes('+$1.55'),
+    `Expected Year-End Estimate Action Plan to note +$1.55 NY AGI-rate shift, got: ${projVal?.actionPlanProjected}`,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const detailsAndPayCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const nyExpandedText = document.querySelector('[data-testid="agency-row-new_york"]')?.textContent || '';
+      document.querySelector('[data-testid="overview-basis-current"]')?.click();
+      return nyExpandedText;
+    })()`,
+    returnByValue: true,
+  });
+  const nyExpandedText = (detailsAndPayCheck.result as { value?: string })?.value || '';
+  assert.ok(
+    nyExpandedText.includes('Full Form Math (Form IT-203)') &&
+      nyExpandedText.includes('NY-Sourced Wages'),
+    `Expected expanded NY Details drawer with Form IT-203 math, got: ${nyExpandedText}`,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const payNowCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      document.querySelector('[data-testid="agency-pay-now-new_york"]')?.click();
+      return true;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal((payNowCheck.result as { value?: boolean })?.value, true);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const modalOpenCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      const dialogText = dialog?.textContent || '';
+      const amountVal = dialog?.querySelector('input[type="text"], input:not([type="date"])')?.value || '';
+      const cancelBtn = Array.from(dialog?.querySelectorAll('button') || []).find((b) =>
+        (b.textContent || '').includes('Cancel'),
+      );
+      cancelBtn?.click();
+      return { hasDialog: Boolean(dialog), dialogText, amountVal };
+    })()`,
+    returnByValue: true,
+  });
+  const modalVal = (
+    modalOpenCheck.result as {
+      value?: { hasDialog?: boolean; dialogText?: string; amountVal?: string };
+    }
+  )?.value;
+  assert.equal(modalVal?.hasDialog, true, 'Clicking Pay Now should open EstimatedPaymentModal');
+  assert.ok(
+    (modalVal?.dialogText || '').includes('New York'),
+    `Expected EstimatedPaymentModal pre-filled for New York, got: ${modalVal?.dialogText}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
 
   // Verify MUI Select components render with aligned dropdown icons (topbar + Scenario Controls)
   const topbarDropdownMetrics = await cdp.call('Runtime.evaluate', {
