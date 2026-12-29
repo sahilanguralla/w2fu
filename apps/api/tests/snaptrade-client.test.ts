@@ -7,6 +7,7 @@ import {
   SnapTradeConfigError,
   SnapTradeUpstreamError,
   canonicalizeJson,
+  isSnapTradePersonalKeyError,
   signSnapTradeRequest,
 } from '../src/wealth/snaptrade-client.js';
 
@@ -586,5 +587,148 @@ describe('SnapTradeClient payload parsing', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('SnapTradeClient Personal API key support', () => {
+  it('encodes consumerKey with encodeURI when signing requests', () => {
+    const consumerKey = 'key with spaces+chars';
+    const path = '/api/v1/accounts';
+    const query = 'clientId=CID&timestamp=1735000000';
+    const expectedPayload = `{"content":null,"path":"${path}","query":"${query}"}`;
+    const expectedSig = createHmac('sha256', encodeURI(consumerKey))
+      .update(expectedPayload, 'utf8')
+      .digest('base64');
+
+    assert.equal(signSnapTradeRequest({ consumerKey, path, query, content: null }), expectedSig);
+  });
+
+  it('detects SnapTrade Personal API key HTTP 400 code 1012 errors accurately', () => {
+    const personalErr = new SnapTradeUpstreamError(
+      'SnapTrade upstream returned HTTP 400: {"detail":"Personal SnapTrade keys are provisioned with their user automatically at signup. Use the OAuth bearer flow to access the API; registerUser is not available for personal keys.","status_code":400,"code":"1012"}',
+      400,
+    );
+    assert.equal(isSnapTradePersonalKeyError(personalErr), true);
+
+    const other400 = new SnapTradeUpstreamError(
+      'SnapTrade upstream returned HTTP 400: {"detail":"Invalid userId","status_code":400,"code":"1001"}',
+      400,
+    );
+    assert.equal(isSnapTradePersonalKeyError(other400), false);
+
+    const err500 = new SnapTradeUpstreamError(
+      'SnapTrade upstream returned HTTP 500: {"code":"1012"}',
+      500,
+    );
+    assert.equal(isSnapTradePersonalKeyError(err500), false);
+    assert.equal(isSnapTradePersonalKeyError(new Error('code 1012')), false);
+  });
+
+  it('omits userId and userSecret on portal, accounts, balances, positions, and activities in Personal mode', async () => {
+    const calls: { url: URL; method?: string; signature: string | null; body: string }[] = [];
+    const client = new SnapTradeClient({
+      clientId: 'CID-PERSONAL',
+      consumerKey: 'CKEY-PERSONAL',
+      pacingDelayMs: 0,
+      fetchFn: async (input, init) => {
+        const url = new URL(String(input));
+        const headers = new Headers(init?.headers);
+        const body = String(init?.body ?? '');
+        calls.push({ url, method: init?.method, signature: headers.get('signature'), body });
+
+        if (url.pathname === '/api/v1/snapTrade/login') {
+          return makeJsonResponse({
+            redirectURI: 'https://app.snaptrade.com/snapTrade/redeemToken?token=personal-ro',
+          });
+        }
+        if (url.pathname === '/api/v1/accounts') {
+          return makeJsonResponse([
+            {
+              id: 'p-acct-1',
+              name: 'Personal Fidelity',
+              number: '99887766',
+              institution_name: 'Fidelity',
+              balance: { total: { amount: 50000, currency: 'USD' } },
+            },
+          ]);
+        }
+        if (url.pathname === '/api/v1/accounts/p-acct-1/balances') {
+          return makeJsonResponse([
+            { currency: { code: 'USD' }, cash: 1000, total: { amount: 50000, currency: 'USD' } },
+          ]);
+        }
+        if (url.pathname === '/api/v1/accounts/p-acct-1/positions') {
+          return makeJsonResponse([]);
+        }
+        if (url.pathname === '/api/v1/accounts/p-acct-1/activities') {
+          return makeJsonResponse([]);
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const portalUrl = await client.createConnectionPortalUrl(null, null, {
+      customRedirect: 'https://w2fu.example.com/settings/integrations',
+    });
+    assert.equal(portalUrl, 'https://app.snaptrade.com/snapTrade/redeemToken?token=personal-ro');
+
+    const accounts = await client.listAccounts(null, null);
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0]!.id, 'p-acct-1');
+
+    const balances = await client.getAccountBalances(null, null, 'p-acct-1');
+    assert.equal(balances[0]!.totalCents, 5_000_000);
+
+    await client.getAccountPositions(null, null, 'p-acct-1');
+    await client.getAccountActivities(null, null, 'p-acct-1', {
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+    });
+
+    assert.equal(calls.length, 5);
+    for (const call of calls) {
+      assert.equal(call.url.searchParams.get('clientId'), 'CID-PERSONAL');
+      assert.ok(call.url.searchParams.get('timestamp'));
+      assert.equal(call.url.searchParams.has('userId'), false);
+      assert.equal(call.url.searchParams.has('userSecret'), false);
+
+      const content = call.body ? (JSON.parse(call.body) as unknown) : null;
+      const expectedSig = signSnapTradeRequest({
+        consumerKey: 'CKEY-PERSONAL',
+        path: call.url.pathname,
+        query: call.url.search.slice(1),
+        content,
+      });
+      assert.equal(call.signature, expectedSig);
+    }
+
+    assert.deepEqual(JSON.parse(calls[0]!.body), {
+      connectionType: 'read',
+      customRedirect: 'https://w2fu.example.com/settings/integrations',
+    });
+    assert.equal(calls[4]!.url.searchParams.get('startDate'), '2026-01-01');
+    assert.equal(calls[4]!.url.searchParams.get('endDate'), '2026-01-31');
+  });
+
+  it('rejects partial userId/userSecret credentials with SnapTradeConfigError', async () => {
+    let fetchCalled = false;
+    const client = new SnapTradeClient({
+      clientId: 'CID',
+      consumerKey: 'CKEY',
+      pacingDelayMs: 0,
+      fetchFn: async () => {
+        fetchCalled = true;
+        return makeJsonResponse([]);
+      },
+    });
+
+    await assert.rejects(() => client.listAccounts('u1', null), SnapTradeConfigError);
+    await assert.rejects(() => client.listAccounts(null, 'sec1'), SnapTradeConfigError);
+    await assert.rejects(() => client.createConnectionPortalUrl('u1', ''), SnapTradeConfigError);
+    await assert.rejects(
+      () => client.getAccountBalances('', 'sec1', 'acct-1'),
+      SnapTradeConfigError,
+    );
+    assert.equal(fetchCalled, false);
   });
 });

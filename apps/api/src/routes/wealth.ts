@@ -19,6 +19,7 @@ import type {
   WealthTxType,
 } from '@w2fu/shared';
 import type { UpsertWealthBalanceSnapshotInput, UpdateWealthHoldingInput } from '../types/db.js';
+import { DEFAULT_SIMPLEFIN_ALLOWED_HOSTS } from '../config.js';
 import { parseEncryptionKey, SecretCryptoError } from '../crypto-secrets.js';
 import { Decimal, ZERO, roundCents } from '../decimal.js';
 import { SimpleFinUpstreamError, SimpleFinValidationError } from '../wealth/simplefin-client.js';
@@ -1588,7 +1589,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           ctx.config.snaptradeClientId?.trim() && ctx.config.snaptradeConsumerKey?.trim(),
         ),
         simplefin_allowed_hosts: [
-          ...(ctx.config.simplefinAllowedHosts ?? ['bridge.simplefin.org']),
+          ...(ctx.config.simplefinAllowedHosts ?? DEFAULT_SIMPLEFIN_ALLOWED_HOSTS),
         ],
         simplefin_daily_limit: SIMPLEFIN_DAILY_REQUEST_LIMIT,
         connections,

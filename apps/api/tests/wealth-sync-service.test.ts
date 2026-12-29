@@ -66,7 +66,31 @@ class FakeSimpleFinClient implements SimpleFinClientLike {
 class FakeSnapTradeClient implements SnapTradeClientLike {
   registerCalls: string[] = [];
 
-  portalCalls: { userId: string; userSecret: string; customRedirect?: string }[] = [];
+  portalCalls: {
+    userId: string | null | undefined;
+    userSecret: string | null | undefined;
+    customRedirect?: string;
+  }[] = [];
+
+  listCalls: { userId: string | null | undefined; userSecret: string | null | undefined }[] = [];
+
+  balanceCalls: {
+    userId: string | null | undefined;
+    userSecret: string | null | undefined;
+    accountId: string;
+  }[] = [];
+
+  positionCalls: {
+    userId: string | null | undefined;
+    userSecret: string | null | undefined;
+    accountId: string;
+  }[] = [];
+
+  activityCalls: {
+    userId: string | null | undefined;
+    userSecret: string | null | undefined;
+    accountId: string;
+  }[] = [];
 
   deleteCalls: string[] = [];
 
@@ -83,18 +107,21 @@ class FakeSnapTradeClient implements SnapTradeClientLike {
     alreadyMissing: false,
   };
 
+  registerError: Error | null = null;
+
   deleteError: Error | null = null;
 
   listError: Error | null = null;
 
   async registerUser(userId: string): Promise<{ userId: string; userSecret: string }> {
     this.registerCalls.push(userId);
+    if (this.registerError) throw this.registerError;
     return { userId, userSecret: `secret-${userId}` };
   }
 
   async createConnectionPortalUrl(
-    userId: string,
-    userSecret: string,
+    userId?: string | null,
+    userSecret?: string | null,
     opts?: { customRedirect?: string },
   ): Promise<string> {
     this.portalCalls.push({ userId, userSecret, customRedirect: opts?.customRedirect });
@@ -107,32 +134,39 @@ class FakeSnapTradeClient implements SnapTradeClientLike {
     return this.deleteResult;
   }
 
-  async listAccounts(): Promise<SnapTradeAccountPayload[]> {
+  async listAccounts(
+    userId?: string | null,
+    userSecret?: string | null,
+  ): Promise<SnapTradeAccountPayload[]> {
+    this.listCalls.push({ userId, userSecret });
     if (this.listError) throw this.listError;
     return this.accounts;
   }
 
   async getAccountBalances(
-    _userId: string,
-    _userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradeBalancePayload[]> {
+    this.balanceCalls.push({ userId, userSecret, accountId });
     return this.balancesByAccount.get(accountId) ?? [];
   }
 
   async getAccountPositions(
-    _userId: string,
-    _userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradePositionPayload[]> {
+    this.positionCalls.push({ userId, userSecret, accountId });
     return this.positionsByAccount.get(accountId) ?? [];
   }
 
   async getAccountActivities(
-    _userId: string,
-    _userSecret: string,
+    userId: string | null | undefined,
+    userSecret: string | null | undefined,
     accountId: string,
   ): Promise<SnapTradeActivityPayload[]> {
+    this.activityCalls.push({ userId, userSecret, accountId });
     return this.activitiesByAccount.get(accountId) ?? [];
   }
 }
@@ -1152,6 +1186,101 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     const deleted404 = await service.deleteConnection(stConn2.id);
     assert.equal(deleted404.deleted, true);
     assert.equal(deleted404.upstreamDeleted, true);
+  });
+
+  it('auto-detects SnapTrade Personal API keys on HTTP 400 code 1012, verifies credentials, syncs without userId/userSecret, and deletes locally', async () => {
+    const { db, snapTrade, service } = makeService();
+    const personalKeyErr = new SnapTradeUpstreamError(
+      'SnapTrade upstream returned HTTP 400: {"detail":"Personal SnapTrade keys are provisioned with their user automatically at signup. Use the OAuth bearer flow to access the API; registerUser is not available for personal keys.","status_code":400,"code":"1012"}',
+      400,
+    );
+    snapTrade.registerError = personalKeyErr;
+
+    // If credential verification via listAccounts fails, do not persist an invalid connection
+    snapTrade.listError = new SnapTradeUpstreamError('Invalid signature', 401);
+    await assert.rejects(
+      () => service.registerSnaptradeUser({ label: 'Personal ST', defaultOwner: 'user' }),
+      (err: unknown) => err instanceof WealthSyncError && err.statusCode === 502,
+    );
+    assert.equal((await db.listWealthConnections()).length, 0);
+
+    // When listAccounts succeeds, persist Personal connection with external_user_id === 'personal'
+    snapTrade.listError = null;
+    snapTrade.accounts = [makeSnapTradeAccount({ id: 'st-personal-1', balanceCents: 25_000_000 })];
+    snapTrade.balancesByAccount.set('st-personal-1', [
+      { currency: 'USD', cashCents: 100_000, buyingPowerCents: 100_000, totalCents: 25_000_000 },
+    ]);
+    snapTrade.positionsByAccount.set('st-personal-1', [
+      {
+        externalHoldingKey: 'sym-vti',
+        symbol: 'VTI',
+        securityName: 'Vanguard Total Stock Market ETF',
+        assetType: 'etf',
+        currency: 'USD',
+        units: '100',
+        priceCents: 249_00,
+        marketValueCents: 24_900_000,
+        averagePurchasePriceCents: 200_00,
+        openPnlCents: 4_900_000,
+      },
+    ]);
+    snapTrade.activitiesByAccount.set('st-personal-1', [
+      {
+        id: 'act-p-1',
+        type: 'DIVIDEND',
+        amountCents: 15_000,
+        units: null,
+        priceCents: null,
+        feeCents: 0,
+        currency: 'USD',
+        symbol: 'VTI',
+        description: 'VTI Dividend',
+        tradeDate: '2026-12-20',
+        settlementDate: '2026-12-21',
+        postedDate: '2026-12-20',
+        raw: {},
+      },
+    ]);
+
+    const conn = await service.registerSnaptradeUser({
+      label: 'Personal SnapTrade',
+      defaultOwner: 'user',
+    });
+    assert.equal(conn.provider, 'snaptrade');
+    assert.equal(conn.external_user_id, 'personal');
+
+    // Portal URL omits userId and userSecret
+    const portal = await service.createSnaptradePortalUrl(conn.id, {
+      customRedirect: 'https://w2fu.example.com/settings/integrations',
+    });
+    assert.ok(portal.redirectUrl.startsWith('https://app.snaptrade.com/'));
+    assert.equal(snapTrade.portalCalls.length, 1);
+    assert.equal(snapTrade.portalCalls[0]!.userId, null);
+    assert.equal(snapTrade.portalCalls[0]!.userSecret, null);
+
+    // Sync omits userId and userSecret on all SnapTrade calls
+    const syncRes = await service.syncConnection(conn.id, 'manual');
+    assert.equal(syncRes.status, 'success');
+    assert.equal(syncRes.accounts_synced, 1);
+    assert.equal(syncRes.holdings_synced, 1);
+    assert.equal(syncRes.transactions_synced, 1);
+
+    const lastList = snapTrade.listCalls[snapTrade.listCalls.length - 1]!;
+    assert.equal(lastList.userId, null);
+    assert.equal(lastList.userSecret, null);
+    assert.equal(snapTrade.balanceCalls[0]!.userId, null);
+    assert.equal(snapTrade.balanceCalls[0]!.userSecret, null);
+    assert.equal(snapTrade.positionCalls[0]!.userId, null);
+    assert.equal(snapTrade.positionCalls[0]!.userSecret, null);
+    assert.equal(snapTrade.activityCalls[0]!.userId, null);
+    assert.equal(snapTrade.activityCalls[0]!.userSecret, null);
+
+    // Delete removes local row without calling upstream deleteUser
+    const deleted = await service.deleteConnection(conn.id);
+    assert.equal(deleted.deleted, true);
+    assert.equal(deleted.upstreamDeleted, false);
+    assert.equal(snapTrade.deleteCalls.length, 0);
+    assert.equal(await db.getWealthConnection(conn.id), null);
   });
 
   it('auto-detects opposite-sign equal transfers within ±2 days across accounts while respecting user_edited', async () => {
