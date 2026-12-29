@@ -560,7 +560,11 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
 
       const claimResp = await h.client.post('/api/wealth/connections/simplefin/claim', {
         headers: { 'X-CSRF-Token': csrf },
-        json: { label: 'Household SimpleFIN', default_owner: 'joint', setup_token: setupToken },
+        json: {
+          label: 'Household SimpleFIN',
+          default_owner: 'joint',
+          setup_token: `${setupToken}\n`,
+        },
       });
       assert.equal(claimResp.status, 200);
       const claimRaw = claimResp.rawText;

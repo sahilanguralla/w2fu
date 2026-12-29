@@ -727,6 +727,8 @@ if (isEntrypoint) {
       process.env.NEXTCLOUD_APP_PASSWORD ?? '',
       process.env.ADMIN_PASSWORD ?? '',
       process.env.APP_ADMIN_PASSWORD ?? '',
+      process.env.WEALTH_ENCRYPTION_KEY ?? '',
+      process.env.SNAPTRADE_CONSUMER_KEY ?? '',
     ]);
     console.error('Fatal startup error:', safeMsg);
     process.exit(1);

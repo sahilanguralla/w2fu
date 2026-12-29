@@ -1314,4 +1314,121 @@ describe('WealthAnalyticsService', () => {
     assert.equal(tx1w.total_count, 0);
     assert.equal(tx1w.inflows_cents, 0);
   });
+
+  it('includes non-USD holdings with native currency in household getHoldings while excluding them from USD totals', async () => {
+    const db = new FakeDatabase();
+    const usdAcct = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'US Brokerage',
+      account_last4: '1111',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'brokerage',
+      currency: 'USD',
+      source_kind: 'snaptrade',
+    });
+    const cadAcct = await db.upsertAccount({
+      institution: 'TD Canada',
+      account_label: 'CAD Brokerage',
+      account_last4: '2222',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'brokerage',
+      currency: 'CAD',
+      source_kind: 'simplefin',
+    });
+
+    await db.upsertWealthHolding({
+      account_id: usdAcct.id,
+      source: 'snaptrade',
+      external_holding_key: 'US-VTI',
+      symbol: 'VTI',
+      asset_type: 'etf',
+      currency: 'USD',
+      shares: '10',
+      market_price_cents: 30_000,
+      market_value_cents: 300_000,
+      cost_basis_total_cents: 250_000,
+    });
+    await db.upsertWealthHolding({
+      account_id: cadAcct.id,
+      source: 'simplefin',
+      external_holding_key: 'CA-XIU',
+      symbol: 'XIU',
+      asset_type: 'etf',
+      currency: 'CAD',
+      shares: '100',
+      market_price_cents: 4_000,
+      market_value_cents: 400_000,
+      cost_basis_total_cents: 300_000,
+      cost_basis_needs_review: true,
+    });
+    await db.upsertWealthHoldingSnapshot({
+      account_id: cadAcct.id,
+      snapshot_date: '2026-11-28',
+      holding_key: 'CA-XIU',
+      symbol: 'XIU',
+      shares: '100',
+      market_value_cents: 350_000,
+      cost_basis_total_cents: 300_000,
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({
+        enabled: true,
+        periodReturns: {
+          VTI: {
+            ticker: 'VTI',
+            current_price_cents: 30_000,
+            currency: 'USD',
+            as_of_date: '2026-12-28',
+            change_1d_cents: 100,
+            change_1d_pct: 0.33,
+            change_1w_cents: 500,
+            change_1w_pct: 1.69,
+            change_1m_cents: 1_000,
+            change_1m_pct: 3.45,
+            change_1y_cents: 3_000,
+            change_1y_pct: 11.11,
+            reference_prices: { '1D': 29_900, '1W': 29_500, '1M': 29_000, '1Y': 27_000 },
+            source: 'yahoo',
+            fetched_at: '2026-12-28T18:00:00Z',
+          },
+        },
+      }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    const res = await service.getHoldings({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+
+    assert.equal(res.holdings.length, 2);
+    assert.equal(res.non_usd_excluded_count, 1);
+    assert.equal(res.needs_review_count, 1);
+
+    const cadRow = res.holdings.find((h) => h.symbol === 'XIU');
+    assert.ok(cadRow);
+    assert.equal(cadRow.currency, 'CAD');
+    assert.equal(cadRow.effective_market_value_cents, 400_000);
+    assert.equal(cadRow.price_source, 'snapshot');
+    assert.equal(cadRow.period_delta_cents, 50_000);
+
+    // USD summary totals must exclude the CAD holding completely
+    assert.equal(res.total_market_value_cents, 300_000);
+    assert.equal(res.total_cost_basis_cents, 250_000);
+    assert.equal(res.total_unrealized_gain_cents, 50_000);
+    assert.equal(res.period_delta_cents, 10_000);
+  });
 });

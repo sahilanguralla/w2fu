@@ -1134,6 +1134,9 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (!targetAccount) {
       throw new WealthSyncError('Target canonical account not found', 404);
     }
+    if (!targetAccount.is_active) {
+      throw new WealthSyncError('Cannot link to an inactive account', 400);
+    }
 
     if (
       existingPa.canonical_account_id !== null &&
@@ -1335,9 +1338,7 @@ export class WealthSyncService implements WealthSyncServicePort {
       owner: connection.default_owner,
       tax_wrapper: classification.taxWrapper,
       plan_number: '',
-      disambiguator: desc.accountNumberLast4
-        ? ''
-        : `${connection.provider}:${desc.externalAccountId}`,
+      disambiguator: `${connection.provider}:${desc.externalAccountId}`,
       account_kind: classification.accountKind,
       account_subtype: classification.accountSubtype,
       source_kind: connection.provider,
@@ -1587,8 +1588,11 @@ export class WealthSyncService implements WealthSyncServicePort {
       const existing = existingByKey.get(pos.externalHoldingKey);
       const unitsDec = new Decimal(pos.units);
       const avgPerShare = pos.averagePurchasePriceCents;
-      const basisTotal =
-        avgPerShare !== null && unitsDec.gt(ZERO)
+      const isUnavailable = existing?.cost_basis_mode === 'unavailable';
+      const costBasisPerShareCents = isUnavailable ? null : avgPerShare;
+      const costBasisTotalCents = isUnavailable
+        ? null
+        : avgPerShare !== null && unitsDec.gt(ZERO)
           ? roundCents(new Decimal(avgPerShare).mul(unitsDec))
           : null;
 
@@ -1604,9 +1608,13 @@ export class WealthSyncService implements WealthSyncServicePort {
         market_price_cents: pos.priceCents,
         market_value_cents: pos.marketValueCents,
         raw_cost_basis_cents: avgPerShare,
-        cost_basis_total_cents: basisTotal,
-        cost_basis_per_share_cents: avgPerShare,
-        cost_basis_mode: existing ? existing.cost_basis_mode : 'auto',
+        cost_basis_total_cents: costBasisTotalCents,
+        cost_basis_per_share_cents: costBasisPerShareCents,
+        cost_basis_mode: isUnavailable
+          ? 'unavailable'
+          : existing
+            ? existing.cost_basis_mode
+            : 'auto',
         cost_basis_needs_review: false,
         as_of: capturedAtIso,
       });

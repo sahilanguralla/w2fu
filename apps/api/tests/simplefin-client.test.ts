@@ -63,7 +63,7 @@ describe('SimpleFinClient.claimSetupToken', () => {
       },
     });
 
-    const accessUrl = await client.claimSetupToken(encodeSetupToken(claimUrl));
+    const accessUrl = await client.claimSetupToken(`${encodeSetupToken(claimUrl)}\n`);
     assert.equal(accessUrl, expectedAccessUrl);
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.url, claimUrl);
@@ -85,6 +85,7 @@ describe('SimpleFinClient.claimSetupToken', () => {
       '',
       '   ',
       'not!valid!base64',
+      'aHR0\ncHM6', // embedded control character
       'aHR0cHM6Ly9icmlkZ2Uuc2ltcGxlZmluLm9yZw', // missing padding
       'YWJjZA==', // invalid padding for length
       Buffer.from([0xff, 0xfe, 0xfd]).toString('base64'), // invalid UTF-8

@@ -263,10 +263,13 @@ function isLoopbackHost(bareHost: string): boolean {
 }
 
 function decodeStrictBase64Utf8(token: string): string {
-  if (typeof token !== 'string' || CONTROL_CHAR_RE.test(token)) {
+  if (typeof token !== 'string') {
     throw new SimpleFinValidationError('SimpleFIN setup token must be a valid string');
   }
   const trimmed = token.trim();
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    throw new SimpleFinValidationError('SimpleFIN setup token must be a valid string');
+  }
   if (!trimmed || trimmed.length % 4 !== 0 || !STRICT_BASE64_RE.test(trimmed)) {
     throw new SimpleFinValidationError('SimpleFIN setup token is not valid base64');
   }

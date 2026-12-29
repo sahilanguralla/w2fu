@@ -45,7 +45,7 @@ import {
   type WealthHoldingsSort,
 } from '../../api/client';
 import { ResponsiveTableBox } from '../../shared/components/UiPrimitives';
-import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
+import { formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
 import {
   formatDeltaPercent,
   formatNativeOrUsd,
@@ -65,6 +65,7 @@ export interface HoldingsTableCardProps {
   onSortChange: (sort: WealthHoldingsSort) => void;
   accounts: WealthAccountTreeItem[];
   selectedAccountId: number | null;
+  currency?: string;
   onChanged: () => void | Promise<void>;
   onUnauthorized?: () => void;
 }
@@ -105,9 +106,11 @@ export default function HoldingsTableCard({
   onSortChange,
   accounts,
   selectedAccountId,
+  currency = 'USD',
   onChanged,
   onUnauthorized,
 }: HoldingsTableCardProps) {
+  const summaryCurrency = selectedAccountId !== null ? currency : 'USD';
   // Cost-basis / holding edit modal
   const [editTarget, setEditTarget] = useState<WealthHoldingDetail | null>(null);
   const [editMode, setEditMode] = useState<CostBasisMode>('auto');
@@ -333,7 +336,7 @@ export default function HoldingsTableCard({
                     className="mono-value"
                     sx={{ fontWeight: 700, color: 'text.primary' }}
                   >
-                    {formatCurrency(holdings.total_market_value_cents)}
+                    {formatNativeOrUsd(holdings.total_market_value_cents, summaryCurrency)}
                   </Box>
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
@@ -344,7 +347,7 @@ export default function HoldingsTableCard({
                     sx={{ fontWeight: 700, color: getDeltaColor(holdings.period_delta_cents) }}
                   >
                     {holdings.period_delta_cents !== null
-                      ? `${formatCurrency(holdings.period_delta_cents, { showSign: true })} (${formatDeltaPercent(holdings.period_delta_pct)})`
+                      ? `${formatNativeOrUsd(holdings.period_delta_cents, summaryCurrency, { showSign: true })} (${formatDeltaPercent(holdings.period_delta_pct)})`
                       : '—'}
                   </Box>
                 </Typography>
@@ -359,7 +362,7 @@ export default function HoldingsTableCard({
                     }}
                   >
                     {holdings.total_unrealized_gain_cents !== null
-                      ? `${formatCurrency(holdings.total_unrealized_gain_cents, { showSign: true })} (${formatDeltaPercent(holdings.total_unrealized_gain_pct)})`
+                      ? `${formatNativeOrUsd(holdings.total_unrealized_gain_cents, summaryCurrency, { showSign: true })} (${formatDeltaPercent(holdings.total_unrealized_gain_pct)})`
                       : '—'}
                   </Box>
                 </Typography>

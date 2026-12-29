@@ -664,7 +664,9 @@ const TRANSACTIONS_STUB: WealthTransactionsResponse = {
   ],
 };
 
-async function startWealthTestServer(opts: { empty?: boolean } = {}): Promise<{
+async function startWealthTestServer(
+  opts: { empty?: boolean; includeCadBrokerage?: boolean } = {},
+): Promise<{
   server: Server;
   port: number;
   recordedCalls: string[];
@@ -734,6 +736,36 @@ async function startWealthTestServer(opts: { empty?: boolean } = {}): Promise<{
         const accountIdParam = reqUrl.searchParams.get('account_id');
         const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
         const payload = opts.empty ? buildEmptyOverview(reqUrl) : buildPopulatedOverview(reqUrl);
+        if (opts.includeCadBrokerage) {
+          const cadBrokerageAcct = makeAccount(6, {
+            institution: 'TD Canada',
+            account_label: 'Canadian Brokerage',
+            owner: 'user',
+            tax_wrapper: 'taxable',
+            account_subtype: 'brokerage',
+            currency: 'CAD',
+            source_kind: 'simplefin',
+          });
+          payload.accounts.push({
+            account: cadBrokerageAcct,
+            balance_cents: 2_500_000,
+            available_balance_cents: 100_000,
+            delta_cents: 150_000,
+            delta_pct: 6.38,
+            coverage: 'full',
+            baseline_date: '2026-11-28',
+            last_snapshot_date: '2026-12-28',
+            sources: ['simplefin'],
+            holdings_count: 1,
+          });
+          if (reqAccountId === 6) {
+            payload.net_worth_cents = 2_500_000;
+            payload.assets_cents = 2_500_000;
+            payload.liabilities_cents = 0;
+            payload.delta_cents = 150_000;
+            payload.delta_pct = 6.38;
+          }
+        }
         if (reqAccountId === 2) {
           setTimeout(() => {
             response.writeHead(200, { Connection: 'close', 'Content-Type': 'application/json' });
@@ -746,15 +778,55 @@ async function startWealthTestServer(opts: { empty?: boolean } = {}): Promise<{
         const accountIdParam = reqUrl.searchParams.get('account_id');
         const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
         const payload =
-          opts.empty || (reqAccountId !== null && reqAccountId !== 1)
+          opts.includeCadBrokerage && reqAccountId === 6
             ? {
                 ...HOLDINGS_STUB,
-                account_id: reqAccountId,
-                holdings: [],
-                total_market_value_cents: 0,
+                account_id: 6,
+                total_market_value_cents: 2_500_000,
+                total_cost_basis_cents: 2_000_000,
+                total_unrealized_gain_cents: 500_000,
+                total_unrealized_gain_pct: 25,
+                period_delta_cents: 150_000,
+                period_delta_pct: 6.38,
                 needs_review_count: 0,
+                non_usd_excluded_count: 0,
+                holdings: [
+                  {
+                    ...HOLDINGS_STUB.holdings[0]!,
+                    id: 60,
+                    account_id: 6,
+                    source: 'simplefin' as const,
+                    external_holding_key: 'CA-XIU',
+                    symbol: 'XIU',
+                    security_name: 'iShares S&P/TSX 60 Index ETF',
+                    currency: 'CAD',
+                    shares: '500',
+                    market_price_cents: 5_000,
+                    market_value_cents: 2_500_000,
+                    cost_basis_total_cents: 2_000_000,
+                    cost_basis_per_share_cents: 4_000,
+                    cost_basis_needs_review: false,
+                    account_label: 'Canadian Brokerage',
+                    effective_shares: '500',
+                    effective_market_value_cents: 2_500_000,
+                    effective_cost_basis_total_cents: 2_000_000,
+                    unrealized_gain_cents: 500_000,
+                    unrealized_gain_pct: 25,
+                    period_delta_cents: 150_000,
+                    period_delta_pct: 6.38,
+                    price_source: 'snapshot' as const,
+                  },
+                ],
               }
-            : { ...HOLDINGS_STUB, account_id: reqAccountId };
+            : opts.empty || (reqAccountId !== null && reqAccountId !== 1)
+              ? {
+                  ...HOLDINGS_STUB,
+                  account_id: reqAccountId,
+                  holdings: [],
+                  total_market_value_cents: 0,
+                  needs_review_count: 0,
+                }
+              : { ...HOLDINGS_STUB, account_id: reqAccountId };
         if (reqAccountId === 2) {
           setTimeout(() => {
             response.writeHead(200, { Connection: 'close', 'Content-Type': 'application/json' });
@@ -766,7 +838,30 @@ async function startWealthTestServer(opts: { empty?: boolean } = {}): Promise<{
       } else if (reqPath === '/api/wealth/transactions') {
         const accountIdParam = reqUrl.searchParams.get('account_id');
         const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
-        if (opts.empty) {
+        if (opts.includeCadBrokerage && reqAccountId === 6) {
+          body = {
+            ...TRANSACTIONS_STUB,
+            account_id: 6,
+            inflows_cents: 300_000,
+            outflows_cents: 50_000,
+            net_cash_flow_cents: 250_000,
+            total_count: 1,
+            transactions: [
+              {
+                ...TRANSACTIONS_STUB.transactions[0]!,
+                id: 601,
+                account_id: 6,
+                external_tx_id: 'tx-cad-1',
+                amount_cents: 300_000,
+                currency: 'CAD',
+                payee: 'TD Dividend',
+                description: 'ETF Distribution',
+                tx_type: 'dividend',
+                account_label: 'Canadian Brokerage',
+              },
+            ],
+          };
+        } else if (opts.empty) {
           body = {
             ...TRANSACTIONS_STUB,
             account_id: reqAccountId,
@@ -1122,4 +1217,78 @@ test('Wealth page renders guided onboarding empty state when no accounts exist',
   assert.match(text, /SimpleFIN/);
   assert.match(text, /SnapTrade/);
   assert.match(text, /Manual Asset \/ Liability/);
+});
+
+test('Wealth non-USD Account Detail renders Holdings summary and Cash Flow KPIs in native currency', async (t) => {
+  const { server, port } = await startWealthTestServer({ includeCadBrokerage: true });
+  t.after(() => closeServer(server));
+  const { debugOrigin } = await launchChrome(t, 'w2fu-wealth-cad-');
+  const cdp = await openPage(debugOrigin, 'about:blank');
+  t.after(() => cdp.close());
+
+  const uncaughtErrors: string[] = [];
+  cdp.on('Runtime.exceptionThrown', (params) => {
+    uncaughtErrors.push(JSON.stringify(params));
+  });
+
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    screenWidth: 1440,
+    screenHeight: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.call('Page.navigate', { url: `http://127.0.0.1:${port}/wealth/accounts/6` });
+
+  let ready = false;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const res = await cdp.call('Runtime.evaluate', {
+      expression: `Boolean(
+        document.querySelector('[data-testid="wealth-account-detail-header"]') &&
+        document.querySelector('[data-testid="wealth-holdings-card"]') &&
+        document.querySelector('[data-testid="wealth-transactions-card"]') &&
+        (document.querySelector('[data-testid="wealth-holdings-card"]')?.textContent || '').includes('XIU')
+      )`,
+      returnByValue: true,
+    });
+    if ((res.result as { value?: boolean })?.value) {
+      ready = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(ready, true, 'Non-USD Account Detail view did not render in time');
+
+  const snap = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const holdingsHeader =
+        document.querySelector('[data-testid="wealth-holdings-card"]')?.textContent || '';
+      const txCard =
+        document.querySelector('[data-testid="wealth-transactions-card"]')?.textContent || '';
+      return { holdingsHeader, txCard, csp: window.__cspViolations || [] };
+    })()`,
+    returnByValue: true,
+  });
+  const val = (snap.result as { value?: { holdingsHeader: string; txCard: string; csp: string[] } })
+    ?.value ?? { holdingsHeader: '', txCard: '', csp: [] };
+
+  assert.match(val.holdingsHeader, /CAD 25,000\.00/);
+  assert.match(val.holdingsHeader, /\+CAD 1,500\.00/);
+  assert.match(val.holdingsHeader, /\+CAD 5,000\.00/);
+  assert.ok(
+    !val.holdingsHeader.includes('$'),
+    `Expected non-USD holdings card to omit '$', got: ${val.holdingsHeader}`,
+  );
+
+  assert.match(val.txCard, /CAD 3,000\.00/);
+  assert.match(val.txCard, /CAD 500\.00/);
+  assert.match(val.txCard, /\+CAD 2,500\.00/);
+  assert.ok(
+    !val.txCard.includes('$'),
+    `Expected non-USD transactions card to omit '$', got: ${val.txCard}`,
+  );
+
+  assert.deepEqual(val.csp, []);
+  assert.deepEqual(uncaughtErrors, []);
 });

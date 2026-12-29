@@ -1183,6 +1183,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       weight: number;
       ticker: string | null;
       isCash: boolean;
+      isExcludedNonUsd: boolean;
     }[] = [];
 
     for (const { account, weight } of scopedAccounts) {
@@ -1190,14 +1191,15 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       const rows = winningByAccount.get(account.id) ?? [];
       for (const h of rows) {
         const holdingCurrency = normalizeCurrency(h.currency);
-        if (!isAccountScoped && (acctCurrency !== 'USD' || holdingCurrency !== 'USD')) {
+        const isExcludedNonUsd =
+          !isAccountScoped && (acctCurrency !== 'USD' || holdingCurrency !== 'USD');
+        if (isExcludedNonUsd) {
           nonUsdExcludedCount += 1;
-          continue;
         }
         const isCash = (h.asset_type ?? '').trim().toLowerCase() === 'cash';
-        const ticker = isCash ? null : getSafeTicker(h.symbol);
+        const ticker = isCash || isExcludedNonUsd ? null : getSafeTicker(h.symbol);
         if (ticker) symbolsSet.add(ticker);
-        candidateRows.push({ holding: h, account, weight, ticker, isCash });
+        candidateRows.push({ holding: h, account, weight, ticker, isCash, isExcludedNonUsd });
       }
     }
 
@@ -1222,7 +1224,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     let needsReviewCount = 0;
 
     const details: WealthHoldingDetail[] = candidateRows.map(
-      ({ holding: h, account, weight, ticker, isCash }) => {
+      ({ holding: h, account, weight, ticker, isCash, isExcludedNonUsd }) => {
         const rawShares = (() => {
           try {
             return parseDecimal(h.shares, 'shares');
@@ -1286,16 +1288,18 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
           }
         }
 
-        totalMarketValueCents += effectiveMarketValueCents;
-        if (effectiveCostBasisCents !== null) {
-          hasAnyCostBasis = true;
-          totalCostBasisCents += effectiveCostBasisCents;
-          matchedBasisMarketValueCents += effectiveMarketValueCents;
-        }
-        if (periodDeltaCents !== null) {
-          hasAnyPeriodDelta = true;
-          totalPeriodDeltaCents += periodDeltaCents;
-          matchedDeltaCurrentValueCents += effectiveMarketValueCents;
+        if (!isExcludedNonUsd) {
+          totalMarketValueCents += effectiveMarketValueCents;
+          if (effectiveCostBasisCents !== null) {
+            hasAnyCostBasis = true;
+            totalCostBasisCents += effectiveCostBasisCents;
+            matchedBasisMarketValueCents += effectiveMarketValueCents;
+          }
+          if (periodDeltaCents !== null) {
+            hasAnyPeriodDelta = true;
+            totalPeriodDeltaCents += periodDeltaCents;
+            matchedDeltaCurrentValueCents += effectiveMarketValueCents;
+          }
         }
         if (h.cost_basis_needs_review) {
           needsReviewCount += 1;

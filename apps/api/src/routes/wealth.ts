@@ -285,7 +285,7 @@ function parseBoundedText(
   raw: unknown,
   fieldName: string,
   maxLen: number,
-  opts?: { required?: boolean },
+  opts?: { required?: boolean; trimBeforeControlCheck?: boolean },
 ): string {
   if (raw === undefined || raw === null) {
     if (opts?.required) throw new Error(`${fieldName} is required`);
@@ -294,10 +294,10 @@ function parseBoundedText(
   if (typeof raw !== 'string') {
     throw new Error(`${fieldName} must be a string`);
   }
-  if (CONTROL_CHAR_RE.test(raw)) {
+  const trimmed = raw.trim();
+  if (CONTROL_CHAR_RE.test(opts?.trimBeforeControlCheck ? trimmed : raw)) {
     throw new Error(`${fieldName} contains invalid control characters`);
   }
-  const trimmed = raw.trim();
   if (opts?.required && !trimmed) {
     throw new Error(`${fieldName} is required`);
   }
@@ -1620,6 +1620,7 @@ export function createWealthRouter(ctx: AppContext): Router {
             : 'joint';
         setupToken = parseBoundedText(payload.setup_token, 'setup_token', MAX_SETUP_TOKEN_LEN, {
           required: true,
+          trimBeforeControlCheck: true,
         });
       } catch (err) {
         sendJson(

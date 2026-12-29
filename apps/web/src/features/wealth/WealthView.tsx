@@ -877,6 +877,7 @@ export default function WealthView({
                     onSortChange={setHoldingsSort}
                     accounts={allAccounts}
                     selectedAccountId={selectedAccountId}
+                    currency={selectedAccountItem.account.currency || 'USD'}
                     onChanged={refreshAll}
                     onUnauthorized={onUnauthorized}
                   />
@@ -904,6 +905,7 @@ export default function WealthView({
                   pageSize={TX_PAGE_SIZE}
                   onPageChange={setTxPage}
                   showAccountColumn={false}
+                  currency={selectedAccountItem.account.currency || 'USD'}
                   onTransactionUpdated={refreshAll}
                   onUnauthorized={onUnauthorized}
                 />

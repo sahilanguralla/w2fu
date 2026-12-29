@@ -93,6 +93,10 @@ const WRAPPER_OPTIONS: { value: TaxWrapper; label: string }[] = [
   { value: 'roth', label: 'Roth' },
   { value: '529', label: '529' },
   { value: 'credit_card', label: 'Credit Card' },
+  { value: 'real_estate', label: 'Real Estate' },
+  { value: 'loan_mortgage', label: 'Mortgage / Loan' },
+  { value: 'other_asset', label: 'Other Asset' },
+  { value: 'other_liability', label: 'Other Liability' },
 ];
 
 const WRAPPER_LABELS: Record<string, string> = Object.fromEntries(

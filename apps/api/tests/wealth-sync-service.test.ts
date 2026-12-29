@@ -1521,4 +1521,202 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.equal(allRes.errors.length, 1);
     assert.equal(allRes.runs.length, 2);
   });
+
+  it('uses unique disambiguator in sync so CAD or post-deactivation accounts never collide with existing USD/inactive rows', async () => {
+    const { db, simpleFin, service } = makeService({
+      now: () => new Date('2026-12-28T16:00:00Z'),
+    });
+
+    const existingUsd = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Old USD Brokerage',
+      account_last4: '1234',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      currency: 'USD',
+      is_active: true,
+    });
+
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-cad-1234',
+          name: 'Canadian Brokerage',
+          currency: 'CAD',
+          accountNumberLast4: '1234',
+          balanceCents: 5_000_000,
+        }),
+      ],
+    };
+
+    const claim = await service.claimSimplefinToken({
+      label: 'SF Cross Currency',
+      defaultOwner: 'user',
+      setupToken: 'dG9rZW4=',
+    });
+
+    const afterCadAccounts = await db.listAccounts({ activeOnly: false });
+    assert.equal(afterCadAccounts.length, 2);
+    const cadAcc = afterCadAccounts.find((a) => a.currency === 'CAD');
+    assert.ok(cadAcc);
+    assert.notEqual(cadAcc.id, existingUsd.id);
+    assert.equal(cadAcc.disambiguator, 'simplefin:sf-cad-1234');
+    const usdStillIntact = await db.getAccount(existingUsd.id);
+    assert.equal(usdStillIntact?.currency, 'USD');
+    assert.equal(usdStillIntact?.account_label, 'Old USD Brokerage');
+
+    // Deactivate the original USD account and sync a new USD account sharing (institution, last4, owner)
+    await db.updateAccount(existingUsd.id, { is_active: false });
+    const nowDate = new Date('2026-12-29T16:00:00Z');
+    const nextSimpleFin = new FakeSimpleFinClient();
+    const svc = new WealthSyncService({
+      db,
+      simpleFinClient: nextSimpleFin,
+      encryptionKey: TEST_KEY_HEX,
+      now: () => nowDate,
+    });
+    nextSimpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-usd-new-1234',
+          name: 'New USD Brokerage',
+          currency: 'USD',
+          accountNumberLast4: '1234',
+          balanceCents: 7_500_000,
+        }),
+      ],
+    };
+    const claim2 = await svc.claimSimplefinToken({
+      label: 'SF Reactivate Check',
+      defaultOwner: 'user',
+      setupToken: 'dG9rZW4=',
+    });
+    assert.ok(claim.connection.id !== claim2.connection.id);
+
+    const allAccounts = await db.listAccounts({ activeOnly: false });
+    assert.equal(allAccounts.length, 3);
+    const oldInactive = await db.getAccount(existingUsd.id);
+    assert.equal(oldInactive?.is_active, false);
+    const newUsd = allAccounts.find((a) => a.disambiguator === 'simplefin:sf-usd-new-1234');
+    assert.ok(newUsd);
+    assert.notEqual(newUsd.id, existingUsd.id);
+    assert.equal(newUsd.is_active, true);
+    assert.equal(newUsd.currency, 'USD');
+  });
+
+  it('rejects linking or merging a provider account into an inactive canonical account', async () => {
+    const { db, service } = makeService();
+    const conn = await service.registerSnaptradeUser({
+      label: 'ST Link Check',
+      defaultOwner: 'user',
+    });
+    const inactiveTarget = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Deactivated Target',
+      account_last4: '9999',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      is_active: false,
+    });
+    const activeSource = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Active Source',
+      account_last4: '8888',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      is_active: true,
+    });
+    const pendingPa = await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'snaptrade',
+      external_account_id: 'st-inactive-pending',
+      institution_name: 'Fidelity',
+      account_name: 'Pending Brokerage',
+      sync_status: 'pending_review',
+    });
+    const linkedPa = await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'snaptrade',
+      external_account_id: 'st-inactive-merge',
+      institution_name: 'Fidelity',
+      account_name: 'Linked Brokerage',
+      canonical_account_id: activeSource.id,
+      sync_status: 'linked',
+    });
+
+    await assert.rejects(
+      () =>
+        service.linkProviderAccount(pendingPa.id, {
+          action: 'link_existing',
+          canonicalAccountId: inactiveTarget.id,
+        }),
+      (err: unknown) =>
+        err instanceof WealthSyncError && err.statusCode === 400 && /inactive/i.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        service.linkProviderAccount(linkedPa.id, {
+          action: 'link_existing',
+          canonicalAccountId: inactiveTarget.id,
+          confirmMerge: true,
+        }),
+      (err: unknown) =>
+        err instanceof WealthSyncError && err.statusCode === 400 && /inactive/i.test(err.message),
+    );
+
+    const paAfter = await db.getWealthProviderAccount(pendingPa.id);
+    assert.equal(paAfter?.sync_status, 'pending_review');
+    assert.equal(paAfter?.canonical_account_id, null);
+    const linkedAfter = await db.getWealthProviderAccount(linkedPa.id);
+    assert.equal(linkedAfter?.canonical_account_id, activeSource.id);
+    assert.equal((await db.getAccount(activeSource.id))?.is_active, true);
+  });
+
+  it('preserves unavailable cost basis on SnapTrade re-sync even when averagePurchasePriceCents is present', async () => {
+    const { db, snapTrade, service } = makeService({
+      now: () => new Date('2026-12-28T16:00:00Z'),
+    });
+    const stConn = await service.registerSnaptradeUser({
+      label: 'ST Unavailable Basis',
+      defaultOwner: 'user',
+    });
+    snapTrade.accounts = [makeSnapTradeAccount({ id: 'st-unavail-1', accountNumberLast4: '5150' })];
+    snapTrade.balancesByAccount.set('st-unavail-1', [
+      { currency: 'USD', cashCents: 0, buyingPowerCents: 0, totalCents: 2_800_000 },
+    ]);
+    snapTrade.positionsByAccount.set('st-unavail-1', [
+      {
+        externalHoldingKey: 'st-vti-unavail',
+        symbol: 'VTI',
+        securityName: 'Vanguard Total Stock Market ETF',
+        assetType: 'etf',
+        currency: 'USD',
+        units: '100',
+        priceCents: 280_00,
+        marketValueCents: 2_800_000,
+        averagePurchasePriceCents: 210_00,
+        openPnlCents: 700_000,
+      },
+    ]);
+
+    await service.syncConnection(stConn.id, 'manual');
+    const holding = (await db.listWealthHoldings())[0]!;
+    assert.equal(holding.cost_basis_total_cents, 2_100_000);
+
+    await db.updateWealthHolding(holding.id, {
+      cost_basis_mode: 'unavailable',
+      cost_basis_total_cents: null,
+      cost_basis_per_share_cents: null,
+      cost_basis_needs_review: false,
+    });
+
+    await service.syncConnection(stConn.id, 'manual');
+    const afterResync = await db.getWealthHolding(holding.id);
+    assert.equal(afterResync?.cost_basis_mode, 'unavailable');
+    assert.equal(afterResync?.cost_basis_total_cents, null);
+    assert.equal(afterResync?.cost_basis_per_share_cents, null);
+    assert.equal(afterResync?.cost_basis_needs_review, false);
+  });
 });

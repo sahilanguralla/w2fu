@@ -38,7 +38,6 @@ import type {
 import React, { useState } from 'react';
 import { getErrorMessage, isUnauthorizedError, updateWealthTransaction } from '../../api/client';
 import { KpiCard, ResponsiveTableBox } from '../../shared/components/UiPrimitives';
-import { formatCurrency } from '../../shared/formatters';
 import { formatNativeOrUsd } from './wealth-helpers';
 
 export interface TransactionsCashFlowCardProps {
@@ -55,6 +54,7 @@ export interface TransactionsCashFlowCardProps {
   pageSize: number;
   onPageChange: (page: number) => void;
   showAccountColumn: boolean;
+  currency?: string;
   onTransactionUpdated: () => void | Promise<void>;
   onUnauthorized?: () => void;
 }
@@ -84,6 +84,7 @@ export default function TransactionsCashFlowCard({
   pageSize,
   onPageChange,
   showAccountColumn,
+  currency = 'USD',
   onTransactionUpdated,
   onUnauthorized,
 }: TransactionsCashFlowCardProps) {
@@ -178,17 +179,19 @@ export default function TransactionsCashFlowCard({
           >
             <KpiCard
               label={`Inflows (${period})`}
-              value={formatCurrency(data?.inflows_cents ?? 0)}
+              value={formatNativeOrUsd(data?.inflows_cents ?? 0, currency)}
               valueColor="success"
             />
             <KpiCard
               label={`Outflows (${period})`}
-              value={formatCurrency(data?.outflows_cents ?? 0)}
+              value={formatNativeOrUsd(data?.outflows_cents ?? 0, currency)}
               valueColor="error"
             />
             <KpiCard
               label={`Net Cash Flow (${period})`}
-              value={formatCurrency(data?.net_cash_flow_cents ?? 0, { showSign: true })}
+              value={formatNativeOrUsd(data?.net_cash_flow_cents ?? 0, currency, {
+                showSign: true,
+              })}
               valueColor={
                 (data?.net_cash_flow_cents ?? 0) > 0
                   ? 'success'
