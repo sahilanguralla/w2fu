@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.2](https://github.com/sahilanguralla/w2fu/compare/v0.11.1...v0.11.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **wealth:** migrate SnapTrade client to v2 endpoints to avoid HTTP 410 ([#28](https://github.com/sahilanguralla/w2fu/issues/28)) ([6e2f007](https://github.com/sahilanguralla/w2fu/commit/6e2f007c18f1f028361496e38da992f90a36d891f5087c814764c6536d24b7f4))
+
 ## [0.11.1](https://github.com/sahilanguralla/w2fu/compare/v0.11.0...v0.11.1) (2026-12-29)
 
 
