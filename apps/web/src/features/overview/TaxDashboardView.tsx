@@ -18,7 +18,6 @@ import Divider from '@mui/material/Divider';
 import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import InputLabel from '@mui/material/InputLabel';
-import LinearProgress from '@mui/material/LinearProgress';
 import MenuItem from '@mui/material/MenuItem';
 import Paper from '@mui/material/Paper';
 import Select from '@mui/material/Select';
@@ -64,14 +63,16 @@ import {
   formatPercent,
   parseDollarsToCents,
 } from '../../shared/formatters';
+import AnnualActionPlanCard from './AnnualActionPlanCard';
 import EstimatedPaymentModal from './EstimatedPaymentModal';
+import GuidedAgencyRow from './GuidedAgencyRow';
 import {
   buildAnnualPenaltyOverview,
-  computeCoveragePercent,
+  buildGuidedOverviewModel,
   countNeedsConfirmationItems,
   countQuarterlyActionItems,
-  formatBalanceBadge,
   hasActiveScenarioOverrides,
+  type OverviewBasis,
   resolveEarnerOverpaymentSummary,
 } from './overview-helpers';
 import WaterfallSection, { type WaterfallFilterMode } from './WaterfallSection';
@@ -200,22 +201,6 @@ function mapWarningSeverity(severity: string | undefined): 'error' | 'warning' |
   return 'info';
 }
 
-function mapBalanceBadgeColor(className: string): ChipProps['color'] {
-  if (className.includes('badge-extracted')) {
-    return 'success';
-  }
-  if (className.includes('badge-scanned') || className.includes('badge-warning')) {
-    return 'warning';
-  }
-  if (className.includes('badge-error')) {
-    return 'error';
-  }
-  if (className.includes('badge-info')) {
-    return 'info';
-  }
-  return 'default';
-}
-
 interface SummaryMetricRowData {
   label: string;
   value: string;
@@ -264,25 +249,25 @@ interface ExpandableSummaryCardProps {
   title: string;
   badgeText?: string;
   badgeColor?: ChipProps['color'];
-  coveragePct?: number;
   headlineRows: SummaryMetricRowData[];
   detailRows: SummaryMetricRowData[];
   expanded: boolean;
   onToggle: () => void;
+  testId?: string;
 }
 
 function ExpandableSummaryCard({
   title,
   badgeText,
   badgeColor = 'default',
-  coveragePct,
   headlineRows,
   detailRows,
   expanded,
   onToggle,
+  testId,
 }: ExpandableSummaryCardProps) {
   return (
-    <Card component="article">
+    <Card component="article" data-testid={testId}>
       <CardContent sx={{ p: 2.25, '&:last-child': { pb: 2.25 } }}>
         <Stack spacing={1.5}>
           <Box
@@ -299,33 +284,6 @@ function ExpandableSummaryCard({
             </Typography>
             {badgeText ? <StatusChip label={badgeText} color={badgeColor} /> : null}
           </Box>
-
-          {typeof coveragePct === 'number' ? (
-            <Box>
-              <Box
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  mb: 0.5,
-                }}
-              >
-                <Typography variant="caption" color="text.secondary">
-                  Covered by withholding
-                </Typography>
-                <Typography variant="caption" className="mono-value" sx={{ fontWeight: 700 }}>
-                  {coveragePct}%
-                </Typography>
-              </Box>
-              <LinearProgress
-                className="coverage-progress"
-                variant="determinate"
-                value={coveragePct}
-                aria-label={`${title} withholding coverage`}
-                sx={{ height: 7, borderRadius: 4 }}
-              />
-            </Box>
-          ) : null}
 
           <Stack divider={<Divider flexItem />}>
             {headlineRows.map((row) => (
@@ -560,7 +518,10 @@ export default function TaxDashboardView({
     },
     [onSubTabChange],
   );
+  const [overviewBasis, setOverviewBasis] = useState<OverviewBasis>('current');
   const [earnerScope, setEarnerScope] = useState<EarnerScope>('both');
+  const [earnerTableOpen, setEarnerTableOpen] = useState(false);
+  const [penaltyDetailsOpen, setPenaltyDetailsOpen] = useState(false);
   const [scenarioOpen, setScenarioOpen] = useState(false);
   const [waterfallFilterMode, setWaterfallFilterMode] = useState<WaterfallFilterMode>('all');
 
@@ -723,19 +684,22 @@ export default function TaxDashboardView({
     }
   }
 
-  const annual = summary?.annual || null;
-  const combined = annual?.combined;
-  const federal = annual?.federal;
+  const guidedModel = useMemo(
+    () => (summary ? buildGuidedOverviewModel(summary, overviewBasis, { scheduleAi }) : null),
+    [summary, overviewBasis, scheduleAi],
+  );
+
+  const annual = guidedModel?.activeAnnual || summary?.annual || null;
   const california = annual?.california || null;
   const newYork = annual?.new_york || null;
-  const statesMap = annual?.states || {};
   const activeStatesList = Array.isArray(annual?.active_states)
     ? annual.active_states
     : [...(california ? ['CA'] : []), ...(newYork ? ['NY'] : [])];
   const hasCA = activeStatesList.includes('CA') && Boolean(california);
-  const payroll = annual?.payroll;
-  const quarterly = summary?.quarterly || null;
-  const earnerBreakdown = summary?.earner_breakdown || null;
+  // Payroll taxes card is explicitly YTD recorded (per-check FICA withholding is not projected)
+  const payroll = summary?.annual?.payroll || annual?.payroll;
+  const quarterly = guidedModel?.activeQuarterly || summary?.quarterly || null;
+  const earnerBreakdown = guidedModel?.activeEarnerBreakdown || summary?.earner_breakdown || null;
   const activeEarner = earnerBreakdown ? earnerBreakdown[earnerScope] : null;
   const earnerOverpaymentSummary = useMemo(
     () => resolveEarnerOverpaymentSummary(earnerBreakdown),
@@ -768,10 +732,6 @@ export default function TaxDashboardView({
     () => jurisdictionMetaList.map(({ key, label }) => ({ key, label })),
     [jurisdictionMetaList],
   );
-  const combinedHintParts = [
-    'Federal',
-    ...activeStatesList.map((st) => statesMap[st]?.state_name || st),
-  ];
   const warnings = Array.isArray(summary?.reconciliation_warnings)
     ? summary.reconciliation_warnings
     : [];
@@ -779,15 +739,15 @@ export default function TaxDashboardView({
     () => (Array.isArray(summary?.estimated_payments) ? summary.estimated_payments : []),
     [summary?.estimated_payments],
   );
-  const totalDirectPaymentsCents = useMemo(
-    () => estimatedPayments.reduce((sum, p) => sum + Number(p?.amount_cents || 0), 0),
-    [estimatedPayments],
-  );
 
   const needsReviewCount = useMemo(() => countNeedsConfirmationItems(waterfall), [waterfall]);
   const quarterlyActionCount = useMemo(
-    () => countQuarterlyActionItems(quarterly, scheduleAi),
-    [quarterly, scheduleAi],
+    () =>
+      countQuarterlyActionItems(
+        quarterly,
+        Boolean(quarterly?.schedule_ai_enabled && guidedModel?.basis !== 'projected'),
+      ),
+    [quarterly, guidedModel?.basis],
   );
   const scenarioActive = hasActiveScenarioOverrides({
     appliedPriceCents,
@@ -795,6 +755,12 @@ export default function TaxDashboardView({
     includeProjectedRsus,
     scheduleAi,
   });
+
+  useEffect(() => {
+    if (guidedModel && !guidedModel.hasYearEndEstimate && overviewBasis === 'projected') {
+      setOverviewBasis('current');
+    }
+  }, [guidedModel, overviewBasis]);
 
   useEffect(() => {
     if (
@@ -815,8 +781,6 @@ export default function TaxDashboardView({
       setQuarterlyViewMode('safe_harbor');
     }
   }
-
-  const combinedBalanceDueCents = Number(combined?.total_balance_due_cents || 0);
 
   return (
     <Stack spacing={2.5}>
@@ -1036,12 +1000,251 @@ export default function TaxDashboardView({
             <CardContent sx={{ py: 6, textAlign: 'center' }}>
               <CircularProgress size={28} sx={{ mb: 1.5 }} />
               <Typography variant="subtitle1">
-                Calculating {effectiveYear} tax projection...
+                Calculating {effectiveYear} tax summary...
               </Typography>
             </CardContent>
           </Card>
-        ) : annual ? (
+        ) : annual && guidedModel ? (
           <Stack component="section" spacing={2.5} aria-label="Annual tax summary">
+            {/* Unified Calculation Basis Bar (Current So Far Default <-> Year-End Estimate) */}
+            <Paper
+              component="section"
+              aria-label="Calculation basis selector"
+              sx={{
+                px: 2,
+                py: 1.25,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 1.5,
+              }}
+            >
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+              >
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  {effectiveYear} Tax Summary
+                </Typography>
+                {quarterly?.as_of_date ? (
+                  <Typography variant="caption" color="text.secondary">
+                    · As of {quarterly.as_of_date}
+                  </Typography>
+                ) : null}
+                {guidedModel.basis === 'projected' ? (
+                  <StatusChip
+                    label={`Includes +${guidedModel.remainingPaychecks} remaining paycheck${
+                      guidedModel.remainingPaychecks === 1 ? '' : 's'
+                    }`}
+                    color="primary"
+                  />
+                ) : earnerBreakdown?.both?.has_w2 ? (
+                  <StatusChip label="Finalized via W-2" color="success" />
+                ) : (
+                  <StatusChip
+                    label={
+                      includeProjectedRsus && guidedModel.hasScheduledRsus
+                        ? 'Recorded so far + scheduled RSUs'
+                        : 'Recorded so far'
+                    }
+                    color="success"
+                  />
+                )}
+              </Stack>
+
+              {guidedModel.hasYearEndEstimate ? (
+                <ToggleButtonGroup
+                  exclusive
+                  size="small"
+                  value={guidedModel.basis}
+                  data-testid="overview-basis-toggle"
+                  onChange={(_event, nextBasis: OverviewBasis | null) => {
+                    if (nextBasis) {
+                      setOverviewBasis(nextBasis);
+                    }
+                  }}
+                  aria-label="Calculation basis"
+                >
+                  <ToggleButton value="current" data-testid="overview-basis-current">
+                    Current So Far
+                  </ToggleButton>
+                  <ToggleButton value="projected" data-testid="overview-basis-projected">
+                    Year-End Estimate (+{guidedModel.remainingPaychecks})
+                  </ToggleButton>
+                </ToggleButtonGroup>
+              ) : (
+                <Chip
+                  label={earnerBreakdown?.both?.has_w2 ? 'Finalized via W-2' : 'Year complete'}
+                  size="small"
+                  variant="outlined"
+                />
+              )}
+            </Paper>
+
+            {/* Needs-Review & Data Warnings */}
+            {needsReviewCount > 0 ? (
+              <Alert
+                severity="warning"
+                className="review-callout"
+                role="status"
+                action={
+                  <Button
+                    type="button"
+                    color="inherit"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setWaterfallFilterMode('needs_review');
+                      setOverviewSubTab('waterfall');
+                    }}
+                  >
+                    Review Now →
+                  </Button>
+                }
+              >
+                <strong>
+                  {needsReviewCount} extracted line item{needsReviewCount === 1 ? '' : 's'}
+                </strong>{' '}
+                need confirmation to lock your {effectiveYear} estimate.
+              </Alert>
+            ) : null}
+
+            {warnings.length > 0 ? (
+              <Stack component="section" spacing={1.5} aria-label="Tax reconciliation alerts">
+                {warnings.map((w) => (
+                  <Alert
+                    key={`${w.code || 'warn'}-${w.title}-${w.message}`}
+                    severity={mapWarningSeverity(w.severity)}
+                    role="status"
+                  >
+                    <AlertTitle>{w.title}</AlertTitle>
+                    {w.message}
+                  </Alert>
+                ))}
+              </Stack>
+            ) : null}
+
+            {/* 1B Next-Step Action Plan Hero */}
+            <AnnualActionPlanCard
+              model={guidedModel}
+              annualPenaltyOverview={annualPenaltyOverview}
+              penaltyDetailsOpen={penaltyDetailsOpen}
+              onTogglePenaltyDetails={() => setPenaltyDetailsOpen((prev) => !prev)}
+              onRecordPayment={(agency) =>
+                setPaymentModalPrefill({
+                  jurisdiction: agency.key,
+                  quarter: agency.nextActionQuarter,
+                  amountCents: agency.step1PayNowCents,
+                })
+              }
+              onOpenQuarterly={() => setOverviewSubTab('quarterly')}
+            />
+
+            {/* 1C Horizontal Tax Agency Rows with Visual Safe Harbor Cutoff Tick */}
+            <Stack
+              component="section"
+              spacing={1.5}
+              aria-label="Tax breakdown by agency"
+              data-testid="agency-rows-section"
+            >
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: { xs: 'flex-start', sm: 'center' },
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1.5,
+                }}
+              >
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <Typography variant="h6" sx={{ fontSize: '1rem', fontWeight: 700 }}>
+                    Your Tax Agencies
+                  </Typography>
+                  {stateSummary ? (
+                    <Chip
+                      label={`States: ${stateSummary.mode === 'custom' ? 'Custom' : 'Auto-Detect'}`}
+                      color="info"
+                      size="small"
+                    />
+                  ) : null}
+                  {activeStatesList.length === 0 ? (
+                    <Chip
+                      label="No state detected yet — upload W-2/payslip or set state in Settings"
+                      size="small"
+                      variant="outlined"
+                    />
+                  ) : null}
+                </Stack>
+
+                <Stack
+                  direction="row"
+                  spacing={2}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <Box
+                      aria-hidden="true"
+                      sx={{ width: 10, height: 10, borderRadius: 0.5, bgcolor: 'primary.main' }}
+                    />
+                    <Typography variant="caption" color="text.secondary">
+                      Withheld
+                    </Typography>
+                  </Stack>
+                  {guidedModel.actionPlan.totalDirectPaidCents > 0 ? (
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                      <Box
+                        aria-hidden="true"
+                        sx={{ width: 10, height: 10, borderRadius: 0.5, bgcolor: 'success.main' }}
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        Direct paid
+                      </Typography>
+                    </Stack>
+                  ) : null}
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <Box
+                      aria-hidden="true"
+                      sx={{ width: 2.5, height: 12, borderRadius: 1, bgcolor: 'text.primary' }}
+                    />
+                    <Typography variant="caption" color="text.secondary">
+                      Penalty-free cutoff (Safe Harbor)
+                    </Typography>
+                  </Stack>
+                </Stack>
+              </Box>
+
+              <Stack spacing={1.5}>
+                {guidedModel.agencies.map((agency) => (
+                  <GuidedAgencyRow
+                    key={agency.key}
+                    agency={agency}
+                    annual={annual}
+                    basis={guidedModel.basis}
+                    nyProjectedDeltaCents={guidedModel.nyProjectedDeltaCents}
+                    expanded={Boolean(expandedCards[agency.key])}
+                    onToggle={() => toggleSummaryCard(agency.key)}
+                    onPayNow={(target) =>
+                      setPaymentModalPrefill({
+                        jurisdiction: target.key,
+                        quarter: target.nextActionQuarter,
+                        amountCents: target.step1PayNowCents,
+                      })
+                    }
+                  />
+                ))}
+              </Stack>
+            </Stack>
+
+            {/* Secondary: Who Paid What (Primary vs. Spouse) Synced to Active Basis */}
             {earnerBreakdown && activeEarner ? (
               <Card
                 component="section"
@@ -1049,7 +1252,7 @@ export default function TaxDashboardView({
                 data-testid="earner-breakdown-panel"
               >
                 <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
-                  <Stack spacing={2.5}>
+                  <Stack spacing={2.25}>
                     <Box
                       sx={{
                         display: 'flex',
@@ -1069,7 +1272,10 @@ export default function TaxDashboardView({
                             fontWeight: 700,
                           }}
                         >
-                          Income &amp; Tax Breakdown
+                          Who Paid What ·{' '}
+                          {guidedModel.basis === 'projected'
+                            ? 'Year-End Estimate'
+                            : 'Current So Far'}
                         </Typography>
                         <Stack
                           direction="row"
@@ -1082,7 +1288,7 @@ export default function TaxDashboardView({
                           </Typography>
                           {earnerScope !== 'both' ? (
                             <Chip
-                              label={`${activeEarner.income_share_pct}% of projected household income`}
+                              label={`${activeEarner.income_share_pct}% of household income`}
                               color="info"
                               size="small"
                             />
@@ -1113,81 +1319,6 @@ export default function TaxDashboardView({
                       </ToggleButtonGroup>
                     </Box>
 
-                    <Box
-                      sx={{
-                        display: 'grid',
-                        gridTemplateColumns: {
-                          xs: '1fr',
-                          sm: 'repeat(2, 1fr)',
-                          lg: 'repeat(4, 1fr)',
-                        },
-                        gap: 2,
-                      }}
-                    >
-                      <KpiCard
-                        label="Earned YTD"
-                        value={formatCurrency(activeEarner.earned_ytd_cents)}
-                        hint={`Wages ${formatCurrency(activeEarner.wages_ytd_cents)}${
-                          activeEarner.investment_income_ytd_cents !== 0
-                            ? ` · Invest ${formatCurrency(activeEarner.investment_income_ytd_cents)}`
-                            : ''
-                        }${
-                          activeEarner.rsu_vested_cents > 0
-                            ? ` · Vested RSU ${formatCurrency(activeEarner.rsu_vested_cents)}`
-                            : ''
-                        }`}
-                      />
-                      <KpiCard
-                        label={`Projected ${effectiveYear} Income`}
-                        value={formatCurrency(activeEarner.projected_income_cents)}
-                        hint={
-                          activeEarner.projected_remaining_wages_cents > 0 ||
-                          activeEarner.projected_remaining_rsu_cents > 0
-                            ? [
-                                activeEarner.projected_remaining_wages_cents > 0
-                                  ? `+${formatCurrency(activeEarner.projected_remaining_wages_cents)} (${activeEarner.remaining_paychecks} paychecks)`
-                                  : null,
-                                activeEarner.projected_remaining_rsu_cents > 0
-                                  ? `+${formatCurrency(activeEarner.projected_remaining_rsu_cents)} proj. RSU`
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')
-                            : activeEarner.has_w2
-                              ? 'Finalized via W-2'
-                              : 'Matches YTD actuals'
-                        }
-                      />
-                      <KpiCard
-                        label="Taxes Paid YTD"
-                        value={formatCurrency(activeEarner.total.taxes_paid_ytd_cents)}
-                        hint={`Withheld ${formatCurrency(activeEarner.total.withheld_ytd_cents)}${
-                          activeEarner.total.direct_payments_cents > 0
-                            ? ` · Direct ${formatCurrency(activeEarner.total.direct_payments_cents)}`
-                            : ''
-                        }`}
-                      />
-                      <KpiCard
-                        label="Projected Tax Payments"
-                        value={formatCurrency(activeEarner.total.projected_tax_payments_cents)}
-                        highlight
-                        valueColor={
-                          activeEarner.total.projected_balance_due_cents > 0 ? 'warning' : 'success'
-                        }
-                        hint={`Est. ${earnerScope === 'both' ? 'tax' : 'share'} ${formatCurrency(
-                          activeEarner.total.projected_tax_liability_cents,
-                        )} · ${
-                          activeEarner.total.projected_balance_due_cents > 0
-                            ? `Underpaid ${formatCurrency(activeEarner.total.projected_balance_due_cents)}`
-                            : activeEarner.total.projected_balance_due_cents < 0
-                              ? `Overpaid ${formatCurrency(
-                                  Math.abs(activeEarner.total.projected_balance_due_cents),
-                                )}`
-                              : 'Settled ($0.00)'
-                        }`}
-                      />
-                    </Box>
-
                     {earnerOverpaymentSummary && activeStandingEarners.length > 0 ? (
                       <Box data-testid="earner-overpayment-summary">
                         <Box
@@ -1204,8 +1335,8 @@ export default function TaxDashboardView({
                             Who Overpaid vs. Underpaid
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            Based on each earner&apos;s income contribution in each jurisdiction to
-                            guide withholding adjustments
+                            Split by each person&apos;s income in each tax agency to guide
+                            withholding adjustments
                           </Typography>
                         </Box>
 
@@ -1288,7 +1419,7 @@ export default function TaxDashboardView({
                                   </Typography>
 
                                   <Typography variant="caption" color="text.secondary">
-                                    Projected payments{' '}
+                                    Payments{' '}
                                     <Box component="span" className="mono-value">
                                       {formatCurrency(standing.projected_tax_payments_cents)}
                                     </Box>{' '}
@@ -1393,112 +1524,194 @@ export default function TaxDashboardView({
                       </Box>
                     ) : null}
 
-                    <Box>
-                      <Box
-                        sx={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          flexWrap: 'wrap',
-                          gap: 1,
-                          mb: 1,
-                        }}
-                      >
-                        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                          Taxes Paid &amp; Projected Payments by Jurisdiction (
-                          {activeEarner.display_name})
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          As of {earnerBreakdown.as_of_date}
-                        </Typography>
-                      </Box>
+                    {/* Compact Income Summary + Collapsible Detailed Earner Table */}
+                    <Box
+                      sx={{
+                        display: 'grid',
+                        gridTemplateColumns: {
+                          xs: '1fr',
+                          sm: 'repeat(3, 1fr)',
+                        },
+                        gap: 1.5,
+                      }}
+                    >
+                      <KpiCard
+                        label="Earned YTD"
+                        value={formatCurrency(activeEarner.earned_ytd_cents)}
+                        hint={`Wages ${formatCurrency(activeEarner.wages_ytd_cents)}${
+                          activeEarner.investment_income_ytd_cents !== 0
+                            ? ` · Invest ${formatCurrency(activeEarner.investment_income_ytd_cents)}`
+                            : ''
+                        }${
+                          activeEarner.rsu_vested_cents > 0
+                            ? ` · Vested RSU ${formatCurrency(activeEarner.rsu_vested_cents)}`
+                            : ''
+                        }`}
+                      />
+                      <KpiCard
+                        label={
+                          guidedModel.basis === 'projected'
+                            ? `Year-End Est. ${effectiveYear} Income`
+                            : `${effectiveYear} Income (Current Basis)`
+                        }
+                        value={formatCurrency(activeEarner.projected_income_cents)}
+                        hint={
+                          activeEarner.projected_remaining_wages_cents > 0 ||
+                          activeEarner.projected_remaining_rsu_cents > 0
+                            ? [
+                                activeEarner.projected_remaining_wages_cents > 0
+                                  ? `+${formatCurrency(activeEarner.projected_remaining_wages_cents)} (${activeEarner.remaining_paychecks} paychecks)`
+                                  : null,
+                                activeEarner.projected_remaining_rsu_cents > 0
+                                  ? `+${formatCurrency(activeEarner.projected_remaining_rsu_cents)} scheduled RSU`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : activeEarner.has_w2
+                              ? 'Finalized via W-2'
+                              : 'Matches YTD actuals'
+                        }
+                      />
+                      <KpiCard
+                        label={
+                          guidedModel.basis === 'projected'
+                            ? 'Estimated Total Tax Paid'
+                            : 'Tax Paid & Scheduled'
+                        }
+                        value={formatCurrency(activeEarner.total.projected_tax_payments_cents)}
+                        valueColor={
+                          activeEarner.total.projected_balance_due_cents > 0 ? 'warning' : 'success'
+                        }
+                        hint={`Tax ${earnerScope === 'both' ? '' : 'share '}${formatCurrency(
+                          activeEarner.total.projected_tax_liability_cents,
+                        )} · ${
+                          activeEarner.total.projected_balance_due_cents > 0
+                            ? `Owes ${formatCurrency(activeEarner.total.projected_balance_due_cents)}`
+                            : activeEarner.total.projected_balance_due_cents < 0
+                              ? `Overpaid ${formatCurrency(
+                                  Math.abs(activeEarner.total.projected_balance_due_cents),
+                                )}`
+                              : 'Settled ($0.00)'
+                        }`}
+                      />
+                    </Box>
 
-                      <ResponsiveTableBox>
-                        <Table size="small">
-                          <TableHead>
-                            <TableRow>
-                              <TableCell>Jurisdiction</TableCell>
-                              <TableCell align="right">Taxes Paid YTD</TableCell>
-                              <TableCell align="right">Projected Remaining WH</TableCell>
-                              <TableCell align="right">Projected Payments</TableCell>
-                              <TableCell align="right">
-                                Est. {effectiveYear} Tax{earnerScope !== 'both' ? ' Share' : ''}
-                              </TableCell>
-                              <TableCell align="right">Projected Due / (Refund)</TableCell>
-                            </TableRow>
-                          </TableHead>
-                          <TableBody>
-                            {earnerJurisdictionRows.map((row) => {
-                              const isTotal = row.jurisdiction === 'total';
-                              return (
-                                <TableRow
-                                  key={row.jurisdiction}
-                                  hover
-                                  sx={
-                                    isTotal
-                                      ? {
-                                          bgcolor: 'action.hover',
-                                          '& td': { fontWeight: 700 },
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  <TableCell>
-                                    <Box>{row.label}</Box>
-                                    {earnerScope !== 'both' &&
-                                    !isTotal &&
-                                    row.income_share_pct !== undefined ? (
-                                      <Typography
-                                        variant="caption"
-                                        color="text.secondary"
-                                        className="mono-value"
-                                        sx={{ display: 'block' }}
-                                      >
-                                        {row.income_share_pct}% share
-                                      </Typography>
-                                    ) : null}
+                    <Box>
+                      <Button
+                        type="button"
+                        variant="text"
+                        size="small"
+                        data-testid="earner-table-toggle"
+                        endIcon={
+                          earnerTableOpen || earnerScope !== 'both' ? (
+                            <ExpandLessIcon />
+                          ) : (
+                            <ExpandMoreIcon />
+                          )
+                        }
+                        onClick={() => setEarnerTableOpen((prev) => !prev)}
+                        sx={{ px: 0.5 }}
+                      >
+                        {earnerTableOpen || earnerScope !== 'both'
+                          ? `Hide per-agency table (${activeEarner.display_name})`
+                          : `Show per-agency table (${activeEarner.display_name})`}
+                      </Button>
+
+                      <Collapse in={earnerTableOpen || earnerScope !== 'both'} unmountOnExit>
+                        <Box sx={{ mt: 1 }}>
+                          <ResponsiveTableBox>
+                            <Table size="small">
+                              <TableHead>
+                                <TableRow>
+                                  <TableCell>Tax Agency</TableCell>
+                                  <TableCell align="right">Paid YTD</TableCell>
+                                  <TableCell align="right">Upcoming Withholding</TableCell>
+                                  <TableCell align="right">Total Payments</TableCell>
+                                  <TableCell align="right">
+                                    {effectiveYear} Tax{earnerScope !== 'both' ? ' Share' : ''}
                                   </TableCell>
-                                  <TableCell align="right" className="mono-value">
-                                    {formatCurrency(row.taxes_paid_ytd_cents)}
-                                  </TableCell>
-                                  <TableCell align="right" className="mono-value">
-                                    {formatCurrency(row.projected_remaining_withholding_cents)}
-                                  </TableCell>
-                                  <TableCell align="right" className="mono-value">
-                                    {formatCurrency(row.projected_tax_payments_cents)}
-                                  </TableCell>
-                                  <TableCell align="right" className="mono-value">
-                                    {formatCurrency(row.projected_tax_liability_cents)}
-                                  </TableCell>
-                                  <TableCell align="right" className="mono-value">
-                                    <Box>
-                                      {formatCurrency(row.projected_balance_due_cents, {
-                                        showSign: true,
-                                      })}
-                                    </Box>
-                                    {row.projected_balance_due_cents !== 0 ? (
-                                      <Typography
-                                        variant="caption"
-                                        sx={{
-                                          display: 'block',
-                                          color:
-                                            row.projected_balance_due_cents > 0
-                                              ? 'warning.main'
-                                              : 'success.main',
-                                        }}
-                                      >
-                                        {row.projected_balance_due_cents > 0
-                                          ? 'Underpaid'
-                                          : 'Overpaid'}
-                                      </Typography>
-                                    ) : null}
+                                  <TableCell align="right">
+                                    {guidedModel.basis === 'projected'
+                                      ? 'Year-End Due / (Refund)'
+                                      : 'Current Due / (Refund)'}
                                   </TableCell>
                                 </TableRow>
-                              );
-                            })}
-                          </TableBody>
-                        </Table>
-                      </ResponsiveTableBox>
+                              </TableHead>
+                              <TableBody>
+                                {earnerJurisdictionRows.map((row) => {
+                                  const isTotal = row.jurisdiction === 'total';
+                                  return (
+                                    <TableRow
+                                      key={row.jurisdiction}
+                                      hover
+                                      sx={
+                                        isTotal
+                                          ? {
+                                              bgcolor: 'action.hover',
+                                              '& td': { fontWeight: 700 },
+                                            }
+                                          : undefined
+                                      }
+                                    >
+                                      <TableCell>
+                                        <Box>{row.label}</Box>
+                                        {earnerScope !== 'both' &&
+                                        !isTotal &&
+                                        row.income_share_pct !== undefined ? (
+                                          <Typography
+                                            variant="caption"
+                                            color="text.secondary"
+                                            className="mono-value"
+                                            sx={{ display: 'block' }}
+                                          >
+                                            {row.income_share_pct}% share
+                                          </Typography>
+                                        ) : null}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.taxes_paid_ytd_cents)}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.projected_remaining_withholding_cents)}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.projected_tax_payments_cents)}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        {formatCurrency(row.projected_tax_liability_cents)}
+                                      </TableCell>
+                                      <TableCell align="right" className="mono-value">
+                                        <Box>
+                                          {formatCurrency(row.projected_balance_due_cents, {
+                                            showSign: true,
+                                          })}
+                                        </Box>
+                                        {row.projected_balance_due_cents !== 0 ? (
+                                          <Typography
+                                            variant="caption"
+                                            sx={{
+                                              display: 'block',
+                                              color:
+                                                row.projected_balance_due_cents > 0
+                                                  ? 'warning.main'
+                                                  : 'success.main',
+                                            }}
+                                          >
+                                            {row.projected_balance_due_cents > 0
+                                              ? 'Underpaid'
+                                              : 'Overpaid'}
+                                          </Typography>
+                                        ) : null}
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                              </TableBody>
+                            </Table>
+                          </ResponsiveTableBox>
+                        </Box>
+                      </Collapse>
                     </Box>
 
                     {earnerScope !== 'both' &&
@@ -1524,649 +1737,58 @@ export default function TaxDashboardView({
               </Card>
             ) : null}
 
-            {/* Combined Hero KPI Grid */}
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' },
-                gap: 2,
-              }}
-            >
-              <KpiCard
-                label={`Combined ${effectiveYear} Income Tax`}
-                value={formatCurrency(combined?.total_income_tax_cents)}
-                hint={combinedHintParts.join(' + ')}
-              />
-              <KpiCard
-                label="Combined Withheld + Excess OASDI"
-                value={formatCurrency(combined?.total_withheld_cents)}
-                hint={`Includes paycheck, RSU, and OASDI credits${
-                  totalDirectPaymentsCents > 0
-                    ? ` · + ${formatCurrency(totalDirectPaymentsCents)} direct payments in Quarterly`
-                    : ''
-                }`}
-              />
-              <KpiCard
-                label="Combined Balance Due / (Refund)"
-                value={formatCurrency(combined?.total_balance_due_cents, { showSign: true })}
-                highlight
-                valueColor={combinedBalanceDueCents > 0 ? 'warning' : 'success'}
-                hint={
-                  totalDirectPaymentsCents > 0
-                    ? 'Before direct estimated payments'
-                    : 'Net remaining after withholding & credits'
-                }
-              />
-            </Box>
-
-            {/* Potential Underpayment Penalty for Not Paying Within the Year */}
-            {annualPenaltyOverview ? (
-              <Card
-                component="section"
-                aria-label="Potential underpayment penalty for not paying within the year"
-                data-testid="annual-penalty-panel"
-              >
-                <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
-                  <Stack spacing={2}>
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        alignItems: { xs: 'flex-start', sm: 'center' },
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: 1.5,
-                      }}
-                    >
-                      <Box>
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          sx={{
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.06em',
-                            fontWeight: 700,
-                          }}
-                        >
-                          Underpayment Penalty Risk (IRS 2210 / State)
-                        </Typography>
-                        <Typography variant="h6" sx={{ lineHeight: 1.25 }}>
-                          Potential Penalty for Not Paying Within {effectiveYear}
-                        </Typography>
-                      </Box>
-
-                      <Stack
-                        direction="row"
-                        spacing={1}
-                        useFlexGap
-                        sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                      >
-                        <StatusChip
-                          label={
-                            annualPenaltyOverview.hasPenaltyRisk
-                              ? `Est. Penalty: ${formatCurrency(
-                                  annualPenaltyOverview.totalPotentialPenaltyCents,
-                                )}`
-                              : 'No Penalty Expected ($0.00)'
-                          }
-                          color={annualPenaltyOverview.hasPenaltyRisk ? 'error' : 'success'}
-                        />
-                        <Button
-                          type="button"
-                          variant="outlined"
-                          size="small"
-                          data-testid="annual-penalty-open-quarterly"
-                          onClick={() => setOverviewSubTab('quarterly')}
-                        >
-                          View Quarterly Schedule →
-                        </Button>
-                      </Stack>
-                    </Box>
-
-                    {annualPenaltyOverview.hasPenaltyRisk ? (
-                      <>
-                        <Box
-                          sx={{
-                            display: 'grid',
-                            gridTemplateColumns: {
-                              xs: '1fr',
-                              sm: 'repeat(2, 1fr)',
-                              lg: 'repeat(4, 1fr)',
-                            },
-                            gap: 2,
-                          }}
-                        >
-                          <KpiCard
-                            label="Est. Potential Penalty"
-                            value={formatCurrency(annualPenaltyOverview.totalPotentialPenaltyCents)}
-                            highlight
-                            valueColor="error"
-                            hint={`If remaining dues wait until ${annualPenaltyOverview.filingDueDate} filing`}
-                          />
-                          <KpiCard
-                            label="Avoidable by Paying Early"
-                            value={formatCurrency(annualPenaltyOverview.totalAvoidableCents)}
-                            valueColor="success"
-                            hint="Saved by paying remaining shortfalls before deadlines"
-                          />
-                          <KpiCard
-                            label="Already Accrued (Past Due)"
-                            value={formatCurrency(annualPenaltyOverview.totalAccruedCents)}
-                            valueColor={
-                              annualPenaltyOverview.totalAccruedCents > 0 ? 'warning' : 'default'
-                            }
-                            hint={`Accrued through ${annualPenaltyOverview.asOfDate} on missed/late quarters`}
-                          />
-                          <KpiCard
-                            label="Remaining Safe Harbor Shortfall"
-                            value={formatCurrency(
-                              annualPenaltyOverview.totalRemainingShortfallCents,
-                            )}
-                            valueColor={
-                              annualPenaltyOverview.totalRemainingShortfallCents > 0
-                                ? 'warning'
-                                : 'default'
-                            }
-                            hint={`Basis: ${
-                              annualPenaltyOverview.basis === 'schedule_ai'
-                                ? 'Schedule AI'
-                                : 'Safe Harbor'
-                            }`}
-                          />
-                        </Box>
-
-                        {annualPenaltyOverview.rows.length > 0 ? (
-                          <ResponsiveTableBox>
-                            <Table size="small">
-                              <TableHead>
-                                <TableRow>
-                                  <TableCell>Jurisdiction</TableCell>
-                                  <TableCell align="right">Rate (APR)</TableCell>
-                                  <TableCell>Status</TableCell>
-                                  <TableCell align="right">Safe Harbor Shortfall</TableCell>
-                                  <TableCell align="right">Accrued to Date</TableCell>
-                                  <TableCell align="right">Avoidable</TableCell>
-                                  <TableCell align="right">Est. Penalty If Unpaid</TableCell>
-                                </TableRow>
-                              </TableHead>
-                              <TableBody>
-                                {annualPenaltyOverview.rows.map((row) => {
-                                  const rowStatusLabel = row.isExempt
-                                    ? 'Exempt'
-                                    : row.safeHarborMet
-                                      ? 'Safe Harbor Met'
-                                      : 'Penalty Risk';
-                                  const rowStatusColor: ChipProps['color'] =
-                                    row.isExempt || row.safeHarborMet ? 'success' : 'error';
-                                  return (
-                                    <TableRow key={row.key} hover>
-                                      <TableCell sx={{ fontWeight: 600 }}>{row.label}</TableCell>
-                                      <TableCell align="right" className="mono-value">
-                                        {formatPercent(row.annualRate, {
-                                          digits: 1,
-                                          isFraction: true,
-                                        })}
-                                      </TableCell>
-                                      <TableCell>
-                                        <StatusChip label={rowStatusLabel} color={rowStatusColor} />
-                                      </TableCell>
-                                      <TableCell align="right" className="mono-value">
-                                        {formatCurrency(row.remainingShortfallCents)}
-                                      </TableCell>
-                                      <TableCell align="right" className="mono-value">
-                                        {formatCurrency(row.accruedCents)}
-                                      </TableCell>
-                                      <TableCell
-                                        align="right"
-                                        className="mono-value"
-                                        sx={{ color: 'success.main', fontWeight: 600 }}
-                                      >
-                                        {formatCurrency(row.avoidableCents)}
-                                      </TableCell>
-                                      <TableCell
-                                        align="right"
-                                        className="mono-value"
-                                        sx={{
-                                          fontWeight: 700,
-                                          color:
-                                            row.potentialPenaltyCents > 0
-                                              ? 'error.main'
-                                              : 'text.primary',
-                                        }}
-                                      >
-                                        {formatCurrency(row.potentialPenaltyCents)}
-                                      </TableCell>
-                                    </TableRow>
-                                  );
-                                })}
-                              </TableBody>
-                            </Table>
-                          </ResponsiveTableBox>
-                        ) : null}
-
-                        {annualPenaltyOverview.isTaxYearStillOpen ? (
-                          <Typography variant="caption" color="text.secondary">
-                            Note: Extra paycheck withholding completed by Dec 31, {effectiveYear} is
-                            treated by the IRS and states as paid evenly across all 4 quarters
-                            (which can reduce or eliminate accrued underpayment penalties), whereas
-                            direct estimated payments stop accrual from the date paid.
-                          </Typography>
-                        ) : null}
-                      </>
-                    ) : (
-                      <Stack spacing={1.25}>
-                        <Alert severity="success" role="status">
-                          No underpayment penalty expected ($0.00) if you wait until{' '}
-                          {annualPenaltyOverview.filingDueDate} to pay any remaining balance — all
-                          active jurisdictions meet Safe Harbor or fall below statutory de minimis
-                          thresholds.
-                        </Alert>
-                        {annualPenaltyOverview.rows.length > 0 ? (
-                          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                            {annualPenaltyOverview.rows.map((row) => (
-                              <StatusChip
-                                key={row.key}
-                                label={`${row.label}: ${
-                                  row.isExempt ? row.exemptReason || 'Exempt' : 'Safe Harbor Met'
-                                }`}
-                                color="success"
-                              />
-                            ))}
-                          </Stack>
-                        ) : null}
-                      </Stack>
-                    )}
-                  </Stack>
-                </CardContent>
-              </Card>
-            ) : null}
-
-            {needsReviewCount > 0 ? (
-              <Alert
-                severity="warning"
-                className="review-callout"
-                role="status"
-                action={
-                  <Button
-                    type="button"
-                    color="inherit"
-                    size="small"
-                    variant="outlined"
-                    onClick={() => {
-                      setWaterfallFilterMode('needs_review');
-                      setOverviewSubTab('waterfall');
-                    }}
-                  >
-                    Review Now →
-                  </Button>
-                }
-              >
-                <strong>
-                  {needsReviewCount} extracted line item{needsReviewCount === 1 ? '' : 's'}
-                </strong>{' '}
-                need confirmation to lock your {effectiveYear} estimate.
-              </Alert>
-            ) : null}
-
-            {warnings.length > 0 ? (
-              <Stack component="section" spacing={1.5} aria-label="Tax reconciliation alerts">
-                {warnings.map((w) => (
-                  <Alert
-                    key={`${w.code || 'warn'}-${w.title}-${w.message}`}
-                    severity={mapWarningSeverity(w.severity)}
-                    role="status"
-                  >
-                    <AlertTitle>{w.title}</AlertTitle>
-                    {w.message}
-                  </Alert>
-                ))}
-              </Stack>
-            ) : null}
-
-            {stateSummary ? (
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                <Chip
-                  label={`State Mode: ${stateSummary.mode === 'custom' ? 'Custom' : 'Auto-Detect'}`}
-                  color="info"
-                  size="small"
-                />
-                {activeStatesList.length > 0 ? (
-                  activeStatesList.map((stCode) => {
-                    const stObj = statesMap[stCode];
-                    const roleTag = stObj?.role === 'resident' ? 'Resident' : 'Non-Resident';
-                    const noteTag = !stObj?.has_income_tax
-                      ? 'No Income Tax'
-                      : stObj?.needs_configuration
-                        ? 'Configure Rate in Settings'
-                        : roleTag;
-                    return (
-                      <StatusChip
-                        key={stCode}
-                        label={`${stCode}: ${noteTag}`}
-                        color={stObj?.needs_configuration ? 'warning' : 'success'}
-                      />
-                    );
-                  })
-                ) : (
-                  <Chip
-                    label="No state detected yet — upload W-2/payslip or set state in Settings"
-                    size="small"
-                    variant="outlined"
-                  />
-                )}
-              </Stack>
-            ) : null}
-
-            {/* Expandable Jurisdiction Summary Cards */}
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)' },
-                gap: 2,
-              }}
-            >
-              {(() => {
-                const fedBadge = formatBalanceBadge(federal?.balance_due_cents);
-                return (
-                  <ExpandableSummaryCard
-                    title="Federal (Form 1040)"
-                    badgeText={fedBadge.text}
-                    badgeColor={mapBalanceBadgeColor(fedBadge.className)}
-                    coveragePct={computeCoveragePercent(
-                      federal?.withheld_cents,
-                      federal?.total_tax_cents,
-                    )}
-                    expanded={Boolean(expandedCards.federal)}
-                    onToggle={() => toggleSummaryCard('federal')}
-                    headlineRows={[
-                      { label: 'Federal AGI', value: formatCurrency(federal?.agi_cents) },
+            {/* Secondary: Payroll Taxes (YTD Recorded) */}
+            <ExpandableSummaryCard
+              testId="payroll-taxes-card"
+              title={
+                hasCA
+                  ? 'Payroll Taxes (YTD Recorded · Social Security, Medicare, CA SDI)'
+                  : 'Payroll Taxes (YTD Recorded · Social Security & Medicare)'
+              }
+              badgeText={`Excess Social Security Credit: ${formatCurrency(
+                payroll?.excess_oasdi_withheld_cents,
+              )}`}
+              badgeColor="info"
+              expanded={Boolean(expandedCards.payroll)}
+              onToggle={() => toggleSummaryCard('payroll')}
+              headlineRows={[
+                {
+                  label: 'Social Security (OASDI) Tax',
+                  value: formatCurrency(payroll?.total_oasdi_tax_cents),
+                },
+                {
+                  label: 'Social Security Withheld',
+                  value: formatCurrency(payroll?.oasdi_withheld_cents),
+                },
+                {
+                  label: 'Excess Social Security Credit',
+                  value: formatCurrency(payroll?.excess_oasdi_withheld_cents),
+                  emphasize: true,
+                },
+                {
+                  label: 'Total Medicare Tax',
+                  value: formatCurrency(payroll?.total_medicare_tax_cents),
+                },
+              ]}
+              detailRows={[
+                {
+                  label: 'Medicare Withheld',
+                  value: formatCurrency(payroll?.medicare_withheld_cents),
+                },
+                ...(hasCA
+                  ? [
                       {
-                        label: 'Total Federal Tax',
-                        value: formatCurrency(federal?.total_tax_cents),
-                        emphasize: true,
-                      },
-                      { label: 'Federal Withheld', value: formatCurrency(federal?.withheld_cents) },
-                      {
-                        label: 'Balance Due / (Refund)',
-                        value: formatCurrency(federal?.balance_due_cents, { showSign: true }),
-                        emphasize: true,
-                      },
-                    ]}
-                    detailRows={[
-                      { label: 'Wages', value: formatCurrency(federal?.wages_cents) },
-                      {
-                        label: 'Standard Deduction',
-                        value: formatCurrency(federal?.std_deduction_cents),
+                        label: 'CA SDI Tax (CASDI)',
+                        value: formatCurrency(payroll?.total_casdi_tax_cents),
                       },
                       {
-                        label: 'Taxable Income',
-                        value: formatCurrency(federal?.taxable_income_cents),
+                        label: 'CA SDI Withheld',
+                        value: formatCurrency(payroll?.casdi_withheld_cents),
                       },
-                      {
-                        label: 'Ordinary Income Tax',
-                        value: formatCurrency(federal?.ordinary_tax_cents),
-                      },
-                      {
-                        label: 'LTCG / Qual. Div Tax',
-                        value: formatCurrency(federal?.ltcg_tax_cents),
-                      },
-                      {
-                        label: 'Additional Medicare Tax',
-                        value: formatCurrency(federal?.addl_medicare_tax_cents),
-                      },
-                      {
-                        label: 'Net Investment Income Tax (NIIT)',
-                        value: formatCurrency(federal?.niit_tax_cents),
-                      },
-                      {
-                        label: 'Foreign Tax Credit Applied',
-                        value: formatCurrency(federal?.foreign_tax_credit_applied_cents),
-                      },
-                      {
-                        label: 'Excess OASDI Credit',
-                        value: formatCurrency(federal?.excess_oasdi_credit_cents),
-                      },
-                    ]}
-                  />
-                );
-              })()}
-
-              {activeStatesList.map((stCode) => {
-                if (stCode === 'CA' && california) {
-                  const caBadge = formatBalanceBadge(california.balance_due_cents);
-                  return (
-                    <ExpandableSummaryCard
-                      key="CA"
-                      title="California (FTB Form 540)"
-                      badgeText={caBadge.text}
-                      badgeColor={mapBalanceBadgeColor(caBadge.className)}
-                      coveragePct={computeCoveragePercent(
-                        california.withheld_cents,
-                        california.total_tax_cents,
-                      )}
-                      expanded={Boolean(expandedCards.california)}
-                      onToggle={() => toggleSummaryCard('california')}
-                      headlineRows={[
-                        { label: 'CA AGI', value: formatCurrency(california.agi_cents) },
-                        {
-                          label: 'Total CA Income Tax',
-                          value: formatCurrency(california.total_tax_cents),
-                          emphasize: true,
-                        },
-                        { label: 'CA Withheld', value: formatCurrency(california.withheld_cents) },
-                        {
-                          label: 'Balance Due / (Refund)',
-                          value: formatCurrency(california.balance_due_cents, { showSign: true }),
-                          emphasize: true,
-                        },
-                      ]}
-                      detailRows={[
-                        {
-                          label: 'HSA Add-Back (Non-Conformity)',
-                          value: formatCurrency(california.hsa_addback_cents),
-                        },
-                        {
-                          label: 'CA Commuter Add-Back',
-                          value: formatCurrency(california.ca_commuter_addback_cents),
-                        },
-                        {
-                          label: 'Standard Deduction',
-                          value: formatCurrency(california.std_deduction_cents),
-                        },
-                        {
-                          label: 'Taxable Income',
-                          value: formatCurrency(california.taxable_income_cents),
-                        },
-                        {
-                          label: 'Schedule Y Tax',
-                          value: formatCurrency(california.schedule_y_tax_cents),
-                        },
-                        {
-                          label: 'Personal Exemption Credit',
-                          value: formatCurrency(california.personal_exemption_credit_cents),
-                        },
-                        {
-                          label: 'Mental Health Services Tax',
-                          value: formatCurrency(california.mental_health_tax_cents),
-                        },
-                        {
-                          label: 'Other State Tax Credit (OSTC)',
-                          value: formatCurrency(california.ostc_cents),
-                        },
-                        { label: 'CASDI Tax', value: formatCurrency(california.casdi_tax_cents) },
-                        {
-                          label: 'CASDI Withheld',
-                          value: formatCurrency(california.casdi_withheld_cents),
-                        },
-                      ]}
-                    />
-                  );
-                }
-                if (stCode === 'NY' && newYork) {
-                  const nyBadge = formatBalanceBadge(newYork.balance_due_cents);
-                  return (
-                    <ExpandableSummaryCard
-                      key="NY"
-                      title="New York (IT-203 Non-Resident)"
-                      badgeText={nyBadge.text}
-                      badgeColor={mapBalanceBadgeColor(nyBadge.className)}
-                      coveragePct={computeCoveragePercent(
-                        newYork.withheld_cents,
-                        newYork.total_tax_cents,
-                      )}
-                      expanded={Boolean(expandedCards.new_york)}
-                      onToggle={() => toggleSummaryCard('new_york')}
-                      headlineRows={[
-                        {
-                          label: 'NY-Sourced Wages',
-                          value: formatCurrency(newYork.ny_sourced_wages_cents),
-                        },
-                        {
-                          label: 'Allocated NY Tax',
-                          value: formatCurrency(newYork.total_tax_cents),
-                          emphasize: true,
-                        },
-                        { label: 'NY Withheld', value: formatCurrency(newYork.withheld_cents) },
-                        {
-                          label: 'Balance Due / (Refund)',
-                          value: formatCurrency(newYork.balance_due_cents, { showSign: true }),
-                          emphasize: true,
-                        },
-                      ]}
-                      detailRows={[
-                        {
-                          label: 'NY Income Allocation',
-                          value: formatPercent(newYork.ny_income_pct, {
-                            digits: 2,
-                            isFraction: true,
-                          }),
-                        },
-                        {
-                          label: 'NY Base Total Tax',
-                          value: formatCurrency(newYork.base_total_tax_cents),
-                        },
-                      ]}
-                    />
-                  );
-                }
-                const stData = statesMap[stCode];
-                if (!stData || !('sdi_tax_cents' in stData)) {
-                  return null;
-                }
-                const roleLabel = stData.role === 'resident' ? 'Resident' : 'Non-Resident';
-                const stDue = Number(stData.balance_due_cents || 0);
-                const stBadge = formatBalanceBadge(stDue);
-                const badgeLabel = !stData.has_income_tax
-                  ? 'No Income Tax ($0)'
-                  : stData.needs_configuration
-                    ? `Est: ${formatCurrency(stDue, { showSign: true })}`
-                    : stBadge.text;
-                const badgeColor: ChipProps['color'] = !stData.has_income_tax
-                  ? 'success'
-                  : stData.needs_configuration
-                    ? 'warning'
-                    : mapBalanceBadgeColor(stBadge.className);
-                return (
-                  <ExpandableSummaryCard
-                    key={stCode}
-                    title={`${stData.state_name || stCode} (${stCode} · ${roleLabel})`}
-                    badgeText={badgeLabel}
-                    badgeColor={badgeColor}
-                    coveragePct={
-                      stData.has_income_tax
-                        ? computeCoveragePercent(stData.withheld_cents, stData.total_tax_cents)
-                        : undefined
-                    }
-                    expanded={Boolean(expandedCards[stCode])}
-                    onToggle={() => toggleSummaryCard(stCode)}
-                    headlineRows={[
-                      { label: `${stCode} AGI / Sourced`, value: formatCurrency(stData.agi_cents) },
-                      {
-                        label: `Total ${stCode} Tax`,
-                        value: formatCurrency(stData.total_tax_cents),
-                        emphasize: true,
-                      },
-                      { label: `${stCode} Withheld`, value: formatCurrency(stData.withheld_cents) },
-                      {
-                        label: 'Balance Due / (Refund)',
-                        value: formatCurrency(stData.balance_due_cents, { showSign: true }),
-                        emphasize: true,
-                      },
-                    ]}
-                    detailRows={[
-                      {
-                        label: 'Standard Deduction',
-                        value: formatCurrency(stData.std_deduction_cents),
-                      },
-                      {
-                        label: 'Taxable Income',
-                        value: formatCurrency(stData.taxable_income_cents),
-                      },
-                      {
-                        label: 'Effective Rate',
-                        value: formatPercent(stData.effective_rate || 0, {
-                          digits: 2,
-                          isFraction: true,
-                        }),
-                      },
-                      { label: 'SDI / Local Tax', value: formatCurrency(stData.sdi_tax_cents) },
-                      {
-                        label: 'Engine Mode',
-                        value: stData.notes || stData.engine_type || 'Standard',
-                      },
-                    ]}
-                  />
-                );
-              })}
-
-              <ExpandableSummaryCard
-                title={
-                  hasCA
-                    ? 'Payroll Taxes (OASDI / Medicare / CASDI)'
-                    : 'Payroll Taxes (OASDI / Medicare)'
-                }
-                badgeText={`Excess OASDI: ${formatCurrency(payroll?.excess_oasdi_withheld_cents)}`}
-                badgeColor="info"
-                expanded={Boolean(expandedCards.payroll)}
-                onToggle={() => toggleSummaryCard('payroll')}
-                headlineRows={[
-                  {
-                    label: 'Total OASDI Tax',
-                    value: formatCurrency(payroll?.total_oasdi_tax_cents),
-                  },
-                  {
-                    label: 'OASDI Withheld',
-                    value: formatCurrency(payroll?.oasdi_withheld_cents),
-                  },
-                  {
-                    label: 'Excess OASDI Withheld',
-                    value: formatCurrency(payroll?.excess_oasdi_withheld_cents),
-                    emphasize: true,
-                  },
-                  {
-                    label: 'Total Medicare Tax',
-                    value: formatCurrency(payroll?.total_medicare_tax_cents),
-                  },
-                ]}
-                detailRows={[
-                  {
-                    label: 'Medicare Withheld',
-                    value: formatCurrency(payroll?.medicare_withheld_cents),
-                  },
-                  ...(hasCA
-                    ? [
-                        {
-                          label: 'Total CASDI Tax',
-                          value: formatCurrency(payroll?.total_casdi_tax_cents),
-                        },
-                        {
-                          label: 'CASDI Withheld',
-                          value: formatCurrency(payroll?.casdi_withheld_cents),
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            </Box>
+                    ]
+                  : []),
+              ]}
+            />
           </Stack>
         ) : null
       ) : null}
@@ -2174,6 +1796,28 @@ export default function TaxDashboardView({
       {/* SUB-TAB 2: QUARTERLY & DIRECT PAYMENTS */}
       {overviewSubTab === 'quarterly' ? (
         <Stack spacing={2.5}>
+          {guidedModel?.basis === 'projected' ? (
+            <Alert
+              severity="info"
+              role="status"
+              data-testid="quarterly-basis-banner"
+              action={
+                <Button
+                  type="button"
+                  color="inherit"
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setOverviewBasis('current')}
+                >
+                  Switch to Current So Far
+                </Button>
+              }
+            >
+              Showing Quarterly Schedule on <strong>Year-End Estimate</strong> (+
+              {guidedModel.remainingPaychecks} remaining paycheck
+              {guidedModel.remainingPaychecks === 1 ? '' : 's'}) to match Annual Summary.
+            </Alert>
+          ) : null}
           {quarterly ? (
             <Card component="section" aria-label="Quarterly estimated tax plan">
               <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>

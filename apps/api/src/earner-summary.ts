@@ -307,6 +307,7 @@ export interface EarnerBreakdownInput {
   priorYear?: PriorYearReturnRecord | null;
   baseTaxInput?: TaxInput;
   annualResult?: AnnualTaxesResult;
+  projectRemainingPaychecks?: boolean;
 }
 
 type OwnerBucket = 'user' | 'spouse' | 'joint';
@@ -318,10 +319,17 @@ function normalizeOwnerBucket(owner: unknown): OwnerBucket {
   return 'joint';
 }
 
+export interface EarnerBreakdownWithAnnual {
+  breakdown: EarnerBreakdownSummary;
+  projectedAnnual: AnnualTaxesResult;
+}
+
 /**
- * Compute Primary / Spouse / Both earner breakdown across Total, Federal, and all active states.
+ * Compute Primary / Spouse / Both earner breakdown along with the corresponding projected AnnualTaxesResult.
  */
-export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreakdownSummary {
+export function computeEarnerBreakdownWithAnnual(
+  input: EarnerBreakdownInput,
+): EarnerBreakdownWithAnnual {
   const {
     taxYear,
     docs,
@@ -336,6 +344,7 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
 
   const accountsById = input.accountsById ?? new Map<number, AccountRecord>();
   const includeProjectedRsus = input.includeProjectedRsus ?? true;
+  const projectRemainingPaychecks = input.projectRemainingPaychecks ?? true;
   const rsuFedRate = input.rsuFedRate ?? new Decimal('0.22');
   const rsuCaRate = input.rsuCaRate ?? new Decimal('0.1023');
   const rsuNyRate = input.rsuNyRate ?? new Decimal('0.1170');
@@ -369,24 +378,26 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   const spouseHasW2 = w2Owners.has('spouse');
 
   const baselines = extractEmpiricalBaselines(yearDocs, items);
-  const userRemPaychecks = baselines.user.found
-    ? countRemainingPaychecks(
-        baselines.user.latest_pay_period_end,
-        baselines.user.pay_periods_per_year,
-        taxYear,
-        asOfDateIso,
-        userHasW2,
-      )
-    : 0;
-  const spouseRemPaychecks = baselines.spouse.found
-    ? countRemainingPaychecks(
-        baselines.spouse.latest_pay_period_end,
-        baselines.spouse.pay_periods_per_year,
-        taxYear,
-        asOfDateIso,
-        spouseHasW2,
-      )
-    : 0;
+  const userRemPaychecks =
+    projectRemainingPaychecks && baselines.user.found
+      ? countRemainingPaychecks(
+          baselines.user.latest_pay_period_end,
+          baselines.user.pay_periods_per_year,
+          taxYear,
+          asOfDateIso,
+          userHasW2,
+        )
+      : 0;
+  const spouseRemPaychecks =
+    projectRemainingPaychecks && baselines.spouse.found
+      ? countRemainingPaychecks(
+          baselines.spouse.latest_pay_period_end,
+          baselines.spouse.pay_periods_per_year,
+          taxYear,
+          asOfDateIso,
+          spouseHasW2,
+        )
+      : 0;
 
   const userExtraState = extractLatestPayslipExtraStateMetrics(baselines.user, items);
   const spouseExtraState = extractLatestPayslipExtraStateMetrics(baselines.spouse, items);
@@ -998,8 +1009,10 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
         user_ca_wages_cents: resolvedBase.user_ca_wages_cents + userProjectedRemWages,
         spouse_ca_wages_cents: resolvedBase.spouse_ca_wages_cents + spouseProjectedRemWages,
         ny_sourced_wages_cents: nyActive ? resolvedBase.ny_sourced_wages_cents + remNyWages : 0,
-        user_oasdi_wages_cents: resolvedBase.user_oasdi_wages_cents + userRemFica,
-        spouse_oasdi_wages_cents: resolvedBase.spouse_oasdi_wages_cents + spouseRemFica,
+        // Keep OASDI wages at YTD recorded values since per-check OASDI withholding is not projected,
+        // preserving exact excess_oasdi_credit_cents alignment with baseAnnual & earner_breakdown.
+        user_oasdi_wages_cents: resolvedBase.user_oasdi_wages_cents,
+        spouse_oasdi_wages_cents: resolvedBase.spouse_oasdi_wages_cents,
         user_medicare_wages_cents: resolvedBase.user_medicare_wages_cents + userRemFica,
         spouse_medicare_wages_cents: resolvedBase.spouse_medicare_wages_cents + spouseRemFica,
         user_casdi_wages_cents: caActive
@@ -1363,13 +1376,23 @@ export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreak
   };
 
   return {
-    as_of_date: asOfDateIso,
-    active_states: activeStates,
-    joint_investment_income_cents: jointInvestmentYtd,
-    joint_direct_payments_cents: jointDirectPaymentsCents,
-    both: bothView,
-    user: userView,
-    spouse: spouseView,
-    overpayment_summary: overpaymentSummary,
+    breakdown: {
+      as_of_date: asOfDateIso,
+      active_states: activeStates,
+      joint_investment_income_cents: jointInvestmentYtd,
+      joint_direct_payments_cents: jointDirectPaymentsCents,
+      both: bothView,
+      user: userView,
+      spouse: spouseView,
+      overpayment_summary: overpaymentSummary,
+    },
+    projectedAnnual,
   };
+}
+
+/**
+ * Compute Primary / Spouse / Both earner breakdown across Total, Federal, and all active states.
+ */
+export function computeEarnerBreakdown(input: EarnerBreakdownInput): EarnerBreakdownSummary {
+  return computeEarnerBreakdownWithAnnual(input).breakdown;
 }
