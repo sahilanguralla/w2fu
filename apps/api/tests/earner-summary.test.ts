@@ -2177,6 +2177,17 @@ describe('TaxSummaryService earner_breakdown integration', () => {
     assert.equal(eb.spouse.states.CA!.payment_status, 'underpaid');
     assert.equal(eb.user.states.CA!.payment_status, 'overpaid');
 
+    // current_earner_breakdown also preserves CA effective resident state share
+    assert.ok(summary.current_earner_breakdown);
+    assert.equal(
+      summary.current_earner_breakdown.user.states.CA!.income_share_pct,
+      summary.current_earner_breakdown.user.income_share_pct,
+    );
+    assert.equal(
+      summary.current_earner_breakdown.spouse.states.CA!.income_share_pct,
+      summary.current_earner_breakdown.spouse.income_share_pct,
+    );
+
     // NY remains non-resident sourced strictly to Primary
     assert.equal(eb.user.states.NY!.income_share_pct, '100.00');
     assert.equal(eb.spouse.states.NY!.income_share_pct, '0.00');
@@ -2311,5 +2322,345 @@ describe('TaxSummaryService earner_breakdown integration', () => {
 
     assert.equal(res.user.states.CA!.income_share_pct, '66.67');
     assert.equal(res.spouse.states.CA!.income_share_pct, '33.33');
+  });
+
+  it('supports projectRemainingPaychecks=false so current_earner_breakdown matches annual YTD+RSU basis exactly', () => {
+    const cfg = getDefaultTaxConfig(2026);
+    const userDoc = makeDoc({
+      id: 'pay-cur-user',
+      doc_owner: 'user',
+      doc_category: 'payslip',
+      institution: 'Workday',
+    });
+    const items: LineItemRecord[] = [
+      makeItem({
+        id: 901,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_800_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 902,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 450_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 903,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 150_000,
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+        reconciliation_status: 'superseded_by_newer_ytd',
+      }),
+      makeItem({
+        id: 904,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_fed',
+        amount_cents: 45_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+      makeItem({
+        id: 905,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ca',
+        amount_cents: 45_000_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+      makeItem({
+        id: 906,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'taxable_wages_ny',
+        amount_cents: 1_500_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+      makeItem({
+        id: 907,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_fed',
+        amount_cents: 8_820_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+      makeItem({
+        id: 908,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ca',
+        amount_cents: 3_290_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+      makeItem({
+        id: 909,
+        document_id: userDoc.id,
+        owner: 'user',
+        category: 'withholding_ny',
+        amount_cents: 10_000,
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      }),
+    ];
+
+    const directPayments: EstimatedPaymentRecord[] = [
+      {
+        id: 1,
+        tax_year: 2026,
+        jurisdiction: 'new_york',
+        payment_date: '2026-09-15',
+        amount_cents: 50_000,
+        quarter: 3,
+        notes: 'NY Q3',
+        created_at: '2026-09-15T00:00:00Z',
+      },
+    ];
+
+    const projected = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-28',
+      docs: [userDoc],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments,
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY'],
+      residentState: 'CA',
+      projectRemainingPaychecks: true,
+    });
+    const current = computeEarnerBreakdown({
+      taxYear: 2026,
+      asOfDate: '2026-12-28',
+      docs: [userDoc],
+      items,
+      rsuProjection: projectRsuYear([], [], 2026),
+      directPayments,
+      householdSettings: structuredClone(DEFAULT_HOUSEHOLD_SETTINGS),
+      taxConfig: cfg,
+      activeStates: ['CA', 'NY'],
+      residentState: 'CA',
+      projectRemainingPaychecks: false,
+    });
+
+    assert.equal(projected.both.remaining_paychecks, 1);
+    assert.equal(current.both.remaining_paychecks, 0);
+    assert.equal(current.both.projected_remaining_wages_cents, 0);
+    // Projected NY liability is slightly higher than current NY liability due to worldwide AGI rate effect
+    assert.ok(
+      projected.both.states.NY!.projected_tax_liability_cents >
+        current.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.equal(
+      current.both.states.NY!.projected_balance_due_cents,
+      current.both.states.NY!.projected_tax_liability_cents - 10_000 - 50_000,
+    );
+  });
+
+  it('TaxSummaryService returns projected_annual, projected_quarterly, and current_earner_breakdown aligned with annual and excess OASDI', async () => {
+    const db = new FakeDatabase();
+    const service = new TaxSummaryService(db);
+    const userDoc = await db.upsertDocument({
+      source: 'nextcloud',
+      nextcloud_path: '/Taxes/2026/Primary/user_dec15.pdf',
+      folder_path: '/Taxes/2026/Primary',
+      original_filename: 'user_dec15.pdf',
+      cache_filename: 'user_dec15.pdf',
+      sha256: 'e'.repeat(64),
+      size_bytes: 1000,
+      tax_year: 2026,
+    });
+    await db.saveDocumentParse(userDoc.id, {
+      docOwner: 'user',
+      docCategory: 'payslip',
+      institution: 'Workday',
+      parserName: 'workday',
+      parserVersion: '1.0',
+      parseStatus: 'parsed',
+      parseMetadataJson: { ytd_taxes_available: true, detected_states: ['CA', 'NY'] },
+    });
+
+    await db.replaceDocumentLineItems(userDoc.id, [
+      {
+        tax_year: 2026,
+        category: 'wage_regular',
+        label: 'Regular Salary',
+        amount_cents: 1_800_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed WH',
+        amount_cents: 450_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA WH',
+        amount_cents: 150_000,
+        owner: 'user',
+        amount_scope: 'period',
+        pay_period_end: '2026-12-15',
+        statement_date: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_fed',
+        label: 'Fed Wages YTD',
+        amount_cents: 45_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_ca',
+        label: 'CA Wages YTD',
+        amount_cents: 45_000_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_ny',
+        label: 'NY Wages YTD',
+        amount_cents: 1_500_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'taxable_wages_oasdi',
+        label: 'OASDI Wages YTD',
+        amount_cents: 15_000_000, // below cap, with excess OASDI withheld from job switch
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_oasdi',
+        label: 'OASDI WH YTD',
+        amount_cents: 1_200_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_fed',
+        label: 'Fed WH YTD',
+        amount_cents: 8_820_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ca',
+        label: 'CA WH YTD',
+        amount_cents: 3_290_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+      {
+        tax_year: 2026,
+        category: 'withholding_ny',
+        label: 'NY WH YTD',
+        amount_cents: 10_000,
+        owner: 'user',
+        amount_scope: 'ytd',
+        pay_period_end: '2026-12-15',
+      },
+    ]);
+
+    await db.createEstimatedPayment({
+      taxYear: 2026,
+      jurisdiction: 'new_york',
+      paymentDate: '2026-09-15',
+      amountCents: 50_000,
+      quarter: 3,
+    });
+
+    const summary = await service.getYearSummary(2026, {
+      asOfDate: '2026-12-28',
+      scheduleAi: true,
+    });
+
+    assert.ok(summary.projected_annual, 'projected_annual must be returned');
+    assert.ok(summary.projected_quarterly, 'projected_quarterly must be returned');
+    assert.ok(summary.current_earner_breakdown, 'current_earner_breakdown must be returned');
+
+    // current_earner_breakdown matches annual YTD basis exactly (including direct NY payment)
+    assert.equal(summary.current_earner_breakdown.both.remaining_paychecks, 0);
+    assert.equal(
+      summary.current_earner_breakdown.both.states.NY!.projected_tax_liability_cents,
+      summary.annual.new_york!.total_tax_cents,
+    );
+    assert.equal(
+      summary.current_earner_breakdown.both.states.NY!.projected_balance_due_cents,
+      summary.annual.new_york!.total_tax_cents - summary.annual.new_york!.withheld_cents - 50_000,
+    );
+
+    // projected_annual matches earner_breakdown full-year projection and preserves excess OASDI credit
+    assert.equal(
+      summary.projected_annual.new_york!.total_tax_cents,
+      summary.earner_breakdown!.both.states.NY!.projected_tax_liability_cents,
+    );
+    assert.ok(
+      summary.projected_annual.new_york!.total_tax_cents > summary.annual.new_york!.total_tax_cents,
+    );
+    assert.ok(summary.annual.federal.excess_oasdi_credit_cents > 0);
+    assert.equal(
+      summary.projected_annual.federal.excess_oasdi_credit_cents,
+      summary.annual.federal.excess_oasdi_credit_cents,
+    );
+
+    // projected_quarterly uses standard Safe Harbor (scheduleAi: false)
+    assert.equal(summary.projected_quarterly.schedule_ai_enabled, false);
+    assert.equal(
+      summary.projected_quarterly.jurisdictions.new_york!.current_total_tax_cents,
+      summary.projected_annual.new_york!.total_tax_cents,
+    );
+
+    // When year has ended (remaining_paychecks === 0), projected_annual equals annual
+    const finalized = await service.getYearSummary(2026, { asOfDate: '2027-02-01' });
+    assert.deepEqual(finalized.projected_annual, finalized.annual);
+    assert.equal(finalized.current_earner_breakdown!.both.remaining_paychecks, 0);
+    assert.equal(
+      finalized.current_earner_breakdown!.both.states.NY!.projected_tax_liability_cents,
+      finalized.earner_breakdown!.both.states.NY!.projected_tax_liability_cents,
+    );
   });
 });

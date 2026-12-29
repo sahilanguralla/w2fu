@@ -19,7 +19,7 @@ import type {
 } from '@w2fu/shared';
 import type { DatabasePort } from './types/db.js';
 import { Decimal, DecimalValue, HUNDRED, ONE, ZERO, parseDecimal, roundCents } from './decimal.js';
-import { computeEarnerBreakdown } from './earner-summary.js';
+import { computeEarnerBreakdown, computeEarnerBreakdownWithAnnual } from './earner-summary.js';
 import { reconcileTaxYear } from './reconciliation.js';
 import { projectRsuYear } from './rsu-schedule.js';
 import { maskPii } from './security.js';
@@ -952,7 +952,7 @@ export class TaxSummaryService {
       datedEvents,
     });
 
-    const earnerBreakdown = computeEarnerBreakdown({
+    const { breakdown: earnerBreakdown, projectedAnnual } = computeEarnerBreakdownWithAnnual({
       taxYear,
       asOfDate: effectiveAsOf,
       docs,
@@ -971,7 +971,41 @@ export class TaxSummaryService {
       priorYear,
       baseTaxInput,
       annualResult: annual,
+      projectRemainingPaychecks: true,
     });
+
+    const hasRemainingPaychecks = earnerBreakdown.both.remaining_paychecks > 0;
+    const currentEarnerBreakdown = hasRemainingPaychecks
+      ? computeEarnerBreakdown({
+          taxYear,
+          asOfDate: effectiveAsOf,
+          docs,
+          items,
+          accountsById,
+          rsuProjection: rsuProj,
+          directPayments,
+          householdSettings,
+          taxConfig: taxCfg,
+          activeStates,
+          residentState: annual.resident_state ?? effResident,
+          includeProjectedRsus,
+          rsuFedRate,
+          rsuCaRate,
+          rsuNyRate,
+          priorYear,
+          baseTaxInput,
+          annualResult: annual,
+          projectRemainingPaychecks: false,
+        })
+      : earnerBreakdown;
+
+    const projectedQuarterly =
+      hasRemainingPaychecks || scheduleAi
+        ? computeQuarterlyPlan(projectedAnnual, priorYear, directPayments, taxCfg, {
+            asOfDate: effectiveAsOf,
+            scheduleAi: false,
+          })
+        : quarterly;
 
     const warnings: DomainWarning[] = [...recon.warnings];
     if (activeStates.includes('CA') && (hsaContrib > 0 || hsaEarnings > 0)) {
@@ -998,9 +1032,12 @@ export class TaxSummaryService {
     return {
       tax_year: taxYear,
       annual,
+      projected_annual: projectedAnnual,
       quarterly,
+      projected_quarterly: projectedQuarterly,
       rsu_projection: rsuProj,
       earner_breakdown: earnerBreakdown,
+      current_earner_breakdown: currentEarnerBreakdown,
       reconciliation_warnings: warnings,
       metrics: recon.metrics,
       state_summary: stateResolution,

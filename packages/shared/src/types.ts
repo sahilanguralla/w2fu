@@ -1134,9 +1134,12 @@ export interface EarnerBreakdownSummary {
 export interface TaxSummaryResponse {
   tax_year: number;
   annual: AnnualTaxesResult;
+  projected_annual?: AnnualTaxesResult;
   quarterly: QuarterlyPlanResult;
+  projected_quarterly?: QuarterlyPlanResult;
   rsu_projection: RsuYearProjection;
   earner_breakdown?: EarnerBreakdownSummary;
+  current_earner_breakdown?: EarnerBreakdownSummary;
   reconciliation_warnings: DomainWarning[];
   metrics: Record<string, unknown>;
   state_summary: StateResolution;
