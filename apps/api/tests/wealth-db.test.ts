@@ -419,6 +419,217 @@ describe('Wealth Connections secret isolation & CRUD', () => {
     assert.ok(queries[2]!.sql.includes('encrypted_credentials'));
     await pgDb.close();
   });
+
+  it('updateWealthConnectionSyncState performs targeted atomic UPDATE without reading or rewriting omitted credentials or request counters', async () => {
+    const queries: { sql: string; params: unknown[] | undefined }[] = [];
+    const safeRow = {
+      id: 42,
+      provider: 'simplefin',
+      label: 'SF',
+      default_owner: 'joint',
+      status: 'error',
+      external_user_id: null,
+      last_synced_at: '2026-12-29T04:00:00.000Z',
+      last_error: 'timeout',
+      requests_today_count: 7,
+      requests_today_date: '2026-12-29',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const client: PoolClientLike = {
+      async query(sql: string, params?: unknown[]) {
+        queries.push({ sql, params });
+        return { rows: [safeRow], rowCount: 1 };
+      },
+      release() {},
+    };
+
+    const poolFactory: PoolFactory = () => ({
+      async connect() {
+        return client;
+      },
+      async query(sql: string, params?: unknown[]) {
+        return client.query(sql, params);
+      },
+      async end() {},
+    });
+
+    const pgDb = new PostgresDatabase('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu', {
+      poolFactory,
+    });
+
+    const updated = await pgDb.updateWealthConnectionSyncState(42, {
+      status: 'error',
+      last_error: 'timeout',
+      last_synced_at: '2026-12-29T04:00:00.000Z',
+    });
+    assert.ok(updated);
+    assert.equal('encrypted_credentials' in updated, false);
+
+    assert.equal(queries.length, 1, 'Expected single atomic UPDATE with no prior SELECT');
+    const updateQuery = queries[0]!;
+    const setSection = updateQuery.sql.split(/RETURNING/i)[0] ?? updateQuery.sql;
+    assert.match(setSection, /UPDATE wealth_connections/i);
+    assert.ok(
+      !updateQuery.sql.includes('encrypted_credentials'),
+      `UPDATE must not touch or return encrypted_credentials: ${updateQuery.sql}`,
+    );
+    assert.ok(
+      !setSection.includes('requests_today_count'),
+      `UPDATE SET must not touch requests_today_count: ${setSection}`,
+    );
+    assert.ok(
+      !setSection.includes('requests_today_date'),
+      `UPDATE SET must not touch requests_today_date: ${setSection}`,
+    );
+    assert.deepEqual(updateQuery.params, ['error', '2026-12-29T04:00:00.000Z', 'timeout', 42]);
+
+    // Clearing last_error updates only last_error and updated_at
+    queries.length = 0;
+    await pgDb.updateWealthConnectionSyncState(42, { last_error: null });
+    assert.equal(queries.length, 1);
+    assert.match(queries[0]!.sql, /SET\s+last_error = \$1,\s*updated_at = NOW\(\)/i);
+    assert.deepEqual(queries[0]!.params, [null, 42]);
+
+    // Empty patch issues safe SELECT without encrypted_credentials or UPDATE
+    queries.length = 0;
+    await pgDb.updateWealthConnectionSyncState(42, {});
+    assert.equal(queries.length, 1);
+    assert.match(queries[0]!.sql, /SELECT[\s\S]*FROM wealth_connections/i);
+    assert.ok(!queries[0]!.sql.includes('encrypted_credentials'));
+    await pgDb.close();
+  });
+});
+
+describe('Wealth Provider Account upsert sync_status preservation', () => {
+  it('FakeDatabase preserves existing sync_status when omitted and updates it when explicitly supplied', async () => {
+    const db = new FakeDatabase();
+    const conn = await db.createWealthConnection({
+      provider: 'simplefin',
+      label: 'SF',
+      default_owner: 'joint',
+      encrypted_credentials: 'v1:a:b:c',
+    });
+    const acct = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Checking',
+      account_last4: '1111',
+      owner: 'joint',
+      tax_wrapper: 'taxable',
+      source_kind: 'simplefin',
+    });
+
+    const initial = await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking',
+      sync_status: 'ignored',
+    });
+    assert.equal(initial.sync_status, 'ignored');
+
+    // Re-upsert with canonical_account_id and omitted sync_status must preserve 'ignored'
+    const preserved = await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking Updated',
+      canonical_account_id: acct.id,
+    });
+    assert.equal(preserved.sync_status, 'ignored');
+    assert.equal(preserved.canonical_account_id, acct.id);
+
+    // Explicit sync_status with omitted canonical_account_id still updates sync_status
+    const explicit = await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking Updated',
+      sync_status: 'pending_review',
+    });
+    assert.equal(explicit.sync_status, 'pending_review');
+    assert.equal(explicit.canonical_account_id, acct.id);
+  });
+
+  it('PostgresDatabase binds null for omitted sync_status and preserves existing sync_status on conflict', async () => {
+    const queries: { sql: string; params: unknown[] | undefined }[] = [];
+    const fakePa = {
+      id: 9,
+      connection_id: 1,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking',
+      account_number_last4: '1111',
+      account_type_raw: 'checking',
+      currency: 'USD',
+      canonical_account_id: 5,
+      sync_status: 'ignored',
+      raw_balance_cents: 1000,
+      available_balance_cents: 1000,
+      balance_as_of: null,
+      last_synced_at: null,
+      metadata_json: {},
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const client: PoolClientLike = {
+      async query(sql: string, params?: unknown[]) {
+        queries.push({ sql, params });
+        return { rows: [fakePa], rowCount: 1 };
+      },
+      release() {},
+    };
+
+    const poolFactory: PoolFactory = () => ({
+      async connect() {
+        return client;
+      },
+      async query(sql: string, params?: unknown[]) {
+        return client.query(sql, params);
+      },
+      async end() {},
+    });
+
+    const pgDb = new PostgresDatabase('postgresql://w2fu_app:pw@127.0.0.1:5432/w2fu', {
+      poolFactory,
+    });
+
+    await pgDb.upsertWealthProviderAccount({
+      connection_id: 1,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking',
+      canonical_account_id: 5,
+    });
+
+    assert.equal(queries.length, 1);
+    const q1 = queries[0]!;
+    assert.equal(q1.params?.[9], null, 'Omitted sync_status must be bound as null');
+    assert.match(q1.sql, /COALESCE\(\$10::text,\s*'linked'\)/i);
+    assert.match(
+      q1.sql,
+      /sync_status\s*=\s*COALESCE\(\$10::text,\s*wealth_provider_accounts\.sync_status\)/i,
+    );
+
+    queries.length = 0;
+    await pgDb.upsertWealthProviderAccount({
+      connection_id: 1,
+      provider: 'simplefin',
+      external_account_id: 'sf-1',
+      institution_name: 'Chase',
+      account_name: 'Checking',
+      sync_status: 'ignored',
+    });
+    assert.equal(queries[0]!.params?.[9], 'ignored');
+    await pgDb.close();
+  });
 });
 
 describe('Transactional mergeCanonicalAccounts(B, A)', () => {

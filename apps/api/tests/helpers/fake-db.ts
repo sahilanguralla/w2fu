@@ -1810,28 +1810,23 @@ export class FakeDatabase implements DatabasePort {
     if (input.status !== undefined && input.status !== null) {
       existing.status = input.status;
     }
-    if ('external_user_id' in input) {
+    if ('external_user_id' in input && input.external_user_id !== undefined) {
       existing.external_user_id =
-        input.external_user_id !== null && input.external_user_id !== undefined
-          ? stripNul(input.external_user_id)
-          : null;
+        input.external_user_id !== null ? stripNul(input.external_user_id) : null;
     }
     if (input.encrypted_credentials !== undefined && input.encrypted_credentials !== null) {
       existing.encrypted_credentials = stripNul(input.encrypted_credentials);
     }
-    if ('last_synced_at' in input) {
+    if ('last_synced_at' in input && input.last_synced_at !== undefined) {
       existing.last_synced_at = toIsoTs(input.last_synced_at);
     }
-    if ('last_error' in input) {
-      existing.last_error =
-        input.last_error !== null && input.last_error !== undefined
-          ? stripNul(input.last_error)
-          : null;
+    if ('last_error' in input && input.last_error !== undefined) {
+      existing.last_error = input.last_error !== null ? stripNul(input.last_error) : null;
     }
     if (input.requests_today_count !== undefined && input.requests_today_count !== null) {
       existing.requests_today_count = Math.max(0, Math.trunc(input.requests_today_count));
     }
-    if ('requests_today_date' in input) {
+    if ('requests_today_date' in input && input.requests_today_date !== undefined) {
       existing.requests_today_date = toIsoDate(input.requests_today_date);
     }
     existing.updated_at = new Date().toISOString();
@@ -1896,7 +1891,9 @@ export class FakeDatabase implements DatabasePort {
       existing.currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
       if (input.canonical_account_id !== undefined && input.canonical_account_id !== null) {
         existing.canonical_account_id = Math.trunc(input.canonical_account_id);
-        existing.sync_status = input.sync_status ?? existing.sync_status;
+      }
+      if (input.sync_status !== undefined && input.sync_status !== null) {
+        existing.sync_status = input.sync_status;
       }
       existing.raw_balance_cents =
         input.raw_balance_cents !== undefined && input.raw_balance_cents !== null

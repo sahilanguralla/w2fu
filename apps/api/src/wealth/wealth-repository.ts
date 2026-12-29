@@ -225,81 +225,57 @@ export class WealthRepository {
     connectionId: number,
     input: UpdateWealthConnectionSyncStateInput,
   ): Promise<WealthConnectionRecord | null> {
-    return this.executor.withTransaction(async (client) => {
-      const existingRes = await client.query(
-        `
-        SELECT ${CONNECTION_WITH_CREDENTIALS_COLUMNS}
-        FROM wealth_connections
-        WHERE id = $1
-        `,
-        [Math.trunc(connectionId)],
-      );
-      const existing = existingRes.rows[0];
-      if (!existing) {
-        return null;
-      }
+    const setClauses: string[] = [];
+    const params: unknown[] = [];
+    const pushSet = (column: string, value: unknown): void => {
+      params.push(value);
+      setClauses.push(`${column} = $${params.length}`);
+    };
 
-      const nextLabel =
-        input.label !== undefined && input.label !== null
-          ? stripNul(input.label.trim())
-          : existing.label;
-      const nextOwner =
-        input.default_owner !== undefined && input.default_owner !== null
-          ? input.default_owner
-          : existing.default_owner;
-      const nextStatus =
-        input.status !== undefined && input.status !== null ? input.status : existing.status;
-      const nextExternalUserId =
-        'external_user_id' in input
-          ? stripNulNullable(input.external_user_id)
-          : existing.external_user_id;
-      const nextCredentials =
-        input.encrypted_credentials !== undefined && input.encrypted_credentials !== null
-          ? stripNul(input.encrypted_credentials)
-          : existing.encrypted_credentials;
-      const nextLastSyncedAt =
-        'last_synced_at' in input
-          ? toTimestampParam(input.last_synced_at)
-          : existing.last_synced_at;
-      const nextLastError =
-        'last_error' in input ? stripNulNullable(input.last_error) : existing.last_error;
-      const nextReqCount =
-        input.requests_today_count !== undefined && input.requests_today_count !== null
-          ? Math.max(0, Math.trunc(input.requests_today_count))
-          : existing.requests_today_count;
-      const nextReqDate =
-        'requests_today_date' in input
-          ? toDateParam(input.requests_today_date)
-          : existing.requests_today_date;
+    if (input.label !== undefined && input.label !== null) {
+      pushSet('label', stripNul(input.label.trim()));
+    }
+    if (input.default_owner !== undefined && input.default_owner !== null) {
+      pushSet('default_owner', input.default_owner);
+    }
+    if (input.status !== undefined && input.status !== null) {
+      pushSet('status', input.status);
+    }
+    if ('external_user_id' in input && input.external_user_id !== undefined) {
+      pushSet('external_user_id', stripNulNullable(input.external_user_id));
+    }
+    if (input.encrypted_credentials !== undefined && input.encrypted_credentials !== null) {
+      pushSet('encrypted_credentials', stripNul(input.encrypted_credentials));
+    }
+    if ('last_synced_at' in input && input.last_synced_at !== undefined) {
+      pushSet('last_synced_at', toTimestampParam(input.last_synced_at));
+    }
+    if ('last_error' in input && input.last_error !== undefined) {
+      pushSet('last_error', stripNulNullable(input.last_error));
+    }
+    if (input.requests_today_count !== undefined && input.requests_today_count !== null) {
+      pushSet('requests_today_count', Math.max(0, Math.trunc(input.requests_today_count)));
+    }
+    if ('requests_today_date' in input && input.requests_today_date !== undefined) {
+      pushSet('requests_today_date', toDateParam(input.requests_today_date));
+    }
 
+    if (setClauses.length === 0) {
+      return this.getWealthConnection(connectionId);
+    }
+
+    setClauses.push('updated_at = NOW()');
+    params.push(Math.trunc(connectionId));
+
+    return this.executor.withClient(async (client) => {
       const res = await client.query(
         `
         UPDATE wealth_connections
-        SET label = $1,
-            default_owner = $2,
-            status = $3,
-            external_user_id = $4,
-            encrypted_credentials = $5,
-            last_synced_at = $6,
-            last_error = $7,
-            requests_today_count = $8,
-            requests_today_date = $9,
-            updated_at = NOW()
-        WHERE id = $10
+        SET ${setClauses.join(', ')}
+        WHERE id = $${params.length}
         RETURNING ${CONNECTION_SAFE_COLUMNS}
         `,
-        [
-          nextLabel,
-          nextOwner,
-          nextStatus,
-          nextExternalUserId ?? null,
-          nextCredentials,
-          nextLastSyncedAt ?? null,
-          nextLastError ?? null,
-          nextReqCount,
-          nextReqDate ?? null,
-          Math.trunc(connectionId),
-        ],
+        params,
       );
       const row = res.rows[0];
       return row ? normalizeSafeConnectionRow(row) : null;
@@ -357,7 +333,7 @@ export class WealthRepository {
         VALUES (
             $1, $2, $3, $4,
             $5, $6, $7, $8,
-            $9, $10, $11,
+            $9, COALESCE($10::text, 'linked'), $11,
             $12, $13, $14, $15::jsonb
         )
         ON CONFLICT (connection_id, external_account_id) DO UPDATE SET
@@ -367,10 +343,7 @@ export class WealthRepository {
             account_type_raw = EXCLUDED.account_type_raw,
             currency = EXCLUDED.currency,
             canonical_account_id = COALESCE(EXCLUDED.canonical_account_id, wealth_provider_accounts.canonical_account_id),
-            sync_status = CASE
-                WHEN EXCLUDED.canonical_account_id IS NOT NULL THEN EXCLUDED.sync_status
-                ELSE wealth_provider_accounts.sync_status
-            END,
+            sync_status = COALESCE($10::text, wealth_provider_accounts.sync_status),
             raw_balance_cents = EXCLUDED.raw_balance_cents,
             available_balance_cents = EXCLUDED.available_balance_cents,
             balance_as_of = EXCLUDED.balance_as_of,
@@ -391,7 +364,7 @@ export class WealthRepository {
           input.canonical_account_id !== undefined && input.canonical_account_id !== null
             ? Math.trunc(input.canonical_account_id)
             : null,
-          input.sync_status ?? 'linked',
+          input.sync_status ?? null,
           input.raw_balance_cents !== undefined && input.raw_balance_cents !== null
             ? Math.trunc(input.raw_balance_cents)
             : null,
