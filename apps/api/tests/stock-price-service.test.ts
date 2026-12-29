@@ -595,3 +595,247 @@ describe('RSU Stock Price API Routes', () => {
     }
   });
 });
+
+function makeYahooSeriesPayload(opts: {
+  symbol: string;
+  points: { date: string; close: number | null }[];
+  currency?: string;
+  regularMarketPrice?: number;
+  previousClose?: number;
+  chartPreviousClose?: number;
+  regularMarketTime?: number;
+  useAdjCloseOnly?: boolean;
+}) {
+  const timestamps = opts.points.map((p) => Math.floor(Date.parse(`${p.date}T20:00:00Z`) / 1000));
+  const closes = opts.points.map((p) => p.close);
+  return {
+    chart: {
+      result: [
+        {
+          meta: {
+            symbol: opts.symbol,
+            currency: opts.currency ?? 'USD',
+            ...(opts.regularMarketPrice !== undefined
+              ? { regularMarketPrice: opts.regularMarketPrice }
+              : {}),
+            ...(opts.previousClose !== undefined ? { previousClose: opts.previousClose } : {}),
+            ...(opts.chartPreviousClose !== undefined
+              ? { chartPreviousClose: opts.chartPreviousClose }
+              : {}),
+            ...(opts.regularMarketTime !== undefined
+              ? { regularMarketTime: opts.regularMarketTime }
+              : {}),
+          },
+          timestamp: timestamps,
+          indicators: opts.useAdjCloseOnly
+            ? { quote: [{}], adjclose: [{ adjclose: closes }] }
+            : { quote: [{ close: closes }] },
+        },
+      ],
+      error: null,
+    },
+  };
+}
+
+describe('StockPriceService historical series & period returns', () => {
+  it('fetches 1y daily closes, caches in app_settings (24h TTL), skips invalid tickers, and handles disabled mode', async () => {
+    const db = new FakeDatabase();
+    let nowMs = Date.parse('2026-12-28T18:00:00Z');
+    const calls: string[] = [];
+
+    const fetchFn: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('/AAPL?')) {
+        return makeJsonResponse(
+          makeYahooSeriesPayload({
+            symbol: 'AAPL',
+            currency: 'USD',
+            chartPreviousClose: 100.0, // 1y ago close — must NOT be used as yesterday's close
+            regularMarketPrice: 200.0,
+            regularMarketTime: Math.floor(Date.parse('2026-12-28T18:00:00Z') / 1000),
+            points: [
+              { date: '2025-12-29', close: 100.0 },
+              { date: '2026-11-27', close: 160.0 },
+              { date: '2026-12-18', close: 180.0 },
+              { date: '2026-12-23', close: null },
+              { date: '2026-12-24', close: 196.0 },
+              { date: '2026-12-28', close: 200.0 },
+            ],
+          }),
+        );
+      }
+      if (url.includes('/VTI?')) {
+        return makeJsonResponse(
+          makeYahooSeriesPayload({
+            symbol: 'VTI',
+            useAdjCloseOnly: true,
+            points: [
+              { date: '2025-12-29', close: 250.0 },
+              { date: '2026-12-28', close: 300.0 },
+            ],
+          }),
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const service = new StockPriceService(db, { fetchFn, now: () => nowMs });
+    const series = await service.getHistoricalSeries(['aapl', 'AAPL', '../bad', 'VTI', 'NOPE']);
+
+    assert.equal(calls.length, 3); // AAPL (deduped), VTI, NOPE
+    assert.ok(calls[0]?.includes('range=1y&interval=1d'));
+    assert.ok(series.AAPL);
+    assert.equal(series.AAPL.ticker, 'AAPL');
+    assert.equal(series.AAPL.currency, 'USD');
+    assert.equal(series.AAPL.points.length, 5); // null gap skipped
+    assert.equal(series.AAPL.points[0]?.close_cents, 10000);
+    assert.equal(series.AAPL.points[4]?.close_cents, 20000);
+    assert.equal(series.VTI?.points[1]?.close_cents, 30000);
+    assert.equal(series.NOPE, undefined);
+
+    // Cached in app_settings under stock_history_cache
+    const persisted = await db.getAppSetting('stock_history_cache');
+    assert.ok(persisted && typeof persisted === 'object');
+
+    // Fresh service instance within 24h TTL uses persisted cache with 0 network calls
+    let coldCalls = 0;
+    const service2 = new StockPriceService(db, {
+      fetchFn: async () => {
+        coldCalls += 1;
+        return makeJsonResponse(
+          makeYahooSeriesPayload({
+            symbol: 'AAPL',
+            points: [{ date: '2026-12-28', close: 210.0 }],
+          }),
+        );
+      },
+      now: () => nowMs + 23 * 60 * 60 * 1000,
+    });
+    const hydrated = await service2.getHistoricalSeries(['AAPL']);
+    assert.equal(coldCalls, 0);
+    assert.equal(hydrated.AAPL?.points[4]?.close_cents, 20000);
+
+    // After 24h TTL, historical series refreshes
+    nowMs += 25 * 60 * 60 * 1000;
+    const service3 = new StockPriceService(db, { fetchFn, now: () => nowMs });
+    await service3.getHistoricalSeries(['AAPL']);
+    assert.equal(calls.length, 4);
+
+    // forceRefresh bypasses TTL
+    await service3.getHistoricalSeries(['AAPL'], { forceRefresh: true });
+    assert.equal(calls.length, 5);
+
+    // Disabled service returns empty maps without throwing
+    const disabled = new StockPriceService(db, { enabled: false });
+    assert.deepEqual(await disabled.getHistoricalSeries(['AAPL']), {});
+    assert.deepEqual(await disabled.getPeriodReturns(['AAPL']), {});
+  });
+
+  it('computes exact 1D/1W/1M/1Y returns, respects 15-min live TTL vs 24h history TTL, and marks failures unavailable', async () => {
+    const db = new FakeDatabase();
+    let nowMs = Date.parse('2026-12-28T18:00:00Z');
+    const calls: string[] = [];
+
+    const fetchFn: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('/AAPL?') && url.includes('range=1y')) {
+        return makeJsonResponse(
+          makeYahooSeriesPayload({
+            symbol: 'AAPL',
+            currency: 'USD',
+            chartPreviousClose: 100.0,
+            regularMarketPrice: 200.0,
+            regularMarketTime: Math.floor(Date.parse('2026-12-28T18:00:00Z') / 1000),
+            points: [
+              { date: '2025-12-29', close: 100.0 }, // 364d ago (weekend fallback for 365d)
+              { date: '2026-11-27', close: 160.0 }, // <= 2026-11-28 (1M)
+              { date: '2026-12-18', close: 180.0 }, // <= 2026-12-21 (1W)
+              { date: '2026-12-24', close: 196.0 }, // prior close (1D)
+              { date: '2026-12-28', close: 200.0 },
+            ],
+          }),
+        );
+      }
+      if (url.includes('/AAPL?') && url.includes('range=5d')) {
+        return makeJsonResponse(
+          makeYahooLivePayload({
+            symbol: 'AAPL',
+            price: 204.0,
+            previousClose: 196.0,
+            marketTime: Math.floor(Date.parse('2026-12-28T18:20:00Z') / 1000),
+          }),
+        );
+      }
+      if (url.includes('/NP?') && url.includes('range=1y')) {
+        return makeJsonResponse(
+          makeYahooSeriesPayload({
+            symbol: 'NP',
+            points: [
+              { date: '2026-12-10', close: 50.0 },
+              { date: '2026-12-21', close: 55.0 },
+              { date: '2026-12-24', close: 58.0 },
+              { date: '2026-12-28', close: 60.0 },
+            ],
+          }),
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const service = new StockPriceService(db, { fetchFn, now: () => nowMs });
+    const returns1 = await service.getPeriodReturns(['AAPL', 'NP', 'ZZZZ', '../bad']);
+
+    // AAPL exact returns
+    assert.equal(returns1.AAPL?.current_price_cents, 20000);
+    assert.equal(returns1.AAPL?.source, 'yahoo');
+    assert.equal(returns1.AAPL?.as_of_date, '2026-12-28');
+    assert.equal(returns1.AAPL?.change_1d_cents, 400);
+    assert.equal(returns1.AAPL?.change_1d_pct, 2.04); // 4 / 196 * 100
+    assert.equal(returns1.AAPL?.change_1w_cents, 2000);
+    assert.equal(returns1.AAPL?.change_1w_pct, 11.11); // 20 / 180 * 100
+    assert.equal(returns1.AAPL?.change_1m_cents, 4000);
+    assert.equal(returns1.AAPL?.change_1m_pct, 25); // 40 / 160 * 100
+    assert.equal(returns1.AAPL?.change_1y_cents, 10000);
+    assert.equal(returns1.AAPL?.change_1y_pct, 100); // 100 / 100 * 100
+    assert.deepEqual(returns1.AAPL?.reference_prices, {
+      '1D': 19600,
+      '1W': 18000,
+      '1M': 16000,
+      '1Y': 10000,
+    });
+
+    // Live cache previous_close_cents must use prior close (19600), NOT 1y chartPreviousClose (10000)
+    const liveCached = await service.getCachedQuotes(['AAPL']);
+    assert.equal(liveCached.AAPL?.previous_close_cents, 19600);
+
+    // Recent IPO has 1D and 1W, null for 1M and 1Y
+    assert.equal(returns1.NP?.change_1d_cents, 200);
+    assert.equal(returns1.NP?.change_1w_cents, 500);
+    assert.equal(returns1.NP?.change_1m_cents, null);
+    assert.equal(returns1.NP?.change_1y_cents, null);
+
+    // Unknown valid ticker returns unavailable; invalid ticker is omitted
+    assert.equal(returns1.ZZZZ?.source, 'unavailable');
+    assert.equal(returns1.ZZZZ?.current_price_cents, null);
+    assert.equal(returns1['../bad'], undefined);
+
+    // Within 15-min live TTL: 0 additional calls
+    const callCountAfterInitial = calls.length;
+    nowMs += 10 * 60 * 1000;
+    const returns2 = await service.getPeriodReturns(['AAPL']);
+    assert.equal(calls.length, callCountAfterInitial);
+    assert.equal(returns2.AAPL?.source, 'cache');
+    assert.equal(returns2.AAPL?.current_price_cents, 20000);
+
+    // At +20 min (> 15-min live TTL, < 24h history TTL): refreshes ONLY range=5d live quote
+    nowMs += 10 * 60 * 1000;
+    const returns3 = await service.getPeriodReturns(['AAPL']);
+    assert.equal(calls.length, callCountAfterInitial + 1);
+    assert.ok(calls.at(-1)?.includes('range=5d'));
+    assert.equal(returns3.AAPL?.current_price_cents, 20400);
+    assert.equal(returns3.AAPL?.change_1d_cents, 800); // 204 - 196
+    assert.equal(returns3.AAPL?.change_1y_cents, 10400); // 204 - 100
+  });
+});
