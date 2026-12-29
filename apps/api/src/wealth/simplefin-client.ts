@@ -285,10 +285,16 @@ async function readResponseTextWithLimit(
   response: Response,
   maxBytes: number,
   hints?: SecretRedactionHints,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) {
+    throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+  }
+
   const rawContentLength = response.headers.get('content-length');
   if (rawContentLength !== null && /^\d+$/.test(rawContentLength.trim())) {
     if (Number(rawContentLength.trim()) > maxBytes) {
+      await response.body?.cancel().catch(() => {});
       throw new SimpleFinUpstreamError('SimpleFIN response exceeded maximum size limit');
     }
   }
@@ -297,9 +303,16 @@ async function readResponseTextWithLimit(
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (signal?.aborted) {
+          throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+        }
         if (done) break;
         if (value) {
           totalBytes += value.byteLength;
@@ -314,15 +327,22 @@ async function readResponseTextWithLimit(
       if (err instanceof SimpleFinUpstreamError) {
         throw err;
       }
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+      }
       const msg = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
       throw new SimpleFinUpstreamError(`Failed reading SimpleFIN response: ${msg}`);
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       reader.releaseLock();
     }
     return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
   }
 
   const text = await response.text();
+  if (signal?.aborted) {
+    throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+  }
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     throw new SimpleFinUpstreamError('SimpleFIN response exceeded maximum size limit');
   }
@@ -464,7 +484,7 @@ function parseTransaction(raw: unknown): SimpleFinTransactionPayload {
     description: optionalTrimmedString(obj.description),
     payee: optionalTrimmedString(obj.payee),
     memo: optionalTrimmedString(obj.memo),
-    pending: obj.pending === true,
+    pending: obj.pending === true || obj.posted === 0,
     extra,
   };
 }
@@ -700,7 +720,7 @@ export class SimpleFinClient {
     cleanUrl: string,
     init: RequestInit,
     hints?: SecretRedactionHints,
-  ): Promise<Response> {
+  ): Promise<string> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
@@ -729,12 +749,17 @@ export class SimpleFinClient {
         );
       }
 
-      return response;
+      return await readResponseTextWithLimit(
+        response,
+        this.maxResponseBytes,
+        hints,
+        controller.signal,
+      );
     } catch (err) {
       if (err instanceof SimpleFinUpstreamError || err instanceof SimpleFinValidationError) {
         throw err;
       }
-      if (err instanceof Error && err.name === 'AbortError') {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw new SimpleFinUpstreamError('SimpleFIN request timed out');
       }
       const message = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
@@ -755,11 +780,10 @@ export class SimpleFinClient {
       label: 'SimpleFIN claim URL',
     });
 
-    const response = await this.executeFetch(claimUrl.toString(), {
+    const responseText = await this.executeFetch(claimUrl.toString(), {
       method: 'POST',
     });
 
-    const responseText = await readResponseTextWithLimit(response, this.maxResponseBytes);
     const accessUrlRaw = responseText.trim();
     if (!accessUrlRaw) {
       throw new SimpleFinUpstreamError('SimpleFIN claim endpoint returned an empty Access URL');
@@ -822,7 +846,7 @@ export class SimpleFinClient {
       cleanUrl.searchParams.set('pending', '1');
     }
 
-    const response = await this.executeFetch(
+    const rawBody = await this.executeFetch(
       cleanUrl.toString(),
       {
         method: 'GET',
@@ -831,12 +855,6 @@ export class SimpleFinClient {
           Accept: 'application/json',
         },
       },
-      redactionHints,
-    );
-
-    const rawBody = await readResponseTextWithLimit(
-      response,
-      this.maxResponseBytes,
       redactionHints,
     );
 

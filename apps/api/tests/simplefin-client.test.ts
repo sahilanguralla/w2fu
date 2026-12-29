@@ -302,6 +302,13 @@ describe('SimpleFinClient.fetchAccounts', () => {
                   transacted_at: 1735000000,
                   pending: true,
                 },
+                {
+                  id: 'TX-PENDING-POSTED-ZERO',
+                  posted: 0,
+                  amount: '-8.75',
+                  description: 'PENDING WITHOUT FLAG',
+                  transacted_at: 1735003600,
+                },
               ],
               holdings: [
                 {
@@ -342,7 +349,7 @@ describe('SimpleFinClient.fetchAccounts', () => {
     assert.equal(acct.availableBalanceCents, 1200010);
     assert.equal(acct.balanceDateUnix, 1735000000);
 
-    assert.equal(acct.transactions.length, 2);
+    assert.equal(acct.transactions.length, 3);
     assert.equal(acct.transactions[0]!.amountCents, -12550);
     assert.equal(acct.transactions[0]!.postedDate, '2024-12-23');
     assert.equal(acct.transactions[0]!.pending, false);
@@ -350,6 +357,9 @@ describe('SimpleFinClient.fetchAccounts', () => {
     assert.equal(acct.transactions[1]!.postedUnix, null);
     assert.equal(acct.transactions[1]!.postedDate, '2024-12-24');
     assert.equal(acct.transactions[1]!.pending, true);
+    assert.equal(acct.transactions[2]!.id, 'TX-PENDING-POSTED-ZERO');
+    assert.equal(acct.transactions[2]!.postedUnix, null);
+    assert.equal(acct.transactions[2]!.pending, true);
 
     assert.equal(acct.holdings.length, 2);
     assert.equal(acct.holdings[0]!.symbol, 'VTI');
@@ -467,6 +477,32 @@ describe('SimpleFinClient.fetchAccounts', () => {
             reject(err);
           });
         }),
+    });
+
+    const err = await client
+      .fetchAccounts('https://secretUser:secretPass99@bridge.simplefin.org/simplefin')
+      .catch((e: unknown) => e);
+    assert.ok(err instanceof SimpleFinUpstreamError);
+    assert.match(err.message, /timed out/i);
+    assert.ok(!err.message.includes('secretPass99'));
+  });
+
+  it('aborts a stalled streaming body after HTTP 200 headers when timeoutMs elapses', async () => {
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      timeoutMs: 30,
+      fetchFn: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"errors":[],"accounts":'));
+            // Intentionally never enqueue remaining chunks or close the stream.
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
     });
 
     const err = await client
