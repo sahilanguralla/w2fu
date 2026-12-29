@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/sahilanguralla/w2fu/compare/v0.9.1...v0.10.0) (2026-12-29)
+
+
+### Features
+
+* **overview:** redesign Annual Summary with guided action plan, horizontal agency rows, and unified basis switcher ([#21](https://github.com/sahilanguralla/w2fu/issues/21)) ([273e870](https://github.com/sahilanguralla/w2fu/commit/273e870051d58b15a9e99f83c118f472319290345981578587134121d116f01c))
+
 ## [0.9.1](https://github.com/sahilanguralla/w2fu/compare/v0.9.0...v0.9.1) (2026-12-28)
 
 
