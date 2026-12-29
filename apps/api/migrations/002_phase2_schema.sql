@@ -4,20 +4,28 @@
 -- 1. Extend accounts table (credit_card wrapper, plan_number, active flag, identity index)
 DO $$
 BEGIN
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
         WHERE conname = 'accounts_tax_wrapper_check'
           AND conrelid = 'accounts'::regclass
+          AND pg_get_constraintdef(oid) LIKE '%credit_card%'
     ) THEN
-        ALTER TABLE accounts DROP CONSTRAINT accounts_tax_wrapper_check;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_constraint
+            WHERE conname = 'accounts_tax_wrapper_check'
+              AND conrelid = 'accounts'::regclass
+        ) THEN
+            ALTER TABLE accounts DROP CONSTRAINT accounts_tax_wrapper_check;
+        END IF;
+
+        ALTER TABLE accounts
+            ADD CONSTRAINT accounts_tax_wrapper_check CHECK (
+                tax_wrapper IN ('taxable', 'hsa', 'tax_deferred_401k_ira', 'roth', '529', 'credit_card')
+            );
     END IF;
 END $$;
-
-ALTER TABLE accounts
-    ADD CONSTRAINT accounts_tax_wrapper_check CHECK (
-        tax_wrapper IN ('taxable', 'hsa', 'tax_deferred_401k_ira', 'roth', '529', 'credit_card')
-    );
 
 ALTER TABLE accounts
     ADD COLUMN IF NOT EXISTS plan_number TEXT NOT NULL DEFAULT '';

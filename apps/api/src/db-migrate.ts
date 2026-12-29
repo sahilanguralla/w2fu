@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -57,6 +58,7 @@ export interface MigrationFile {
 export interface MigrationResult {
   readonly createdDatabase: boolean;
   readonly appliedMigrations: readonly string[];
+  readonly skippedMigrations?: readonly string[];
 }
 
 export function validatePgIdentifier(raw: string, fieldName: string): string {
@@ -295,6 +297,14 @@ BEGIN
 END $$;
 `;
 
+const CREATE_SCHEMA_MIGRATIONS_SQL = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  filename TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
 const ENFORCE_DML_GRANTS_DO_SQL = `
 DO $$
 DECLARE
@@ -378,8 +388,9 @@ export async function runDatabaseMigration(
     await adminClient.end().catch(() => {});
   }
 
-  // Phase 2: Apply idempotent SQL migrations and enforce DML-only grants
+  // Phase 2: Apply pending SQL migrations (tracked in schema_migrations) and enforce DML-only grants
   const appliedMigrations: string[] = [];
+  const skippedMigrations: string[] = [];
   const targetClient = await connectWithRetry(
     clientFactory,
     {
@@ -399,10 +410,27 @@ export async function runDatabaseMigration(
     await targetClient.query('SELECT pg_advisory_lock(hashtext($1))', [ADVISORY_LOCK_KEY]);
     lockAcquired = true;
 
+    await targetClient.query(CREATE_SCHEMA_MIGRATIONS_SQL);
+    const existingRes = await targetClient.query('SELECT filename FROM schema_migrations');
+    const alreadyApplied = new Set<string>(
+      existingRes.rows
+        .map((row) => (typeof row.filename === 'string' ? row.filename : ''))
+        .filter((name) => name.length > 0),
+    );
+
     for (const migration of migrationFiles) {
+      if (alreadyApplied.has(migration.name)) {
+        skippedMigrations.push(migration.name);
+        continue;
+      }
       const sql = readFileSync(migration.fullPath, 'utf8');
+      const sha256 = createHash('sha256').update(sql, 'utf8').digest('hex');
       await withClientTransaction(targetClient, async () => {
         await targetClient.query(sql);
+        await targetClient.query(
+          'INSERT INTO schema_migrations (filename, sha256) VALUES ($1, $2) ON CONFLICT (filename) DO NOTHING',
+          [migration.name, sha256],
+        );
       });
       appliedMigrations.push(migration.name);
       log(`Applied migration ${migration.name}.`);
@@ -428,6 +456,7 @@ export async function runDatabaseMigration(
   return {
     createdDatabase,
     appliedMigrations,
+    skippedMigrations,
   };
 }
 
