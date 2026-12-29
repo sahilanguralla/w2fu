@@ -46,7 +46,14 @@ import {
 } from '../../api/client';
 import { ResponsiveTableBox } from '../../shared/components/UiPrimitives';
 import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
-import { formatDeltaPercent, formatNativeOrUsd, isUsdCurrency } from './wealth-helpers';
+import {
+  formatDeltaPercent,
+  formatNativeOrUsd,
+  getCostBasisModeOptions,
+  isUsdCurrency,
+  resolveInitialCostBasisMode,
+  validateHoldingEditInput,
+} from './wealth-helpers';
 
 export interface HoldingsTableCardProps {
   holdings: WealthHoldingsResponse | null;
@@ -70,13 +77,6 @@ const ASSET_TYPE_OPTIONS = [
   { value: 'bond', label: 'Bond / Fixed Income' },
   { value: 'crypto', label: 'Crypto' },
   { value: 'other', label: 'Other' },
-];
-
-const COST_BASIS_MODE_OPTIONS: { value: CostBasisMode; label: string }[] = [
-  { value: 'auto', label: 'Auto (provider heuristic)' },
-  { value: 'per_share', label: 'Per share' },
-  { value: 'total', label: 'Total position cost' },
-  { value: 'manual', label: 'Manual total cost basis' },
 ];
 
 function formatShares(raw: string): string {
@@ -139,12 +139,13 @@ export default function HoldingsTableCard({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const openEditModal = (holding: WealthHoldingDetail) => {
+    const initialMode = resolveInitialCostBasisMode(holding.source, holding.cost_basis_mode);
     setEditTarget(holding);
-    setEditMode(holding.cost_basis_mode === 'unavailable' ? 'manual' : holding.cost_basis_mode);
+    setEditMode(initialMode);
     setEditManualBasis(
-      holding.cost_basis_total_cents !== null
-        ? formatDollarsInput(holding.cost_basis_total_cents)
-        : '',
+      initialMode === 'unavailable' || holding.cost_basis_total_cents === null
+        ? ''
+        : formatDollarsInput(holding.cost_basis_total_cents),
     );
     setEditSymbol(holding.symbol);
     setEditName(holding.security_name);
@@ -172,39 +173,23 @@ export default function HoldingsTableCard({
     if (!editTarget) return;
     setEditError(null);
 
-    const payload: Parameters<typeof updateWealthHolding>[1] = {
-      cost_basis_mode: editMode,
-    };
-
-    if (editMode === 'manual') {
-      const cleaned = editManualBasis.replaceAll('$', '').replaceAll(',', '').trim();
-      if (!cleaned || !Number.isFinite(Number(cleaned))) {
-        setEditError('Enter a valid total cost basis amount.');
-        return;
-      }
-      payload.cost_basis_total_cents = parseDollarsToCents(cleaned);
-    }
-
-    if (editTarget.source === 'manual') {
-      const sharesNum = Number(editShares.trim());
-      if (!Number.isFinite(sharesNum) || sharesNum < 0) {
-        setEditError('Enter a valid non-negative share count.');
-        return;
-      }
-      const cleanedVal = editMarketValue.replaceAll('$', '').replaceAll(',', '').trim();
-      if (!cleanedVal || !Number.isFinite(Number(cleanedVal))) {
-        setEditError('Enter a valid market value.');
-        return;
-      }
-      payload.symbol = editSymbol.trim().toUpperCase();
-      payload.security_name = editName.trim();
-      payload.shares = editShares.trim();
-      payload.market_value_cents = parseDollarsToCents(cleanedVal);
+    const validation = validateHoldingEditInput({
+      source: editTarget.source,
+      costBasisMode: editMode,
+      manualBasisInput: editManualBasis,
+      symbol: editSymbol,
+      securityName: editName,
+      sharesInput: editShares,
+      marketValueInput: editMarketValue,
+    });
+    if (!validation.ok) {
+      setEditError(validation.error);
+      return;
     }
 
     setSavingEdit(true);
     try {
-      await updateWealthHolding(editTarget.id, payload);
+      await updateWealthHolding(editTarget.id, validation.payload);
       setEditTarget(null);
       await onChanged();
     } catch (err: unknown) {
@@ -678,9 +663,15 @@ export default function HoldingsTableCard({
                   labelId="edit-holding-basis-mode"
                   label="Cost Basis Mode"
                   value={editMode}
-                  onChange={(e) => setEditMode(e.target.value)}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setEditMode(nextMode);
+                    if (nextMode === 'unavailable') {
+                      setEditManualBasis('');
+                    }
+                  }}
                 >
-                  {COST_BASIS_MODE_OPTIONS.map((opt) => (
+                  {getCostBasisModeOptions(editTarget?.source ?? 'snaptrade').map((opt) => (
                     <MenuItem key={opt.value} value={opt.value}>
                       {opt.label}
                     </MenuItem>

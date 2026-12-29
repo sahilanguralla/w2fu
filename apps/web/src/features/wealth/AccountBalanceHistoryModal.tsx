@@ -91,7 +91,11 @@ export default function AccountBalanceHistoryModal({
     }
   }
 
-  const csvPreview = useMemo(() => parseBalanceHistoryCsv(csvText), [csvText]);
+  const isLiability = account ? (account.account_kind ?? 'asset') === 'liability' : false;
+  const csvPreview = useMemo(
+    () => parseBalanceHistoryCsv(csvText, { isLiability }),
+    [csvText, isLiability],
+  );
 
   if (!account) {
     return null;
@@ -136,7 +140,6 @@ export default function AccountBalanceHistoryModal({
     }
 
     const rawCents = parseDollarsToCents(cleaned);
-    const isLiability = (account.account_kind ?? 'asset') === 'liability';
     const balanceCents = isLiability && rawCents > 0 ? -rawCents : rawCents;
 
     setSubmitting(true);
@@ -310,10 +313,17 @@ export default function AccountBalanceHistoryModal({
                 <TextField
                   label="CSV Balance History"
                   placeholder={
-                    'date,balance\n2026-01-01,850000\n2026-06-01,865000\n2026-12-01,872500'
+                    isLiability
+                      ? 'date,balance\n2026-01-01,450000\n2026-06-01,445000\n2026-12-01,440000'
+                      : 'date,balance\n2026-01-01,850000\n2026-06-01,865000\n2026-12-01,872500'
                   }
                   value={csvText}
                   onChange={(e) => setCsvText(e.target.value)}
+                  helperText={
+                    isLiability
+                      ? 'Positive amounts entered for liabilities are automatically normalized to negative debt balances before import.'
+                      : undefined
+                  }
                   multiline
                   minRows={6}
                   fullWidth

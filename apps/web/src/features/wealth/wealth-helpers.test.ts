@@ -6,9 +6,12 @@ import {
   formatNativeOrUsd,
   formatPeriodDeltaLabel,
   formatSourceBadge,
+  getCostBasisModeOptions,
   groupWealthAccounts,
   parseBalanceHistoryCsv,
   resolveAllAccountsSummary,
+  resolveInitialCostBasisMode,
+  validateHoldingEditInput,
 } from './wealth-helpers';
 
 function makeAccount(id: number, overrides: Partial<AccountRecord> = {}): AccountRecord {
@@ -315,4 +318,108 @@ test('resolveAllAccountsSummary keeps household total on All Accounts rail butto
   });
   assert.equal(userHalfJoint.netWorthCents, 52_500_000);
   assert.equal(userHalfJoint.deltaCents, 1_350_000);
+});
+
+test('parseBalanceHistoryCsv normalizes positive amounts to negative cents for liability accounts', () => {
+  const csv = [
+    'date,balance',
+    '2026-01-01,450000',
+    '2026-02-01,-448000.50',
+    '2026-03-01,"$445,000.25"',
+    '2026-04-01,0',
+  ].join('\n');
+
+  const parsed = parseBalanceHistoryCsv(csv, { isLiability: true });
+  assert.deepEqual(parsed.errors, []);
+  assert.deepEqual(parsed.points, [
+    { date: '2026-01-01', balance_cents: -45_000_000 },
+    { date: '2026-02-01', balance_cents: -44_800_050 },
+    { date: '2026-03-01', balance_cents: -44_500_025 },
+    { date: '2026-04-01', balance_cents: 0 },
+  ]);
+  assert.equal(Object.is(parsed.points[3]?.balance_cents, -0), false);
+});
+
+test('getCostBasisModeOptions and validateHoldingEditInput restrict manual holdings and reject invalid values', () => {
+  assert.deepEqual(
+    getCostBasisModeOptions('manual').map((o) => o.value),
+    ['manual', 'unavailable'],
+  );
+  assert.deepEqual(
+    getCostBasisModeOptions('snaptrade').map((o) => o.value),
+    ['auto', 'per_share', 'total', 'manual'],
+  );
+  assert.equal(resolveInitialCostBasisMode('manual', 'unavailable'), 'unavailable');
+  assert.equal(resolveInitialCostBasisMode('manual', 'auto'), 'manual');
+  assert.equal(resolveInitialCostBasisMode('snaptrade', 'unavailable'), 'manual');
+
+  // Rejects zero/negative shares on manual holdings
+  const zeroShares = validateHoldingEditInput({
+    source: 'manual',
+    costBasisMode: 'manual',
+    manualBasisInput: '100',
+    symbol: 'VTI',
+    securityName: 'Vanguard',
+    sharesInput: '0',
+    marketValueInput: '100',
+  });
+  assert.equal(zeroShares.ok, false);
+
+  // Rejects negative market value on manual holdings
+  const negValue = validateHoldingEditInput({
+    source: 'manual',
+    costBasisMode: 'manual',
+    manualBasisInput: '100',
+    symbol: 'VTI',
+    securityName: 'Vanguard',
+    sharesInput: '1',
+    marketValueInput: '-10',
+  });
+  assert.equal(negValue.ok, false);
+
+  // Rejects negative cost basis
+  const negBasis = validateHoldingEditInput({
+    source: 'snaptrade',
+    costBasisMode: 'manual',
+    manualBasisInput: '-50',
+    symbol: 'VTI',
+    securityName: 'Vanguard',
+    sharesInput: '1',
+    marketValueInput: '100',
+  });
+  assert.equal(negBasis.ok, false);
+
+  // Rejects provider-only modes on manual holdings
+  const autoManual = validateHoldingEditInput({
+    source: 'manual',
+    costBasisMode: 'auto',
+    manualBasisInput: '',
+    symbol: 'VTI',
+    securityName: 'Vanguard',
+    sharesInput: '10',
+    marketValueInput: '1000',
+  });
+  assert.equal(autoManual.ok, false);
+
+  // Clears cost_basis_total_cents when unavailable on manual holdings
+  const unavailableManual = validateHoldingEditInput({
+    source: 'manual',
+    costBasisMode: 'unavailable',
+    manualBasisInput: '999',
+    symbol: 'spaxx',
+    securityName: 'Money Market',
+    sharesInput: '100',
+    marketValueInput: '100',
+  });
+  assert.deepEqual(unavailableManual, {
+    ok: true,
+    payload: {
+      cost_basis_mode: 'unavailable',
+      cost_basis_total_cents: null,
+      symbol: 'SPAXX',
+      security_name: 'Money Market',
+      shares: '100',
+      market_value_cents: 10_000,
+    },
+  });
 });

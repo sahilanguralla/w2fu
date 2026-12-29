@@ -2,6 +2,7 @@ import type {
   AccountKind,
   AccountRecord,
   AccountSubtype,
+  CostBasisMode,
   HistoryCoverage,
   SourcePriority,
   TaxWrapper,
@@ -371,10 +372,14 @@ function splitCsvRow(line: string): string[] {
 
 const MAX_HISTORY_IMPORT_POINTS = 1500;
 
-export function parseBalanceHistoryCsv(input: string): {
+export function parseBalanceHistoryCsv(
+  input: string,
+  options: { isLiability?: boolean } = {},
+): {
   points: WealthHistoryPointInput[];
   errors: string[];
 } {
+  const isLiability = Boolean(options.isLiability);
   const lines = String(input || '').split(/\r?\n/);
   const errors: string[] = [];
   const byDate = new Map<string, number>();
@@ -417,7 +422,9 @@ export function parseBalanceHistoryCsv(input: string): {
       continue;
     }
 
-    byDate.set(dateCell, Math.round(numeric * 100));
+    const rawCents = Math.round(numeric * 100);
+    const normalizedCents = rawCents === 0 ? 0 : isLiability && rawCents > 0 ? -rawCents : rawCents;
+    byDate.set(dateCell, normalizedCents);
   }
 
   let points = Array.from(byDate.entries())
@@ -507,4 +514,107 @@ export function resolveAllAccountsSummary(overview: WealthOverviewResponse): All
   const coverage: HistoryCoverage = hasPartial ? 'partial' : hasFull ? 'full' : 'none';
 
   return { netWorthCents, deltaCents, deltaPct, coverage, baselineDate };
+}
+
+export const SYNCED_COST_BASIS_MODE_OPTIONS: { value: CostBasisMode; label: string }[] = [
+  { value: 'auto', label: 'Auto (provider heuristic)' },
+  { value: 'per_share', label: 'Per share' },
+  { value: 'total', label: 'Total position cost' },
+  { value: 'manual', label: 'Manual total cost basis' },
+];
+
+export const MANUAL_COST_BASIS_MODE_OPTIONS: { value: CostBasisMode; label: string }[] = [
+  { value: 'manual', label: 'Manual total cost basis' },
+  { value: 'unavailable', label: 'Unavailable (no cost basis)' },
+];
+
+export function getCostBasisModeOptions(
+  source: WealthDataSource,
+): { value: CostBasisMode; label: string }[] {
+  return source === 'manual' ? MANUAL_COST_BASIS_MODE_OPTIONS : SYNCED_COST_BASIS_MODE_OPTIONS;
+}
+
+export function resolveInitialCostBasisMode(
+  source: WealthDataSource,
+  currentMode: CostBasisMode,
+): CostBasisMode {
+  if (source === 'manual') {
+    return currentMode === 'unavailable' ? 'unavailable' : 'manual';
+  }
+  return currentMode === 'unavailable' ? 'manual' : currentMode;
+}
+
+export interface HoldingEditValidationInput {
+  source: WealthDataSource;
+  costBasisMode: CostBasisMode;
+  manualBasisInput: string;
+  symbol: string;
+  securityName: string;
+  sharesInput: string;
+  marketValueInput: string;
+}
+
+export type HoldingEditValidationResult =
+  | {
+      ok: true;
+      payload: {
+        cost_basis_mode: CostBasisMode;
+        cost_basis_total_cents?: number | null;
+        symbol?: string;
+        security_name?: string;
+        shares?: string;
+        market_value_cents?: number;
+      };
+    }
+  | { ok: false; error: string };
+
+export function validateHoldingEditInput(
+  input: HoldingEditValidationInput,
+): HoldingEditValidationResult {
+  const payload: {
+    cost_basis_mode: CostBasisMode;
+    cost_basis_total_cents?: number | null;
+    symbol?: string;
+    security_name?: string;
+    shares?: string;
+    market_value_cents?: number;
+  } = {
+    cost_basis_mode: input.costBasisMode,
+  };
+
+  if (input.costBasisMode === 'manual') {
+    const cleaned = input.manualBasisInput.replaceAll('$', '').replaceAll(',', '').trim();
+    const numeric = Number(cleaned);
+    if (!cleaned || !Number.isFinite(numeric) || numeric < 0) {
+      return { ok: false, error: 'Enter a valid non-negative total cost basis amount.' };
+    }
+    payload.cost_basis_total_cents = Math.round(numeric * 100);
+  } else if (input.costBasisMode === 'unavailable') {
+    payload.cost_basis_total_cents = null;
+  }
+
+  if (input.source === 'manual') {
+    if (input.costBasisMode !== 'manual' && input.costBasisMode !== 'unavailable') {
+      return {
+        ok: false,
+        error: 'Manual holdings only support manual or unavailable cost basis modes.',
+      };
+    }
+    const sharesTrimmed = input.sharesInput.trim();
+    const sharesNum = Number(sharesTrimmed);
+    if (!sharesTrimmed || !Number.isFinite(sharesNum) || sharesNum <= 0) {
+      return { ok: false, error: 'Enter a positive number of shares.' };
+    }
+    const cleanedVal = input.marketValueInput.replaceAll('$', '').replaceAll(',', '').trim();
+    const numericVal = Number(cleanedVal);
+    if (!cleanedVal || !Number.isFinite(numericVal) || numericVal < 0) {
+      return { ok: false, error: 'Enter a valid non-negative market value.' };
+    }
+    payload.symbol = input.symbol.trim().toUpperCase();
+    payload.security_name = input.securityName.trim();
+    payload.shares = sharesTrimmed;
+    payload.market_value_cents = Math.round(numericVal * 100);
+  }
+
+  return { ok: true, payload };
 }

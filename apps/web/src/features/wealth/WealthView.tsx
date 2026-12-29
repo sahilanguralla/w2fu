@@ -312,10 +312,14 @@ export default function WealthView({
       ? (allAccounts.find((item) => item.account.id === selectedAccountId) ?? null)
       : null;
 
+  const overviewMatchesSelection = overview !== null && overview.account_id === selectedAccountId;
+  const holdingsMatchesSelection = holdings !== null && holdings.account_id === selectedAccountId;
+  const txMatchesSelection = transactions !== null && transactions.account_id === selectedAccountId;
+
   const isEmptyState =
     !loadingOverview &&
     !overviewError &&
-    overview !== null &&
+    overviewMatchesSelection &&
     overview.accounts.length === 0 &&
     overview.pending_review_count === 0 &&
     selectedAccountId === null;
@@ -324,7 +328,32 @@ export default function WealthView({
     selectedAccountItem !== null &&
     (isInvestmentAccount(selectedAccountItem.account) ||
       selectedAccountItem.holdings_count > 0 ||
-      (holdings?.holdings.length ?? 0) > 0);
+      (holdingsMatchesSelection && holdings.holdings.length > 0));
+
+  const detailDeltaCents =
+    selectedAccountItem !== null
+      ? overviewMatchesSelection
+        ? overview.delta_cents
+        : selectedAccountItem.delta_cents
+      : null;
+  const detailDeltaPct =
+    selectedAccountItem !== null
+      ? overviewMatchesSelection
+        ? overview.delta_pct
+        : selectedAccountItem.delta_pct
+      : null;
+  const detailCoverage =
+    selectedAccountItem !== null
+      ? overviewMatchesSelection
+        ? overview.coverage
+        : selectedAccountItem.coverage
+      : 'none';
+  const detailBaselineDate =
+    selectedAccountItem !== null
+      ? overviewMatchesSelection
+        ? overview.baseline_date
+        : selectedAccountItem.baseline_date
+      : null;
 
   const allAccountsSummary = overview ? resolveAllAccountsSummary(overview) : null;
   const liquid = overview?.liquid_cash_vs_tax ?? null;
@@ -770,23 +799,23 @@ export default function WealthView({
                         >
                           <Chip
                             icon={
-                              (overview.delta_cents ?? 0) < 0 ? (
+                              (detailDeltaCents ?? 0) < 0 ? (
                                 <TrendingDownIcon />
                               ) : (
                                 <TrendingUpIcon />
                               )
                             }
                             label={
-                              overview.delta_cents !== null
-                                ? `${formatNativeOrUsd(overview.delta_cents, selectedAccountItem.account.currency, { showSign: true })} (${formatDeltaPercent(overview.delta_pct)})`
+                              detailDeltaCents !== null
+                                ? `${formatNativeOrUsd(detailDeltaCents, selectedAccountItem.account.currency, { showSign: true })} (${formatDeltaPercent(detailDeltaPct)})`
                                 : 'No period change'
                             }
                             color={
-                              overview.delta_cents === null
+                              detailDeltaCents === null
                                 ? 'default'
-                                : overview.delta_cents > 0
+                                : detailDeltaCents > 0
                                   ? 'success'
-                                  : overview.delta_cents < 0
+                                  : detailDeltaCents < 0
                                     ? 'error'
                                     : 'default'
                             }
@@ -794,32 +823,51 @@ export default function WealthView({
                             className="mono-value"
                           />
                           <Typography variant="caption" color="text.secondary">
-                            {formatPeriodDeltaLabel(
-                              period,
-                              overview.coverage,
-                              overview.baseline_date,
-                            )}
+                            {formatPeriodDeltaLabel(period, detailCoverage, detailBaselineDate)}
                           </Typography>
                         </Stack>
                       </Stack>
 
-                      <NetWorthTrendChart
-                        points={overview.trend}
-                        period={period}
-                        coverage={overview.coverage}
-                        baselineDate={overview.baseline_date}
-                        title={`${selectedAccountItem.account.account_label} balance trend`}
-                        currency={selectedAccountItem.account.currency || 'USD'}
-                        height={240}
-                      />
+                      {overviewMatchesSelection ? (
+                        <NetWorthTrendChart
+                          points={overview.trend}
+                          period={period}
+                          coverage={overview.coverage}
+                          baselineDate={overview.baseline_date}
+                          title={`${selectedAccountItem.account.account_label} balance trend`}
+                          currency={selectedAccountItem.account.currency || 'USD'}
+                          height={240}
+                        />
+                      ) : (
+                        <Box
+                          data-testid="wealth-detail-chart-loading"
+                          sx={{
+                            border: 1,
+                            borderColor: 'divider',
+                            borderRadius: 1.5,
+                            p: 3,
+                            minHeight: 160,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 1,
+                          }}
+                        >
+                          <CircularProgress size={22} />
+                          <Typography variant="caption" color="text.secondary">
+                            Loading {selectedAccountItem.account.account_label} balance history...
+                          </Typography>
+                        </Box>
+                      )}
                     </Stack>
                   </CardContent>
                 </Card>
 
                 {showDetailHoldings ? (
                   <HoldingsTableCard
-                    holdings={holdings}
-                    loading={loadingHoldings}
+                    holdings={holdingsMatchesSelection ? holdings : null}
+                    loading={loadingHoldings || !holdingsMatchesSelection}
                     error={holdingsError}
                     onRetry={() => {
                       void loadHoldings();
@@ -835,8 +883,8 @@ export default function WealthView({
                 ) : null}
 
                 <TransactionsCashFlowCard
-                  data={transactions}
-                  loading={loadingTx}
+                  data={txMatchesSelection ? transactions : null}
+                  loading={loadingTx || !txMatchesSelection}
                   error={txError}
                   onRetry={() => {
                     void loadTransactions();
@@ -871,6 +919,13 @@ export default function WealthView({
               >
                 The selected account (#{selectedAccountId}) was not found or is no longer active.
               </Alert>
+            ) : !overviewMatchesSelection ? (
+              <Paper data-testid="wealth-command-center-loading" sx={{ p: 4, textAlign: 'center' }}>
+                <CircularProgress size={26} />
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  Loading household wealth overview...
+                </Typography>
+              </Paper>
             ) : (
               /* --- Unified Command Center (All Accounts) --- */
               <>
@@ -1169,8 +1224,8 @@ export default function WealthView({
                   }}
                 >
                   <HoldingsTableCard
-                    holdings={holdings}
-                    loading={loadingHoldings}
+                    holdings={holdingsMatchesSelection ? holdings : null}
+                    loading={loadingHoldings || !holdingsMatchesSelection}
                     error={holdingsError}
                     onRetry={() => {
                       void loadHoldings();
@@ -1277,8 +1332,8 @@ export default function WealthView({
 
                 {/* Row 3: Transactions & Cash Flow */}
                 <TransactionsCashFlowCard
-                  data={transactions}
-                  loading={loadingTx}
+                  data={txMatchesSelection ? transactions : null}
+                  loading={loadingTx || !txMatchesSelection}
                   error={txError}
                   onRetry={() => {
                     void loadTransactions();

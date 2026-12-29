@@ -731,22 +731,63 @@ async function startWealthTestServer(opts: { empty?: boolean } = {}): Promise<{
           total_missing_periods: 0,
         };
       } else if (reqPath === '/api/wealth/overview') {
-        body = opts.empty ? buildEmptyOverview(reqUrl) : buildPopulatedOverview(reqUrl);
+        const accountIdParam = reqUrl.searchParams.get('account_id');
+        const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
+        const payload = opts.empty ? buildEmptyOverview(reqUrl) : buildPopulatedOverview(reqUrl);
+        if (reqAccountId === 2) {
+          setTimeout(() => {
+            response.writeHead(200, { Connection: 'close', 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(payload));
+          }, 250);
+          return;
+        }
+        body = payload;
       } else if (reqPath === '/api/wealth/holdings') {
-        body = opts.empty
-          ? { ...HOLDINGS_STUB, holdings: [], total_market_value_cents: 0, needs_review_count: 0 }
-          : HOLDINGS_STUB;
+        const accountIdParam = reqUrl.searchParams.get('account_id');
+        const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
+        const payload =
+          opts.empty || (reqAccountId !== null && reqAccountId !== 1)
+            ? {
+                ...HOLDINGS_STUB,
+                account_id: reqAccountId,
+                holdings: [],
+                total_market_value_cents: 0,
+                needs_review_count: 0,
+              }
+            : { ...HOLDINGS_STUB, account_id: reqAccountId };
+        if (reqAccountId === 2) {
+          setTimeout(() => {
+            response.writeHead(200, { Connection: 'close', 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(payload));
+          }, 250);
+          return;
+        }
+        body = payload;
       } else if (reqPath === '/api/wealth/transactions') {
-        body = opts.empty
-          ? {
-              ...TRANSACTIONS_STUB,
-              transactions: [],
-              inflows_cents: 0,
-              outflows_cents: 0,
-              net_cash_flow_cents: 0,
-              total_count: 0,
-            }
-          : TRANSACTIONS_STUB;
+        const accountIdParam = reqUrl.searchParams.get('account_id');
+        const reqAccountId = accountIdParam ? Number(accountIdParam) : null;
+        if (opts.empty) {
+          body = {
+            ...TRANSACTIONS_STUB,
+            account_id: reqAccountId,
+            transactions: [],
+            inflows_cents: 0,
+            outflows_cents: 0,
+            net_cash_flow_cents: 0,
+            total_count: 0,
+          };
+        } else {
+          const filtered =
+            reqAccountId !== null
+              ? TRANSACTIONS_STUB.transactions.filter((tx) => tx.account_id === reqAccountId)
+              : TRANSACTIONS_STUB.transactions;
+          body = {
+            ...TRANSACTIONS_STUB,
+            account_id: reqAccountId,
+            transactions: filtered,
+            total_count: filtered.length,
+          };
+        }
       } else if (reqPath === '/api/wealth/connections') {
         body = {
           wealth_sync_enabled: true,
@@ -912,6 +953,110 @@ test('Wealth page renders Command Center, Accounts Tree, Account Detail routing,
   assert.match(String(detailVal.detailText), /Settings/);
   // With +RSU ($150k) and -Tax ($20k) active, All Accounts button keeps household total ($1,330,000.00), not account 1 ($580,000.00)
   assert.match(String(detailVal.allAccountsText), /\$1,330,000\.00/);
+
+  // Manual holding Edit dialog restricts cost basis modes to manual/unavailable
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('button[aria-label="Edit cost basis for SPAXX"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[aria-labelledby="edit-holding-basis-mode"]')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const modeOptsSnap = await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).map((el) => el.getAttribute('data-value'))`,
+    returnByValue: true,
+  });
+  assert.deepEqual(
+    (modeOptsSnap.result as { value?: string[] })?.value ?? [],
+    ['manual', 'unavailable'],
+    'Manual holding edit dialog must only expose manual and unavailable cost basis modes',
+  );
+  // Close listbox and dialog
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      document.querySelector('[role="listbox"] [role="option"][data-value="manual"]')?.click();
+      Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) => (b.textContent || '').trim() === 'Cancel')?.click();
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+
+  // Switch from brokerage Account 1 to checking Account 2 (delayed 250ms) -> must NOT flash stale Account 1 holdings/chart while loading
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="wealth-account-row-2"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const transientSnap = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      hasDetailLoadingChart: Boolean(document.querySelector('[data-testid="wealth-detail-chart-loading"]')),
+      hasHoldingsCard: Boolean(document.querySelector('[data-testid="wealth-holdings-card"]')),
+      hasVti: (document.querySelector('#root')?.textContent || '').includes('VTI'),
+    }))()`,
+    returnByValue: true,
+  });
+  const transientVal = (transientSnap.result as { value?: Record<string, any> })?.value ?? {};
+  assert.equal(
+    transientVal.hasDetailLoadingChart,
+    true,
+    'Account detail must show loading chart while new account overview is in flight',
+  );
+  assert.equal(
+    transientVal.hasHoldingsCard,
+    false,
+    'Checking account must not flash brokerage holdings card during load',
+  );
+  assert.equal(transientVal.hasVti, false, 'Checking account must not flash stale VTI row');
+
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const checkingSnap = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      pathname: window.location.pathname,
+      hasHoldingsCard: Boolean(document.querySelector('[data-testid="wealth-holdings-card"]')),
+      hasVti: (document.querySelector('#root')?.textContent || '').includes('VTI'),
+      hasSettledChart: Boolean(document.querySelector('[data-testid="wealth-net-worth-chart"] svg')),
+    }))()`,
+    returnByValue: true,
+  });
+  const checkingVal = (checkingSnap.result as { value?: Record<string, any> })?.value ?? {};
+  assert.equal(checkingVal.pathname, '/wealth/accounts/2');
+  assert.equal(
+    checkingVal.hasHoldingsCard,
+    false,
+    'Checking account must not display brokerage holdings card',
+  );
+  assert.equal(checkingVal.hasVti, false, 'Checking account must not render stale brokerage rows');
+  assert.equal(
+    checkingVal.hasSettledChart,
+    true,
+    'Checking account chart should render once loaded',
+  );
+
+  // Open Import History on liability Account 5 -> verify normalization helper note & negative preview
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="wealth-account-row-5"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await cdp.call('Runtime.evaluate', {
+    expression: `Array.from(document.querySelectorAll('[data-testid="wealth-account-detail-header"] button')).find((b) => (b.textContent || '').includes('Import History'))?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const ta = Array.from(document.querySelectorAll('[role="dialog"] textarea')).find((el) => el.getAttribute('aria-hidden') !== 'true');
+      if (!ta) return;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+      setter?.call(ta, '2026-12-01,2500.50');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const liabCsvText = await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[role="dialog"]')?.textContent || ''`,
+    returnByValue: true,
+  });
+  const modalContent = String((liabCsvText.result as { value?: string })?.value ?? '');
+  assert.match(modalContent, /normalized to negative/i);
+  assert.match(modalContent, /-\$2,500\.50/);
 
   // 375px mobile viewport check: Accounts Tree collapses behind toggle with zero horizontal overflow
   await cdp.call('Emulation.setDeviceMetricsOverride', {
