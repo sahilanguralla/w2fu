@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/sahilanguralla/w2fu/compare/v0.10.0...v0.11.0) (2026-12-29)
+
+
+### Features
+
+* **wealth:** add Total Wealth Monitoring with SimpleFIN, SnapTrade, and unified Wealth workspace ([#23](https://github.com/sahilanguralla/w2fu/issues/23)) ([b0cae1e](https://github.com/sahilanguralla/w2fu/commit/b0cae1e7ce17c471ba1e48dacb0450fccf07888f86dcad6d56de89a2cb9fbde0))
+
 ## [0.10.0](https://github.com/sahilanguralla/w2fu/compare/v0.9.1...v0.10.0) (2026-12-29)
 
 
