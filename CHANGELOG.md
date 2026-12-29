@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/sahilanguralla/w2fu/compare/v0.11.2...v0.11.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **wealth:** deduplicate provider/PDF accounts and add 1-click source switcher ([#30](https://github.com/sahilanguralla/w2fu/issues/30)) ([84f2614](https://github.com/sahilanguralla/w2fu/commit/84f2614447b3e20e959bda706e0336d91f54cd3198cc302dfaacf867e2095c2a))
+
 ## [0.11.2](https://github.com/sahilanguralla/w2fu/compare/v0.11.1...v0.11.2) (2026-12-29)
 
 
