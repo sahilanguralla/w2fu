@@ -872,6 +872,113 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
       assert.equal(txAfter.tx_type, 'transfer');
       assert.equal(txAfter.user_edited, true);
 
+      // Verify non-string enum inputs (arrays, numbers, objects) return 400
+      for (const badEnumValue of [['user'], 123, {}]) {
+        const badOwnerResp = await h.client.post('/api/wealth/accounts/manual', {
+          headers: { 'X-CSRF-Token': csrf },
+          json: {
+            institution: 'Test',
+            account_label: 'NonStringEnum',
+            owner: badEnumValue,
+          },
+        });
+        assert.equal(badOwnerResp.status, 400);
+      }
+
+      const badTxEnum = await h.client.post(`/api/wealth/transactions/${tx.id}/update`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { tx_type: ['income'] },
+      });
+      assert.equal(badTxEnum.status, 400);
+
+      const badCostBasisEnum = await h.client.post(
+        `/api/wealth/holdings/${syncedHolding.id}/update`,
+        {
+          headers: { 'X-CSRF-Token': csrf },
+          json: { cost_basis_mode: ['manual'], cost_basis_total_cents: 10_000 },
+        },
+      );
+      assert.equal(badCostBasisEnum.status, 400);
+
+      const badActionEnum = await h.client.post('/api/wealth/provider-accounts/1/link', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { action: ['ignore'] },
+      });
+      assert.equal(badActionEnum.status, 400);
+
+      // Reject contradictory or provider-only cost basis updates on manual holdings
+      const manualNoBasisCreate = await h.client.post('/api/wealth/holdings/manual', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          account_id: accountId,
+          symbol: 'BND',
+          security_name: 'Vanguard Total Bond',
+          asset_type: 'etf',
+          shares: '10',
+          market_value_cents: 75_000,
+        },
+      });
+      assert.equal(manualNoBasisCreate.status, 200);
+      const { holding: manualNoBasis } = await manualNoBasisCreate.json<{
+        holding: WealthHoldingRecord;
+      }>();
+      assert.equal(manualNoBasis.cost_basis_mode, 'unavailable');
+
+      // Setting cost_basis_mode: 'manual' without basis cents when none exist -> 400
+      const manualWithoutCents = await h.client.post(
+        `/api/wealth/holdings/${manualNoBasis.id}/update`,
+        {
+          headers: { 'X-CSRF-Token': csrf },
+          json: { cost_basis_mode: 'manual' },
+        },
+      );
+      assert.equal(manualWithoutCents.status, 400);
+
+      // Provider-only cost_basis_mode values rejected on manual holdings -> 400
+      for (const providerMode of ['auto', 'per_share', 'total']) {
+        const badMode = await h.client.post(`/api/wealth/holdings/${manualNoBasis.id}/update`, {
+          headers: { 'X-CSRF-Token': csrf },
+          json: { cost_basis_mode: providerMode },
+        });
+        assert.equal(badMode.status, 400);
+      }
+
+      // Contradictory unavailable + non-null basis cents rejected -> 400
+      const contradictory = await h.client.post(`/api/wealth/holdings/${manualNoBasis.id}/update`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { cost_basis_mode: 'unavailable', cost_basis_total_cents: 10_000 },
+      });
+      assert.equal(contradictory.status, 400);
+
+      // Valid manual cost basis, then shares update recomputes cost_basis_per_share_cents
+      const setManualBasis = await h.client.post(
+        `/api/wealth/holdings/${manualNoBasis.id}/update`,
+        {
+          headers: { 'X-CSRF-Token': csrf },
+          json: { cost_basis_mode: 'manual', cost_basis_total_cents: 100_000 },
+        },
+      );
+      assert.equal(setManualBasis.status, 200);
+      const { holding: withBasis } = await setManualBasis.json<{
+        holding: WealthHoldingRecord;
+      }>();
+      assert.equal(withBasis.cost_basis_per_share_cents, 10_000);
+
+      const updateSharesOnly = await h.client.post(
+        `/api/wealth/holdings/${manualNoBasis.id}/update`,
+        {
+          headers: { 'X-CSRF-Token': csrf },
+          json: { shares: '20' },
+        },
+      );
+      assert.equal(updateSharesOnly.status, 200);
+      const { holding: afterSharesUpdate } = await updateSharesOnly.json<{
+        holding: WealthHoldingRecord;
+      }>();
+      assert.equal(afterSharesUpdate.cost_basis_total_cents, 100_000);
+      assert.equal(afterSharesUpdate.cost_basis_per_share_cents, 5_000);
+      assert.equal(afterSharesUpdate.market_price_cents, 3_750);
+
       // Invalid transaction query params
       assert.equal((await h.client.get('/api/wealth/transactions?limit=9999')).status, 400);
       assert.equal((await h.client.get('/api/wealth/transactions?offset=-1')).status, 400);

@@ -101,6 +101,7 @@ const ALLOWED_COST_BASIS_MODES = new Set<CostBasisMode>([
   'manual',
   'unavailable',
 ]);
+const ALLOWED_MANUAL_COST_BASIS_MODES = new Set<CostBasisMode>(['manual', 'unavailable']);
 const ALLOWED_ASSET_TYPES = new Set<string>([
   'equity',
   'etf',
@@ -218,24 +219,44 @@ function parseBoolQuery(raw: unknown, defaultVal: boolean, fieldName: string): b
   throw new Error(`${fieldName} must be a boolean (0/1/true/false)`);
 }
 
+function parseEnum<T extends string>(
+  raw: unknown,
+  allowed: ReadonlySet<T>,
+  fieldName: string,
+  opts?: { lowercase?: boolean; uppercase?: boolean; message?: string },
+): T {
+  const errMsg = opts?.message ?? `Invalid ${fieldName}`;
+  if (typeof raw !== 'string') {
+    throw new Error(errMsg);
+  }
+  let normalized = raw.trim();
+  if (opts?.lowercase) {
+    normalized = normalized.toLowerCase();
+  } else if (opts?.uppercase) {
+    normalized = normalized.toUpperCase();
+  }
+  if (!allowed.has(normalized as T)) {
+    throw new Error(errMsg);
+  }
+  return normalized as T;
+}
+
 function parseOwnerScopeQuery(raw: unknown): WealthOwnerScope {
   const str = getSingleQueryString(raw, 'owner');
   if (str === undefined || str.trim() === '') return 'overall';
-  const lowered = str.trim().toLowerCase() as WealthOwnerScope;
-  if (!ALLOWED_OWNER_SCOPES.has(lowered)) {
-    throw new Error('Invalid owner scope');
-  }
-  return lowered;
+  return parseEnum(str, ALLOWED_OWNER_SCOPES, 'owner', {
+    lowercase: true,
+    message: 'Invalid owner scope',
+  });
 }
 
 function parsePeriodQuery(raw: unknown): WealthPeriod {
   const str = getSingleQueryString(raw, 'period');
   if (str === undefined || str.trim() === '') return '1M';
-  const upper = str.trim().toUpperCase() as WealthPeriod;
-  if (!ALLOWED_PERIODS.has(upper)) {
-    throw new Error('period must be 1D, 1W, 1M, or 1Y');
-  }
-  return upper;
+  return parseEnum(str, ALLOWED_PERIODS, 'period', {
+    uppercase: true,
+    message: 'period must be 1D, 1W, 1M, or 1Y',
+  });
 }
 
 function parseOptionalAccountIdQuery(raw: unknown): number | null {
@@ -393,11 +414,7 @@ function buildSyncedHoldingBasisUpdate(
 ): UpdateWealthHoldingInput {
   let mode: CostBasisMode;
   if ('cost_basis_mode' in payload && payload.cost_basis_mode !== undefined) {
-    const rawMode = String(payload.cost_basis_mode) as CostBasisMode;
-    if (!ALLOWED_COST_BASIS_MODES.has(rawMode)) {
-      throw new Error('Invalid cost_basis_mode');
-    }
-    mode = rawMode;
+    mode = parseEnum(payload.cost_basis_mode, ALLOWED_COST_BASIS_MODES, 'cost_basis_mode');
   } else if ('cost_basis_total_cents' in payload || 'cost_basis_per_share_cents' in payload) {
     mode = 'manual';
   } else {
@@ -673,11 +690,8 @@ export function createWealthRouter(ctx: AppContext): Router {
 
         const rawAssetType =
           payload.asset_type !== undefined && payload.asset_type !== null
-            ? String(payload.asset_type).trim().toLowerCase()
+            ? parseEnum(payload.asset_type, ALLOWED_ASSET_TYPES, 'asset_type', { lowercase: true })
             : 'equity';
-        if (!ALLOWED_ASSET_TYPES.has(rawAssetType)) {
-          throw new Error('Invalid asset_type');
-        }
         assetType = rawAssetType;
 
         currency = parseCurrency(payload.currency, account.currency ?? 'USD');
@@ -820,20 +834,20 @@ export function createWealthRouter(ctx: AppContext): Router {
             );
           }
           if ('asset_type' in payload) {
-            const rawAssetType = String(payload.asset_type ?? '')
-              .trim()
-              .toLowerCase();
-            if (!ALLOWED_ASSET_TYPES.has(rawAssetType)) {
-              throw new Error('Invalid asset_type');
-            }
-            updateData.asset_type = rawAssetType;
+            updateData.asset_type = parseEnum(
+              payload.asset_type,
+              ALLOWED_ASSET_TYPES,
+              'asset_type',
+              { lowercase: true },
+            );
           }
           if ('currency' in payload) {
             updateData.currency = parseCurrency(payload.currency);
           }
 
           let nextSharesDec = parseDecimalStr(existing.shares) ?? ZERO;
-          if ('shares' in payload) {
+          const sharesChanged = 'shares' in payload;
+          if (sharesChanged) {
             const parsedShares = parseNonNegDecimalString(payload.shares, 'shares');
             updateData.shares = parsedShares.str;
             nextSharesDec = parsedShares.dec;
@@ -856,10 +870,7 @@ export function createWealthRouter(ctx: AppContext): Router {
               throw new Error('market_price_cents must be a non-negative integer or null');
             }
             updateData.market_price_cents = payload.market_price_cents;
-          } else if (
-            ('shares' in payload || 'market_value_cents' in payload) &&
-            nextSharesDec.gt(ZERO)
-          ) {
+          } else if ((sharesChanged || 'market_value_cents' in payload) && nextSharesDec.gt(ZERO)) {
             updateData.market_price_cents = roundCents(
               new Decimal(nextValueCents).div(nextSharesDec),
             );
@@ -869,57 +880,99 @@ export function createWealthRouter(ctx: AppContext): Router {
             updateData.as_of = parseOptionalDate(payload.as_of);
           }
 
+          let explicitMode: CostBasisMode | undefined;
           if ('cost_basis_mode' in payload) {
-            const rawMode = String(payload.cost_basis_mode ?? '') as CostBasisMode;
-            if (!ALLOWED_COST_BASIS_MODES.has(rawMode)) {
-              throw new Error('Invalid cost_basis_mode');
-            }
-            updateData.cost_basis_mode = rawMode;
-            updateData.cost_basis_needs_review = false;
-            if (rawMode === 'unavailable') {
-              updateData.cost_basis_total_cents = null;
-              updateData.cost_basis_per_share_cents = null;
-            }
+            explicitMode = parseEnum(
+              payload.cost_basis_mode,
+              ALLOWED_MANUAL_COST_BASIS_MODES,
+              'cost_basis_mode',
+              { message: 'Manual holdings only support cost_basis_mode manual or unavailable' },
+            );
           }
 
           const hasBasisTotal = 'cost_basis_total_cents' in payload;
           const hasBasisPerShare = 'cost_basis_per_share_cents' in payload;
-          if (hasBasisTotal || hasBasisPerShare) {
-            let totalCents = hasBasisTotal
-              ? (payload.cost_basis_total_cents as number | null)
-              : existing.cost_basis_total_cents;
-            let perShareCents = hasBasisPerShare
-              ? (payload.cost_basis_per_share_cents as number | null)
-              : existing.cost_basis_per_share_cents;
+          let inputTotalCents: number | null = null;
+          let inputPerShareCents: number | null = null;
 
-            if (totalCents !== null && (!isSafeInt(totalCents) || totalCents < 0)) {
+          if (hasBasisTotal) {
+            if (
+              payload.cost_basis_total_cents !== null &&
+              (!isSafeInt(payload.cost_basis_total_cents) || payload.cost_basis_total_cents < 0)
+            ) {
               throw new Error('cost_basis_total_cents must be a non-negative integer or null');
             }
-            if (perShareCents !== null && (!isSafeInt(perShareCents) || perShareCents < 0)) {
+            inputTotalCents = payload.cost_basis_total_cents;
+          }
+          if (hasBasisPerShare) {
+            if (
+              payload.cost_basis_per_share_cents !== null &&
+              (!isSafeInt(payload.cost_basis_per_share_cents) ||
+                payload.cost_basis_per_share_cents < 0)
+            ) {
               throw new Error('cost_basis_per_share_cents must be a non-negative integer or null');
             }
+            inputPerShareCents = payload.cost_basis_per_share_cents;
+          }
 
-            if (hasBasisTotal && !hasBasisPerShare) {
+          if (explicitMode === 'unavailable') {
+            if (inputTotalCents !== null || inputPerShareCents !== null) {
+              throw new Error(
+                'cost_basis_total_cents and cost_basis_per_share_cents must be null when cost_basis_mode is unavailable',
+              );
+            }
+            updateData.cost_basis_mode = 'unavailable';
+            updateData.cost_basis_total_cents = null;
+            updateData.cost_basis_per_share_cents = null;
+            updateData.raw_cost_basis_cents = null;
+            updateData.cost_basis_needs_review = false;
+          } else if (explicitMode === 'manual') {
+            let totalCents =
+              hasBasisTotal || hasBasisPerShare ? inputTotalCents : existing.cost_basis_total_cents;
+            let perShareCents =
+              hasBasisTotal || hasBasisPerShare
+                ? inputPerShareCents
+                : existing.cost_basis_per_share_cents;
+            if (totalCents === null && perShareCents === null) {
+              throw new Error(
+                'manual cost_basis_mode requires cost_basis_total_cents or cost_basis_per_share_cents',
+              );
+            }
+            if (sharesChanged && !hasBasisPerShare && totalCents !== null) {
               perShareCents = null;
-            } else if (hasBasisPerShare && !hasBasisTotal) {
+            } else if (sharesChanged && !hasBasisTotal && perShareCents !== null) {
               totalCents = null;
             }
-
             const computed = computeBasisFields({
               sharesDec: nextSharesDec,
               totalCents,
               perShareCents,
             });
+            updateData.cost_basis_mode = 'manual';
             updateData.cost_basis_total_cents = computed.totalCents;
             updateData.cost_basis_per_share_cents = computed.perShareCents;
             updateData.raw_cost_basis_cents = computed.totalCents;
             updateData.cost_basis_needs_review = false;
-            if (!('cost_basis_mode' in updateData)) {
-              updateData.cost_basis_mode =
-                computed.totalCents !== null || computed.perShareCents !== null
-                  ? 'manual'
-                  : 'unavailable';
-            }
+          } else if (hasBasisTotal || hasBasisPerShare) {
+            const computed = computeBasisFields({
+              sharesDec: nextSharesDec,
+              totalCents: inputTotalCents,
+              perShareCents: inputPerShareCents,
+            });
+            const hasBasis = computed.totalCents !== null || computed.perShareCents !== null;
+            updateData.cost_basis_mode = hasBasis ? 'manual' : 'unavailable';
+            updateData.cost_basis_total_cents = computed.totalCents;
+            updateData.cost_basis_per_share_cents = computed.perShareCents;
+            updateData.raw_cost_basis_cents = computed.totalCents;
+            updateData.cost_basis_needs_review = false;
+          } else if (sharesChanged && existing.cost_basis_total_cents !== null) {
+            updateData.cost_basis_per_share_cents = nextSharesDec.gt(ZERO)
+              ? roundCents(new Decimal(existing.cost_basis_total_cents).div(nextSharesDec))
+              : null;
+          } else if (sharesChanged && existing.cost_basis_per_share_cents !== null) {
+            updateData.cost_basis_total_cents = nextSharesDec.gt(ZERO)
+              ? roundCents(new Decimal(existing.cost_basis_per_share_cents).mul(nextSharesDec))
+              : null;
           }
         }
       } catch (err) {
@@ -1092,11 +1145,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           tag = parseBoundedText(payload.tag, 'tag', MAX_TAG_LEN);
         }
         if ('tx_type' in payload) {
-          const rawType = String(payload.tx_type ?? '').trim() as WealthTxType;
-          if (!ALLOWED_TX_TYPES.has(rawType)) {
-            throw new Error('Invalid tx_type');
-          }
-          txType = rawType;
+          txType = parseEnum(payload.tx_type, ALLOWED_TX_TYPES, 'tx_type');
         }
         if (isTransfer === undefined && tag === undefined && txType === undefined) {
           throw new Error('At least one of is_transfer, tag, or tx_type must be provided');
@@ -1158,43 +1207,29 @@ export function createWealthRouter(ctx: AppContext): Router {
         );
         accountLast4 = parseBoundedText(payload.account_last4, 'account_last4', 12);
 
-        const rawOwner =
+        owner =
           payload.owner !== undefined && payload.owner !== null
-            ? String(payload.owner).trim()
+            ? parseEnum(payload.owner, ALLOWED_OWNERS, 'owner', {
+                message: 'owner must be user, spouse, or joint',
+              })
             : 'joint';
-        if (!ALLOWED_OWNERS.has(rawOwner as OwnerRole)) {
-          throw new Error('owner must be user, spouse, or joint');
-        }
-        owner = rawOwner as OwnerRole;
 
-        const rawWrapper =
+        taxWrapper =
           payload.tax_wrapper !== undefined && payload.tax_wrapper !== null
-            ? String(payload.tax_wrapper).trim()
+            ? parseEnum(payload.tax_wrapper, ALLOWED_WRAPPERS, 'tax_wrapper')
             : 'other_asset';
-        if (!ALLOWED_WRAPPERS.has(rawWrapper as TaxWrapper)) {
-          throw new Error('Invalid tax_wrapper');
-        }
-        taxWrapper = rawWrapper as TaxWrapper;
 
-        if (payload.account_kind !== undefined && payload.account_kind !== null) {
-          const rawKind = String(payload.account_kind).trim() as AccountKind;
-          if (!ALLOWED_ACCOUNT_KINDS.has(rawKind)) {
-            throw new Error('account_kind must be asset or liability');
-          }
-          accountKind = rawKind;
-        } else {
-          accountKind = inferDefaultKind(taxWrapper);
-        }
+        accountKind =
+          payload.account_kind !== undefined && payload.account_kind !== null
+            ? parseEnum(payload.account_kind, ALLOWED_ACCOUNT_KINDS, 'account_kind', {
+                message: 'account_kind must be asset or liability',
+              })
+            : inferDefaultKind(taxWrapper);
 
-        if (payload.account_subtype !== undefined && payload.account_subtype !== null) {
-          const rawSubtype = String(payload.account_subtype).trim() as AccountSubtype;
-          if (!ALLOWED_ACCOUNT_SUBTYPES.has(rawSubtype)) {
-            throw new Error('Invalid account_subtype');
-          }
-          accountSubtype = rawSubtype;
-        } else {
-          accountSubtype = inferDefaultSubtype(taxWrapper);
-        }
+        accountSubtype =
+          payload.account_subtype !== undefined && payload.account_subtype !== null
+            ? parseEnum(payload.account_subtype, ALLOWED_ACCOUNT_SUBTYPES, 'account_subtype')
+            : inferDefaultSubtype(taxWrapper);
 
         currency = parseCurrency(payload.currency, 'USD');
 
@@ -1228,11 +1263,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           ],
         ] as const) {
           if (payload[field] !== undefined && payload[field] !== null) {
-            const val = String(payload[field]).trim() as SourcePriority;
-            if (!ALLOWED_SOURCE_PRIORITIES.has(val)) {
-              throw new Error(`Invalid ${field}`);
-            }
-            setter(val);
+            setter(parseEnum(payload[field], ALLOWED_SOURCE_PRIORITIES, field));
           }
         }
 
@@ -1458,18 +1489,16 @@ export function createWealthRouter(ctx: AppContext): Router {
 
       try {
         if ('account_kind' in payload && payload.account_kind !== null) {
-          const val = String(payload.account_kind).trim() as AccountKind;
-          if (!ALLOWED_ACCOUNT_KINDS.has(val)) {
-            throw new Error('account_kind must be asset or liability');
-          }
-          accountKind = val;
+          accountKind = parseEnum(payload.account_kind, ALLOWED_ACCOUNT_KINDS, 'account_kind', {
+            message: 'account_kind must be asset or liability',
+          });
         }
         if ('account_subtype' in payload && payload.account_subtype !== null) {
-          const val = String(payload.account_subtype).trim() as AccountSubtype;
-          if (!ALLOWED_ACCOUNT_SUBTYPES.has(val)) {
-            throw new Error('Invalid account_subtype');
-          }
-          accountSubtype = val;
+          accountSubtype = parseEnum(
+            payload.account_subtype,
+            ALLOWED_ACCOUNT_SUBTYPES,
+            'account_subtype',
+          );
         }
         if ('include_in_net_worth' in payload && payload.include_in_net_worth !== null) {
           if (typeof payload.include_in_net_worth !== 'boolean') {
@@ -1498,11 +1527,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           ],
         ] as const) {
           if (field in payload && payload[field] !== null) {
-            const val = String(payload[field]).trim() as SourcePriority;
-            if (!ALLOWED_SOURCE_PRIORITIES.has(val)) {
-              throw new Error(`Invalid ${field}`);
-            }
-            setter(val);
+            setter(parseEnum(payload[field], ALLOWED_SOURCE_PRIORITIES, field));
           }
         }
       } catch (err) {
@@ -1587,14 +1612,12 @@ export function createWealthRouter(ctx: AppContext): Router {
       let setupToken: string;
       try {
         label = parseBoundedText(payload.label, 'label', MAX_LABEL_LEN, { required: true });
-        const rawOwner =
+        defaultOwner =
           payload.default_owner !== undefined && payload.default_owner !== null
-            ? String(payload.default_owner).trim()
+            ? parseEnum(payload.default_owner, ALLOWED_OWNERS, 'default_owner', {
+                message: 'default_owner must be user, spouse, or joint',
+              })
             : 'joint';
-        if (!ALLOWED_OWNERS.has(rawOwner as OwnerRole)) {
-          throw new Error('default_owner must be user, spouse, or joint');
-        }
-        defaultOwner = rawOwner as OwnerRole;
         setupToken = parseBoundedText(payload.setup_token, 'setup_token', MAX_SETUP_TOKEN_LEN, {
           required: true,
         });
@@ -1634,14 +1657,12 @@ export function createWealthRouter(ctx: AppContext): Router {
       let defaultOwner: OwnerRole;
       try {
         label = parseBoundedText(payload.label, 'label', MAX_LABEL_LEN, { required: true });
-        const rawOwner =
+        defaultOwner =
           payload.default_owner !== undefined && payload.default_owner !== null
-            ? String(payload.default_owner).trim()
+            ? parseEnum(payload.default_owner, ALLOWED_OWNERS, 'default_owner', {
+                message: 'default_owner must be user, spouse, or joint',
+              })
             : 'joint';
-        if (!ALLOWED_OWNERS.has(rawOwner as OwnerRole)) {
-          throw new Error('default_owner must be user, spouse, or joint');
-        }
-        defaultOwner = rawOwner as OwnerRole;
       } catch (err) {
         sendJson(
           res,
@@ -1746,10 +1767,22 @@ export function createWealthRouter(ctx: AppContext): Router {
       const payload = await readJsonBody(req, res);
       if (payload === null) return;
 
-      const rawAction = String(payload.action ?? '').trim() as
-        'link_existing' | 'create_new' | 'ignore';
-      if (!ALLOWED_LINK_ACTIONS.has(rawAction)) {
-        sendJson(res, { error: 'action must be link_existing, create_new, or ignore' }, 400);
+      let rawAction: 'link_existing' | 'create_new' | 'ignore';
+      try {
+        rawAction = parseEnum(payload.action, ALLOWED_LINK_ACTIONS, 'action', {
+          message: 'action must be link_existing, create_new, or ignore',
+        });
+      } catch (err) {
+        sendJson(
+          res,
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'action must be link_existing, create_new, or ignore',
+          },
+          400,
+        );
         return;
       }
 
