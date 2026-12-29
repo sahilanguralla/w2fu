@@ -103,6 +103,35 @@ describe('SnapTradeClient configuration validation', () => {
       SnapTradeConfigError,
     );
   });
+
+  it('rejects dot-segment accountId values "." and ".." without calling fetch', async () => {
+    let fetchCalled = false;
+    const client = new SnapTradeClient({
+      clientId: 'CID',
+      consumerKey: 'CKEY',
+      pacingDelayMs: 0,
+      fetchFn: async () => {
+        fetchCalled = true;
+        return makeJsonResponse([]);
+      },
+    });
+
+    for (const badId of ['.', '..', ' . ', ' .. ']) {
+      await assert.rejects(
+        () => client.getAccountBalances('u1', 'sec1', badId),
+        SnapTradeConfigError,
+      );
+      await assert.rejects(
+        () => client.getAccountPositions('u1', 'sec1', badId),
+        SnapTradeConfigError,
+      );
+      await assert.rejects(
+        () => client.getAccountActivities('u1', 'sec1', badId),
+        SnapTradeConfigError,
+      );
+    }
+    assert.equal(fetchCalled, false);
+  });
 });
 
 describe('SnapTradeClient user lifecycle & portal', () => {

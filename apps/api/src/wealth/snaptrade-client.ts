@@ -668,6 +668,14 @@ function assertNonEmptyParam(value: string, name: string): string {
   return value.trim();
 }
 
+function assertAccountId(accountId: string): string {
+  const trimmed = assertNonEmptyParam(accountId, 'accountId');
+  if (trimmed === '.' || trimmed === '..') {
+    throw new SnapTradeConfigError('accountId must not be a dot path segment');
+  }
+  return trimmed;
+}
+
 function assertOptionalIsoDate(value: string | undefined, name: string): string | undefined {
   if (value === undefined) {
     return undefined;
@@ -788,6 +796,9 @@ export class SnapTradeClient {
         const basePath = urlObj.pathname.replace(/\/+$/, '');
         const fullPath = `${basePath}${opts.path}`;
         urlObj.pathname = fullPath;
+        if (urlObj.pathname !== fullPath) {
+          throw new SnapTradeConfigError('SnapTrade request path failed canonical pathname check');
+        }
         urlObj.search = query ? `?${query}` : '';
 
         const hasBody = opts.body !== undefined && opts.body !== null;
@@ -1038,7 +1049,7 @@ export class SnapTradeClient {
   ): Promise<SnapTradeBalancePayload[]> {
     const cleanUserId = assertNonEmptyParam(userId, 'userId');
     const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
-    const cleanAccountId = assertNonEmptyParam(accountId, 'accountId');
+    const cleanAccountId = assertAccountId(accountId);
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
@@ -1066,7 +1077,7 @@ export class SnapTradeClient {
   ): Promise<SnapTradePositionPayload[]> {
     const cleanUserId = assertNonEmptyParam(userId, 'userId');
     const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
-    const cleanAccountId = assertNonEmptyParam(accountId, 'accountId');
+    const cleanAccountId = assertAccountId(accountId);
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
@@ -1095,7 +1106,7 @@ export class SnapTradeClient {
   ): Promise<SnapTradeActivityPayload[]> {
     const cleanUserId = assertNonEmptyParam(userId, 'userId');
     const cleanSecret = assertNonEmptyParam(userSecret, 'userSecret');
-    const cleanAccountId = assertNonEmptyParam(accountId, 'accountId');
+    const cleanAccountId = assertAccountId(accountId);
     const startDate = assertOptionalIsoDate(opts?.startDate, 'startDate');
     const endDate = assertOptionalIsoDate(opts?.endDate, 'endDate');
 
