@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { redactUrlCredentials } from '../crypto-secrets.js';
 import { Decimal, HUNDRED, roundCents } from '../decimal.js';
 
@@ -9,6 +9,8 @@ const DEFAULT_PACING_DELAY_MS = 150;
 const DEFAULT_RETRY_AFTER_MS = 1_000;
 const MAX_RETRY_AFTER_MS = 30_000;
 const ERROR_BODY_PREVIEW_BYTES = 4096;
+const MAX_TRANSACTION_PAGES = 5;
+const TRANSACTION_PAGE_LIMIT = 1000;
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -491,57 +493,73 @@ function normalizeAssetType(rawType: string): string {
   if (lowered === 'cash' || lowered === 'cur' || lowered === 'money_market') return 'cash';
   if (lowered === 'crypto' || lowered === 'cryptocurrency') return 'crypto';
   if (lowered === 'bnd' || lowered === 'bond' || lowered === 'fixed_income') return 'fixed_income';
-  if (lowered === 'op' || lowered === 'option') return 'option';
+  if (lowered === 'op' || lowered === 'option' || lowered === 'future_option') return 'option';
   return 'equity';
 }
 
-function parseAccount(raw: unknown): SnapTradeAccountPayload {
+function asOptionalPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseAccount(
+  raw: unknown,
+  institutionByConnectionId?: ReadonlyMap<string, string>,
+): SnapTradeAccountPayload {
   const obj = asPlainObject(raw, 'account');
   const id = optionalTrimmedString(obj.id);
   if (!id) {
     throw new SnapTradeUpstreamError('SnapTrade account is missing id');
   }
-  const meta =
-    obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta)
-      ? (obj.meta as Record<string, unknown>)
-      : {};
-  const balanceObj =
-    obj.balance && typeof obj.balance === 'object' && !Array.isArray(obj.balance)
-      ? (obj.balance as Record<string, unknown>)
-      : {};
-  const totalObj =
-    balanceObj.total && typeof balanceObj.total === 'object' && !Array.isArray(balanceObj.total)
-      ? (balanceObj.total as Record<string, unknown>)
-      : {};
+  const meta = asOptionalPlainObject(obj.meta) ?? {};
+  const netValueObj = asOptionalPlainObject(obj.net_value);
+  const balanceObj = asOptionalPlainObject(obj.balance) ?? {};
+  const totalObj = asOptionalPlainObject(balanceObj.total) ?? {};
 
-  const number = optionalTrimmedString(obj.number);
+  const brokerageAuthorizationId =
+    optionalTrimmedString(obj.connection_id) || optionalTrimmedString(obj.brokerage_authorization);
+  const number =
+    optionalTrimmedString(obj.masked_account_number) || optionalTrimmedString(obj.number);
   const institutionName =
-    optionalTrimmedString(obj.institution_name) || optionalTrimmedString(meta.institution_name);
-  const currency = extractCurrencyCode(totalObj.currency ?? obj.currency);
-  const balanceCents = parseOptionalCents(totalObj.amount, 'account.balance.total.amount');
+    optionalTrimmedString(obj.institution_name) ||
+    optionalTrimmedString(meta.institution_name) ||
+    (brokerageAuthorizationId
+      ? (institutionByConnectionId?.get(brokerageAuthorizationId) ?? '')
+      : '') ||
+    optionalTrimmedString(obj.institution_id);
+
+  const currency = extractCurrencyCode(netValueObj?.currency ?? totalObj.currency ?? obj.currency);
+  const balanceRaw = netValueObj ? netValueObj.amount : totalObj.amount;
+  const balanceCents = parseOptionalCents(
+    balanceRaw,
+    netValueObj ? 'account.net_value.amount' : 'account.balance.total.amount',
+  );
+  const kindLabel = optionalTrimmedString(obj.kind).replace(/_/g, ' ');
+  const accountTypeRaw =
+    optionalTrimmedString(obj.raw_type) ||
+    optionalTrimmedString(meta.type ?? obj.type) ||
+    kindLabel;
 
   return {
     id,
-    brokerageAuthorizationId: optionalTrimmedString(obj.brokerage_authorization),
-    name: optionalTrimmedString(obj.name),
+    brokerageAuthorizationId,
+    name: optionalTrimmedString(obj.display_name) || optionalTrimmedString(obj.name),
     number,
     accountNumberLast4: extractAccountLast4(number),
     institutionName,
-    accountTypeRaw: optionalTrimmedString(meta.type ?? obj.type ?? obj.raw_type),
+    accountTypeRaw,
     currency,
     balanceCents,
-    createdDate: optionalTrimmedString(obj.created_date) || null,
+    createdDate:
+      optionalTrimmedString(obj.opening_date) || optionalTrimmedString(obj.created_date) || null,
     raw: obj,
   };
 }
 
-function parseBalance(raw: unknown): SnapTradeBalancePayload {
+function parseLegacyBalance(raw: unknown): SnapTradeBalancePayload {
   const obj = asPlainObject(raw, 'balance');
-  const totalObj =
-    obj.total && typeof obj.total === 'object' && !Array.isArray(obj.total)
-      ? (obj.total as Record<string, unknown>)
-      : null;
-
+  const totalObj = asOptionalPlainObject(obj.total);
   const totalRaw = totalObj ? totalObj.amount : (obj.total ?? obj.total_balance);
 
   return {
@@ -555,14 +573,82 @@ function parseBalance(raw: unknown): SnapTradeBalancePayload {
   };
 }
 
+function parseBalancesResponse(parsed: unknown): SnapTradeBalancePayload[] {
+  if (Array.isArray(parsed)) {
+    return parsed.map((item) => parseLegacyBalance(item));
+  }
+
+  const obj = asOptionalPlainObject(parsed);
+  if (!obj) {
+    throw new SnapTradeUpstreamError(
+      'SnapTrade getAccountBalances response must be a JSON object or array',
+    );
+  }
+
+  const byCurrency = new Map<string, SnapTradeBalancePayload>();
+  const ensureEntry = (currencyCode: string): SnapTradeBalancePayload => {
+    const code = currencyCode.trim().toUpperCase() || 'USD';
+    let entry = byCurrency.get(code);
+    if (!entry) {
+      entry = { currency: code, cashCents: null, buyingPowerCents: null, totalCents: null };
+      byCurrency.set(code, entry);
+    }
+    return entry;
+  };
+
+  let primaryCurrency: string | null = null;
+  const netValueObj = asOptionalPlainObject(obj.net_value);
+  if (netValueObj) {
+    const currency = extractCurrencyCode(netValueObj.currency);
+    primaryCurrency = currency;
+    const entry = ensureEntry(currency);
+    entry.totalCents = parseOptionalCents(netValueObj.amount, 'balances.net_value.amount');
+  }
+
+  if (Array.isArray(obj.cash)) {
+    for (const item of obj.cash) {
+      const cashObj = asOptionalPlainObject(item);
+      if (!cashObj) continue;
+      const entry = ensureEntry(extractCurrencyCode(cashObj.currency));
+      entry.cashCents = parseOptionalCents(cashObj.amount, 'balances.cash.amount');
+    }
+  }
+
+  if (Array.isArray(obj.buying_power)) {
+    for (const item of obj.buying_power) {
+      const bpObj = asOptionalPlainObject(item);
+      if (!bpObj) continue;
+      const entry = ensureEntry(extractCurrencyCode(bpObj.currency));
+      entry.buyingPowerCents = parseOptionalCents(bpObj.amount, 'balances.buying_power.amount');
+    }
+  }
+
+  const entries = Array.from(byCurrency.values());
+  if (primaryCurrency) {
+    entries.sort((a, b) => {
+      if (a.currency === primaryCurrency) return -1;
+      if (b.currency === primaryCurrency) return 1;
+      return 0;
+    });
+  }
+  return entries;
+}
+
 function parsePosition(raw: unknown, index: number): SnapTradePositionPayload {
   const obj = asPlainObject(raw, 'position');
+  const instrumentObj = asOptionalPlainObject(obj.instrument);
 
   let outerSymbolObj: Record<string, unknown> = {};
   let innerSymbolObj: Record<string, unknown> = {};
   let symbolStr = '';
 
-  if (typeof obj.symbol === 'string') {
+  if (instrumentObj) {
+    symbolStr = (
+      optionalTrimmedString(instrumentObj.symbol) ||
+      optionalTrimmedString(instrumentObj.code) ||
+      optionalTrimmedString(instrumentObj.raw_symbol)
+    ).toUpperCase();
+  } else if (typeof obj.symbol === 'string') {
     symbolStr = obj.symbol.trim().toUpperCase();
   } else if (obj.symbol && typeof obj.symbol === 'object' && !Array.isArray(obj.symbol)) {
     outerSymbolObj = obj.symbol as Record<string, unknown>;
@@ -579,6 +665,7 @@ function parsePosition(raw: unknown, index: number): SnapTradePositionPayload {
   }
 
   const securityName =
+    optionalTrimmedString(instrumentObj?.description) ||
     optionalTrimmedString(innerSymbolObj.description) ||
     optionalTrimmedString(outerSymbolObj.description) ||
     optionalTrimmedString(obj.description) ||
@@ -591,12 +678,13 @@ function parsePosition(raw: unknown, index: number): SnapTradePositionPayload {
         ? (outerSymbolObj.type as Record<string, unknown>)
         : {};
   const assetTypeRaw =
+    optionalTrimmedString(instrumentObj?.kind) ||
     optionalTrimmedString(typeObj.code) ||
     optionalTrimmedString(typeObj.description) ||
     optionalTrimmedString(obj.asset_type);
 
   const currency = extractCurrencyCode(
-    obj.currency ?? innerSymbolObj.currency ?? outerSymbolObj.currency,
+    obj.currency ?? instrumentObj?.currency ?? innerSymbolObj.currency ?? outerSymbolObj.currency,
   );
 
   const rawUnits = obj.units ?? obj.fractional_units ?? 0;
@@ -609,14 +697,30 @@ function parsePosition(raw: unknown, index: number): SnapTradePositionPayload {
     marketValueCents = parseRequiredCents(obj.market_value, 'position.market_value');
   } else if (obj.price !== undefined && obj.price !== null) {
     const priceDec = parseFiniteDecimal(obj.price, 'position.price');
-    marketValueCents = roundCents(unitsDec.mul(priceDec).mul(HUNDRED));
+    let multiplierDec = new Decimal(1);
+    if (
+      instrumentObj &&
+      optionalTrimmedString(instrumentObj.kind).toLowerCase() === 'option' &&
+      instrumentObj.multiplier !== undefined &&
+      instrumentObj.multiplier !== null &&
+      String(instrumentObj.multiplier).trim() !== ''
+    ) {
+      multiplierDec = parseFiniteDecimal(
+        instrumentObj.multiplier,
+        'position.instrument.multiplier',
+      );
+    }
+    marketValueCents = roundCents(unitsDec.mul(priceDec).mul(multiplierDec).mul(HUNDRED));
   }
 
   const externalHoldingKey =
+    optionalTrimmedString(instrumentObj?.id) ||
     optionalTrimmedString(outerSymbolObj.id) ||
     optionalTrimmedString(innerSymbolObj.id) ||
     symbolStr ||
     `position-${index}`;
+
+  const rawCostBasis = obj.cost_basis !== undefined ? obj.cost_basis : obj.average_purchase_price;
 
   return {
     externalHoldingKey,
@@ -627,23 +731,24 @@ function parsePosition(raw: unknown, index: number): SnapTradePositionPayload {
     units,
     priceCents,
     marketValueCents,
-    averagePurchasePriceCents: parseOptionalCents(
-      obj.average_purchase_price,
-      'position.average_purchase_price',
-    ),
+    averagePurchasePriceCents: parseOptionalCents(rawCostBasis, 'position.cost_basis'),
     openPnlCents: parseOptionalCents(obj.open_pnl, 'position.open_pnl'),
   };
 }
 
 function parseActivity(raw: unknown): SnapTradeActivityPayload {
   const obj = asPlainObject(raw, 'activity');
-  const id = optionalTrimmedString(obj.id);
-  if (!id) {
-    throw new SnapTradeUpstreamError('SnapTrade activity is missing id');
-  }
+  const instrumentObj = asOptionalPlainObject(obj.instrument);
+  const pricedInObj = asOptionalPlainObject(obj.priced_in);
 
   let symbol = '';
-  if (typeof obj.symbol === 'string') {
+  if (instrumentObj) {
+    symbol = (
+      optionalTrimmedString(instrumentObj.symbol) ||
+      optionalTrimmedString(instrumentObj.code) ||
+      optionalTrimmedString(instrumentObj.raw_symbol)
+    ).toUpperCase();
+  } else if (typeof obj.symbol === 'string') {
     symbol = obj.symbol.trim().toUpperCase();
   } else if (obj.symbol && typeof obj.symbol === 'object' && !Array.isArray(obj.symbol)) {
     const symObj = obj.symbol as Record<string, unknown>;
@@ -656,23 +761,51 @@ function parseActivity(raw: unknown): SnapTradeActivityPayload {
     }
   }
 
-  const tradeDate = extractIsoDate(obj.trade_date);
+  const tradeDate = extractIsoDate(obj.date ?? obj.trade_date);
   const settlementDate = extractIsoDate(obj.settlement_date);
   const postedDate = tradeDate ?? settlementDate ?? new Date().toISOString().slice(0, 10);
+  const type = optionalTrimmedString(obj.type).toUpperCase() || 'OTHER';
+  const amountCents = parseOptionalCents(obj.amount, 'activity.amount') ?? 0;
+  const units =
+    obj.units !== null && obj.units !== undefined
+      ? parseSharesString(obj.units, 'activity.units')
+      : null;
+  const priceCents = parseOptionalCents(obj.price, 'activity.price');
+  const feeCents = parseOptionalCents(obj.fee, 'activity.fee');
+  const currency = extractCurrencyCode(pricedInObj?.code ?? pricedInObj?.symbol ?? obj.currency);
+  const description = optionalTrimmedString(obj.description);
+
+  const explicitId = optionalTrimmedString(obj.transaction_id) || optionalTrimmedString(obj.id);
+  const id =
+    explicitId ||
+    `tx-${createHash('sha256')
+      .update(
+        canonicalizeJson([
+          optionalTrimmedString(obj.date) || postedDate,
+          type,
+          symbol,
+          amountCents,
+          units,
+          priceCents,
+          feeCents,
+          currency,
+          description,
+        ]),
+        'utf8',
+      )
+      .digest('hex')
+      .slice(0, 24)}`;
 
   return {
     id,
-    type: optionalTrimmedString(obj.type).toUpperCase() || 'OTHER',
-    amountCents: parseOptionalCents(obj.amount, 'activity.amount') ?? 0,
-    units:
-      obj.units !== null && obj.units !== undefined
-        ? parseSharesString(obj.units, 'activity.units')
-        : null,
-    priceCents: parseOptionalCents(obj.price, 'activity.price'),
-    feeCents: parseOptionalCents(obj.fee, 'activity.fee'),
-    currency: extractCurrencyCode(obj.currency),
+    type,
+    amountCents,
+    units,
+    priceCents,
+    feeCents,
+    currency,
     symbol,
-    description: optionalTrimmedString(obj.description),
+    description,
     tradeDate,
     settlementDate,
     postedDate,
@@ -1055,6 +1188,42 @@ export class SnapTradeClient {
     return { deleted: true, alreadyMissing: false };
   }
 
+  private async fetchInstitutionNamesByConnectionId(auth: {
+    queryParams: Record<string, string>;
+    userSecret?: string;
+  }): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    try {
+      const { bodyText } = await this.requestJson({
+        method: 'GET',
+        path: '/api/v1/authorizations',
+        queryParams: auth.queryParams,
+        userSecret: auth.userSecret,
+      });
+      const parsed = this.parseJsonPayload(bodyText, 'listBrokerageAuthorizations');
+      if (!Array.isArray(parsed)) {
+        return map;
+      }
+      for (const item of parsed) {
+        const obj = asOptionalPlainObject(item);
+        if (!obj) continue;
+        const authId = optionalTrimmedString(obj.id);
+        if (!authId) continue;
+        const brokerage = asOptionalPlainObject(obj.brokerage);
+        const name =
+          optionalTrimmedString(brokerage?.display_name) ||
+          optionalTrimmedString(brokerage?.name) ||
+          optionalTrimmedString(obj.name);
+        if (name) {
+          map.set(authId, name);
+        }
+      }
+    } catch {
+      // Best-effort enrichment: listAccounts still succeeds with fallback names if /authorizations fails.
+    }
+    return map;
+  }
+
   /**
    * List all brokerage accounts connected to a SnapTrade user (or Personal API key).
    */
@@ -1066,16 +1235,46 @@ export class SnapTradeClient {
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
-      path: '/api/v1/accounts',
+      path: '/api/v1/accounts/all',
       queryParams: auth.queryParams,
       userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'listAccounts');
-    if (!Array.isArray(parsed)) {
-      throw new SnapTradeUpstreamError('SnapTrade listAccounts response must be a JSON array');
+    let rawItems: unknown[];
+    if (Array.isArray(parsed)) {
+      rawItems = parsed;
+    } else {
+      const obj = asOptionalPlainObject(parsed);
+      if (obj && Array.isArray(obj.results)) {
+        rawItems = obj.results;
+      } else {
+        throw new SnapTradeUpstreamError(
+          'SnapTrade listAccounts response must be a JSON array or { results: [...] }',
+        );
+      }
     }
-    return parsed.map((item) => parseAccount(item));
+
+    const needsInstitutionLookup = rawItems.some((item) => {
+      const obj = asOptionalPlainObject(item);
+      if (!obj) return false;
+      const meta = asOptionalPlainObject(obj.meta);
+      const hasName = Boolean(
+        optionalTrimmedString(obj.institution_name) ||
+        optionalTrimmedString(meta?.institution_name),
+      );
+      const hasConnectionId = Boolean(
+        optionalTrimmedString(obj.connection_id) ||
+        optionalTrimmedString(obj.brokerage_authorization),
+      );
+      return !hasName && hasConnectionId;
+    });
+
+    const institutionByConnectionId = needsInstitutionLookup
+      ? await this.fetchInstitutionNamesByConnectionId(auth)
+      : undefined;
+
+    return rawItems.map((item) => parseAccount(item, institutionByConnectionId));
   }
 
   /**
@@ -1091,18 +1290,13 @@ export class SnapTradeClient {
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
-      path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/balances`,
+      path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/balances/v2`,
       queryParams: auth.queryParams,
       userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'getAccountBalances');
-    if (!Array.isArray(parsed)) {
-      throw new SnapTradeUpstreamError(
-        'SnapTrade getAccountBalances response must be a JSON array',
-      );
-    }
-    return parsed.map((item) => parseBalance(item));
+    return parseBalancesResponse(parsed);
   }
 
   /**
@@ -1118,22 +1312,30 @@ export class SnapTradeClient {
 
     const { bodyText } = await this.requestJson({
       method: 'GET',
-      path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/positions`,
+      path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/positions/all`,
       queryParams: auth.queryParams,
       userSecret: auth.userSecret,
     });
 
     const parsed = this.parseJsonPayload(bodyText, 'getAccountPositions');
-    if (!Array.isArray(parsed)) {
-      throw new SnapTradeUpstreamError(
-        'SnapTrade getAccountPositions response must be a JSON array',
-      );
+    let rawItems: unknown[];
+    if (Array.isArray(parsed)) {
+      rawItems = parsed;
+    } else {
+      const obj = asOptionalPlainObject(parsed);
+      if (obj && Array.isArray(obj.results)) {
+        rawItems = obj.results;
+      } else {
+        throw new SnapTradeUpstreamError(
+          'SnapTrade getAccountPositions response must be a JSON array or { results: [...] }',
+        );
+      }
     }
-    return parsed.map((item, idx) => parsePosition(item, idx));
+    return rawItems.map((item, idx) => parsePosition(item, idx));
   }
 
   /**
-   * Fetch investment activities (trades, dividends, transfers, fees) for a SnapTrade account.
+   * Fetch investment transactions (trades, dividends, transfers, fees) for a SnapTrade account.
    */
   async getAccountActivities(
     userId: string | null | undefined,
@@ -1146,38 +1348,65 @@ export class SnapTradeClient {
     const startDate = assertOptionalIsoDate(opts?.startDate, 'startDate');
     const endDate = assertOptionalIsoDate(opts?.endDate, 'endDate');
 
-    const queryParams: Record<string, string> = {
-      ...auth.queryParams,
-    };
-    if (startDate !== undefined) {
-      queryParams.startDate = startDate;
-    }
-    if (endDate !== undefined) {
-      queryParams.endDate = endDate;
+    const allActivities: SnapTradeActivityPayload[] = [];
+    let offset = 0;
+
+    for (let page = 0; page < MAX_TRANSACTION_PAGES; page++) {
+      const queryParams: Record<string, string> = {
+        ...auth.queryParams,
+      };
+      if (startDate !== undefined) {
+        queryParams.startDate = startDate;
+      }
+      if (endDate !== undefined) {
+        queryParams.endDate = endDate;
+      }
+      if (page > 0) {
+        queryParams.offset = String(offset);
+        queryParams.limit = String(TRANSACTION_PAGE_LIMIT);
+      }
+
+      const { bodyText } = await this.requestJson({
+        method: 'GET',
+        path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/transactions`,
+        queryParams,
+        userSecret: auth.userSecret,
+      });
+
+      const parsed = this.parseJsonPayload(bodyText, 'getAccountActivities');
+      let items: unknown[];
+      let totalCount: number | null = null;
+      if (Array.isArray(parsed)) {
+        items = parsed;
+      } else {
+        const obj = asOptionalPlainObject(parsed);
+        if (obj && Array.isArray(obj.data)) {
+          items = obj.data;
+          const pagination = asOptionalPlainObject(obj.pagination);
+          if (
+            pagination &&
+            typeof pagination.total === 'number' &&
+            Number.isFinite(pagination.total)
+          ) {
+            totalCount = pagination.total;
+          }
+        } else {
+          throw new SnapTradeUpstreamError(
+            'SnapTrade getAccountActivities response must be a JSON array or { data: [...] }',
+          );
+        }
+      }
+
+      for (const item of items) {
+        allActivities.push(parseActivity(item));
+      }
+
+      offset += items.length;
+      if (items.length === 0 || totalCount === null || offset >= totalCount) {
+        break;
+      }
     }
 
-    const { bodyText } = await this.requestJson({
-      method: 'GET',
-      path: `/api/v1/accounts/${encodeURIComponent(cleanAccountId)}/activities`,
-      queryParams,
-      userSecret: auth.userSecret,
-    });
-
-    const parsed = this.parseJsonPayload(bodyText, 'getAccountActivities');
-    let items: unknown[];
-    if (Array.isArray(parsed)) {
-      items = parsed;
-    } else if (
-      parsed &&
-      typeof parsed === 'object' &&
-      Array.isArray((parsed as Record<string, unknown>).data)
-    ) {
-      items = (parsed as Record<string, unknown>).data as unknown[];
-    } else {
-      throw new SnapTradeUpstreamError(
-        'SnapTrade getAccountActivities response must be a JSON array or { data: [...] }',
-      );
-    }
-    return items.map((item) => parseActivity(item));
+    return allActivities;
   }
 }

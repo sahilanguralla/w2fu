@@ -423,80 +423,95 @@ describe('SnapTradeClient payload parsing', () => {
       pacingDelayMs: 0,
       fetchFn: async (input) => {
         const url = new URL(String(input));
-        if (url.pathname === '/api/v1/accounts') {
-          return makeJsonResponse([
-            {
-              id: 'st-acct-1',
-              brokerage_authorization: 'auth-1',
-              name: 'Fidelity Individual',
-              number: 'Z12349876',
-              institution_name: 'Fidelity',
-              created_date: '2024-05-01T00:00:00Z',
-              balance: { total: { amount: 125430.89, currency: 'USD' } },
-              meta: { type: 'INDIVIDUAL' },
-            },
-          ]);
-        }
-        if (url.pathname === '/api/v1/accounts/st-acct-1/balances') {
-          return makeJsonResponse([
-            {
-              currency: { code: 'USD' },
-              cash: 5430.89,
-              buying_power: 5430.89,
-              total: { amount: 125430.89, currency: 'USD' },
-            },
-          ]);
-        }
-        if (url.pathname === '/api/v1/accounts/st-acct-1/positions') {
-          return makeJsonResponse([
-            {
-              symbol: {
-                id: 'univ-vti',
-                symbol: {
-                  id: 'sym-vti',
-                  symbol: 'VTI',
-                  description: 'Vanguard Total Stock Market ETF',
-                  currency: { code: 'USD' },
-                  type: { code: 'et', description: 'ETF' },
-                },
+        if (url.pathname === '/api/v1/accounts/all') {
+          return makeJsonResponse({
+            results: [
+              {
+                kind: 'investment',
+                id: 'st-acct-1',
+                connection_id: 'auth-1',
+                display_name: 'Fidelity Individual',
+                masked_account_number: '****9876',
+                opening_date: '2024-05-01T00:00:00Z',
+                raw_type: 'INDIVIDUAL',
+                is_paper: false,
+                net_value: { amount: 125430.89, currency: 'USD' },
               },
-              units: 215.123456,
-              price: 280.5,
-              average_purchase_price: 220.15,
-              open_pnl: 12982.7,
-              currency: { code: 'USD' },
+            ],
+          });
+        }
+        if (url.pathname === '/api/v1/authorizations') {
+          return makeJsonResponse([
+            {
+              id: 'auth-1',
+              name: 'Fidelity Connection',
+              brokerage: { name: 'Fidelity', display_name: 'Fidelity' },
             },
           ]);
         }
-        if (url.pathname === '/api/v1/accounts/st-acct-1/activities') {
-          return makeJsonResponse([
-            {
-              id: 'act-1',
-              type: 'DIVIDEND',
-              amount: 145.67,
-              units: null,
-              price: null,
-              fee: 0,
-              currency: { code: 'USD' },
-              symbol: { symbol: 'VTI' },
-              description: 'Dividend VTI',
-              trade_date: '2025-01-15T12:00:00Z',
-              settlement_date: '2025-01-16T00:00:00Z',
-            },
-            {
-              id: 'act-2',
-              type: 'BUY',
-              amount: -2805,
-              units: 10,
-              price: 280.5,
-              fee: 0,
-              currency: { code: 'USD' },
-              symbol: { symbol: 'VTI' },
-              description: 'Bought 10 VTI',
-              trade_date: '2025-01-10',
-              settlement_date: '2025-01-11',
-            },
-          ]);
+        if (url.pathname === '/api/v1/accounts/st-acct-1/balances/v2') {
+          return makeJsonResponse({
+            account_id: 'st-acct-1',
+            cash_or_margin: 'cash',
+            net_value: { amount: '125430.89', currency: 'USD' },
+            cash: [{ currency: 'USD', amount: '5430.89' }],
+            buying_power: [{ currency: 'USD', amount: '5430.89', basis: 'settled' }],
+          });
+        }
+        if (url.pathname === '/api/v1/accounts/st-acct-1/positions/all') {
+          return makeJsonResponse({
+            results: [
+              {
+                instrument: {
+                  kind: 'etf',
+                  id: 'univ-vti',
+                  symbol: 'VTI',
+                  raw_symbol: 'VTI',
+                  description: 'Vanguard Total Stock Market ETF',
+                  currency: 'USD',
+                },
+                units: '215.123456',
+                price: '280.50',
+                cost_basis: '220.15',
+                currency: 'USD',
+                cash_equivalent: false,
+              },
+            ],
+            data_freshness: { as_of: '2025-01-31T12:00:00Z' },
+          });
+        }
+        if (url.pathname === '/api/v1/accounts/st-acct-1/transactions') {
+          return makeJsonResponse({
+            data: [
+              {
+                transaction_id: 'act-1',
+                type: 'DIVIDEND',
+                date: '2025-01-15T12:00:00Z',
+                description: 'Dividend VTI',
+                instrument: { kind: 'etf', id: 'univ-vti', symbol: 'VTI', raw_symbol: 'VTI' },
+                priced_in: { kind: 'cash', code: 'USD' },
+                amount: '145.67',
+                price: null,
+                units: '0',
+                fee: '0',
+                fx_rate: null,
+              },
+              {
+                transaction_id: null,
+                type: 'BUY',
+                date: '2025-01-10T15:30:00Z',
+                description: 'Bought 10 VTI',
+                instrument: { kind: 'etf', id: 'univ-vti', symbol: 'VTI', raw_symbol: 'VTI' },
+                priced_in: { kind: 'cash', code: 'USD' },
+                amount: '-2805',
+                price: '280.50',
+                units: '10',
+                fee: '0',
+                fx_rate: null,
+              },
+            ],
+            pagination: { offset: 0, limit: 1000, total: 2 },
+          });
         }
         return new Response('not found', { status: 404 });
       },
@@ -533,14 +548,18 @@ describe('SnapTradeClient payload parsing', () => {
       endDate: '2025-01-31',
     });
     assert.equal(activities.length, 2);
+    assert.equal(activities[0]!.id, 'act-1');
     assert.equal(activities[0]!.type, 'DIVIDEND');
     assert.equal(activities[0]!.amountCents, 14567);
     assert.equal(activities[0]!.tradeDate, '2025-01-15');
-    assert.equal(activities[0]!.settlementDate, '2025-01-16');
     assert.equal(activities[0]!.symbol, 'VTI');
     assert.equal(activities[1]!.type, 'BUY');
     assert.equal(activities[1]!.amountCents, -280500);
     assert.equal(activities[1]!.units, '10');
+    assert.ok(
+      activities[1]!.id.startsWith('tx-'),
+      'Expected deterministic fallback id when transaction_id is null',
+    );
   });
 
   it('verifies real HTTP signature against a local test server', async () => {
@@ -567,7 +586,7 @@ describe('SnapTradeClient payload parsing', () => {
         }
         verifiedPaths.push(fullUrl.pathname);
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify([]));
+        res.end(JSON.stringify({ results: [] }));
       });
     });
 
@@ -583,7 +602,7 @@ describe('SnapTradeClient payload parsing', () => {
       });
       const accounts = await client.listAccounts('u1', 'sec1');
       assert.deepEqual(accounts, []);
-      assert.deepEqual(verifiedPaths, ['/api/v1/accounts']);
+      assert.deepEqual(verifiedPaths, ['/api/v1/accounts/all']);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -641,27 +660,35 @@ describe('SnapTradeClient Personal API key support', () => {
             redirectURI: 'https://app.snaptrade.com/snapTrade/redeemToken?token=personal-ro',
           });
         }
-        if (url.pathname === '/api/v1/accounts') {
-          return makeJsonResponse([
-            {
-              id: 'p-acct-1',
-              name: 'Personal Fidelity',
-              number: '99887766',
-              institution_name: 'Fidelity',
-              balance: { total: { amount: 50000, currency: 'USD' } },
-            },
-          ]);
+        if (url.pathname === '/api/v1/accounts/all') {
+          return makeJsonResponse({
+            results: [
+              {
+                kind: 'investment',
+                id: 'p-acct-1',
+                connection_id: 'auth-p-1',
+                display_name: 'Personal Fidelity',
+                masked_account_number: '****7766',
+                institution_name: 'Fidelity',
+                net_value: { amount: 50000, currency: 'USD' },
+              },
+            ],
+          });
         }
-        if (url.pathname === '/api/v1/accounts/p-acct-1/balances') {
-          return makeJsonResponse([
-            { currency: { code: 'USD' }, cash: 1000, total: { amount: 50000, currency: 'USD' } },
-          ]);
+        if (url.pathname === '/api/v1/accounts/p-acct-1/balances/v2') {
+          return makeJsonResponse({
+            account_id: 'p-acct-1',
+            cash_or_margin: 'cash',
+            net_value: { amount: '50000', currency: 'USD' },
+            cash: [{ currency: 'USD', amount: '1000' }],
+            buying_power: [{ currency: 'USD', amount: '1000', basis: 'settled' }],
+          });
         }
-        if (url.pathname === '/api/v1/accounts/p-acct-1/positions') {
-          return makeJsonResponse([]);
+        if (url.pathname === '/api/v1/accounts/p-acct-1/positions/all') {
+          return makeJsonResponse({ results: [] });
         }
-        if (url.pathname === '/api/v1/accounts/p-acct-1/activities') {
-          return makeJsonResponse([]);
+        if (url.pathname === '/api/v1/accounts/p-acct-1/transactions') {
+          return makeJsonResponse({ data: [], pagination: { offset: 0, limit: 1000, total: 0 } });
         }
         return new Response('not found', { status: 404 });
       },
@@ -730,5 +757,91 @@ describe('SnapTradeClient Personal API key support', () => {
       SnapTradeConfigError,
     );
     assert.equal(fetchCalled, false);
+  });
+
+  it('paginates /transactions across multiple pages and merges multi-currency balances/v2', async () => {
+    const requestedOffsets: (string | null)[] = [];
+    const client = new SnapTradeClient({
+      clientId: 'CID',
+      consumerKey: 'CKEY',
+      pacingDelayMs: 0,
+      fetchFn: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/v1/accounts/acct-mc/balances/v2') {
+          return makeJsonResponse({
+            account_id: 'acct-mc',
+            cash_or_margin: 'margin',
+            net_value: { amount: '10000.00', currency: 'USD' },
+            cash: [
+              { currency: 'CAD', amount: '500.25' },
+              { currency: 'USD', amount: '1200.50' },
+            ],
+            buying_power: [{ currency: 'USD', amount: '4000.00', basis: 'margin' }],
+          });
+        }
+        if (url.pathname === '/api/v1/accounts/acct-mc/transactions') {
+          const offset = url.searchParams.get('offset');
+          requestedOffsets.push(offset);
+          if (!offset) {
+            return makeJsonResponse({
+              data: [
+                {
+                  transaction_id: 'tx-p1',
+                  type: 'DIVIDEND',
+                  date: '2026-12-20T00:00:00Z',
+                  description: 'Page 1 div',
+                  instrument: { kind: 'etf', id: 'id-vti', symbol: 'VTI', raw_symbol: 'VTI' },
+                  priced_in: { kind: 'cash', code: 'USD' },
+                  amount: '10.00',
+                  price: null,
+                  units: '0',
+                  fee: '0',
+                },
+              ],
+              pagination: { offset: 0, limit: 1, total: 2 },
+            });
+          }
+          return makeJsonResponse({
+            data: [
+              {
+                transaction_id: 'tx-p2',
+                type: 'INTEREST',
+                date: '2026-12-19T00:00:00Z',
+                description: 'Page 2 int',
+                instrument: null,
+                priced_in: { kind: 'cash', code: 'USD' },
+                amount: '5.50',
+                price: null,
+                units: '0',
+                fee: '0',
+              },
+            ],
+            pagination: { offset: 1, limit: 1, total: 2 },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const balances = await client.getAccountBalances(null, null, 'acct-mc');
+    assert.equal(balances.length, 2);
+    assert.deepEqual(balances[0], {
+      currency: 'USD',
+      cashCents: 120050,
+      buyingPowerCents: 400000,
+      totalCents: 1000000,
+    });
+    assert.deepEqual(balances[1], {
+      currency: 'CAD',
+      cashCents: 50025,
+      buyingPowerCents: null,
+      totalCents: null,
+    });
+
+    const txs = await client.getAccountActivities(null, null, 'acct-mc');
+    assert.deepEqual(requestedOffsets, [null, '1']);
+    assert.equal(txs.length, 2);
+    assert.equal(txs[0]!.id, 'tx-p1');
+    assert.equal(txs[1]!.id, 'tx-p2');
   });
 });
