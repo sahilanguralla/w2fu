@@ -344,11 +344,14 @@ export default function AccountsManagementSection({
   const handleProviderFeedAction = async (
     pa: WealthProviderAccountWithAccount,
     action: 'link_existing' | 'create_new' | 'ignore',
+    explicitTargetId?: number,
   ) => {
     let targetAccountId: number | undefined;
     if (action === 'link_existing') {
-      const raw = selectedReviewTargets[pa.id] ?? '';
-      const parsed = Number(raw);
+      const parsed =
+        explicitTargetId !== undefined
+          ? explicitTargetId
+          : Number(selectedReviewTargets[pa.id] ?? '');
       if (!Number.isInteger(parsed) || parsed <= 0) {
         setBanner({ type: 'error', text: 'Select a target account first.' });
         return;
@@ -560,23 +563,11 @@ export default function AccountsManagementSection({
                                 [pa.id]: defaultTarget,
                               }));
                             }
-                            void linkWealthProviderAccount(pa.id, {
-                              action: 'link_existing',
-                              canonical_account_id: Number(defaultTarget),
-                            })
-                              .then(async () => {
-                                await refreshAndNotify();
-                                setBanner({
-                                  type: 'success',
-                                  text: `Merged "${pa.account_name || pa.external_account_id}" into the selected account.`,
-                                });
-                              })
-                              .catch((err: unknown) => {
-                                setBanner({
-                                  type: 'error',
-                                  text: getErrorMessage(err, 'Failed to merge provider account.'),
-                                });
-                              });
+                            void handleProviderFeedAction(
+                              pa,
+                              'link_existing',
+                              Number(defaultTarget),
+                            );
                           }}
                         >
                           Merge with Existing

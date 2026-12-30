@@ -1501,10 +1501,14 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (existing) {
       const preservedUserDetached = existing.metadata_json?.user_detached === true;
       const preservedOwnerEdited = existing.metadata_json?.owner_user_edited === true;
+      const preservedArchivedFrom = existing.metadata_json?.archived_from_account_id;
       const mergedMeta: Record<string, unknown> = {
         ...desc.metadataJson,
         ...(preservedUserDetached ? { user_detached: true } : {}),
         ...(preservedOwnerEdited ? { owner_user_edited: true } : {}),
+        ...(preservedArchivedFrom !== undefined && preservedArchivedFrom !== null
+          ? { archived_from_account_id: preservedArchivedFrom }
+          : {}),
       };
 
       let updated = await this.db.upsertWealthProviderAccount({

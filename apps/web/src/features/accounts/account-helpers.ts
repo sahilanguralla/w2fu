@@ -63,6 +63,25 @@ export function hasMixedLegacyPriorities(
 }
 
 /**
+ * Returns the lockstep priority to submit when saving AccountConfigureDrawer.
+ * Avoids silently downgrading unlinked pre-registered / tax-doc accounts to `manual_only`
+ * when the user edits unrelated fields like Name or Notes.
+ */
+export function resolveDrawerPriorityUpdate(
+  account: Pick<
+    AccountRecord,
+    'balance_source_priority' | 'holdings_source_priority' | 'transactions_source_priority'
+  >,
+  initialPrimarySource: PrimaryDataSource,
+  selectedPrimarySource: PrimaryDataSource,
+): SourcePriority | undefined {
+  if (selectedPrimarySource !== initialPrimarySource || hasMixedLegacyPriorities(account)) {
+    return primarySourceToPriority(selectedPrimarySource);
+  }
+  return undefined;
+}
+
+/**
  * Returns ignored provider feeds that should be shown in the "Ignored Provider Feeds"
  * accordion, excluding archive-ignored feeds owned by currently soft-removed accounts
  * (which are restored together with their account via "Show removed -> Restore").

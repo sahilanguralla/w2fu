@@ -22,6 +22,7 @@ import {
   parseAccountCurrency,
   parseBoundedAccountText,
   resolveLockstepPriority,
+  stripReservedAccountAssumptions,
 } from '../account-management.js';
 import {
   ALL_STATE_CODES,
@@ -139,11 +140,14 @@ export function createSettingsRouter(ctx: AppContext): Router {
       const owner = ownerRaw as OwnerRole;
       const taxWrapper = taxWrapperRaw as TaxWrapper;
 
-      const assumptions = payload.assumptions_json ?? {};
-      if (!assumptions || typeof assumptions !== 'object' || Array.isArray(assumptions)) {
+      const rawAssumptions = payload.assumptions_json ?? {};
+      if (!rawAssumptions || typeof rawAssumptions !== 'object' || Array.isArray(rawAssumptions)) {
         sendJson(res, { error: 'assumptions_json must be an object' }, 400);
         return;
       }
+      const assumptions = stripReservedAccountAssumptions(
+        rawAssumptions as Record<string, unknown>,
+      );
 
       if (!hasWealthPayload) {
         const acct = await ctx.db.upsertAccount({
@@ -153,7 +157,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
           owner,
           tax_wrapper: taxWrapper,
           plan_number: planNumber,
-          assumptions_json: assumptions as Record<string, unknown>,
+          assumptions_json: assumptions,
         });
         sendJson(res, { account: acct });
         return;
@@ -279,7 +283,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
         tax_wrapper: taxWrapper,
         plan_number: planNumber,
         disambiguator,
-        assumptions_json: assumptions as Record<string, unknown>,
+        assumptions_json: assumptions,
         account_kind: accountKind,
         account_subtype: accountSubtype,
         source_kind: 'manual',
@@ -333,6 +337,21 @@ export function createSettingsRouter(ctx: AppContext): Router {
       let nextAssumptions: Record<string, unknown> | null = null;
       let lockstepPriority: SourcePriority | null = null;
 
+      if (payload.is_active === true && !existing.is_active) {
+        const prevMeta =
+          existing.assumptions_json && typeof existing.assumptions_json === 'object'
+            ? existing.assumptions_json
+            : {};
+        if (
+          (prevMeta.merged_into_account_id !== undefined &&
+            prevMeta.merged_into_account_id !== null) ||
+          prevMeta.archived_reason !== 'user'
+        ) {
+          sendJson(res, { error: 'Merged or legacy inactive accounts cannot be reactivated' }, 409);
+          return;
+        }
+      }
+
       try {
         if (payload.account_label !== undefined && payload.account_label !== null) {
           accountLabel = parseBoundedAccountText(payload.account_label, 'account_label', 160, {
@@ -383,7 +402,9 @@ export function createSettingsRouter(ctx: AppContext): Router {
           ) {
             throw new Error('assumptions_json must be an object');
           }
-          const incoming = payload.assumptions_json as Record<string, unknown>;
+          const incoming = stripReservedAccountAssumptions(
+            payload.assumptions_json as Record<string, unknown>,
+          );
           const prev =
             existing.assumptions_json && typeof existing.assumptions_json === 'object'
               ? existing.assumptions_json

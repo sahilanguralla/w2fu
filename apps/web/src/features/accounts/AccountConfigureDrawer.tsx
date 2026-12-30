@@ -54,7 +54,7 @@ import {
   getAccountNotes,
   getAvailablePrimarySources,
   hasMixedLegacyPriorities,
-  primarySourceToPriority,
+  resolveDrawerPriorityUpdate,
 } from './account-helpers';
 
 type DrawerTab = 'general' | 'wealth' | 'source';
@@ -104,6 +104,7 @@ export default function AccountConfigureDrawer({
   const [accountKind, setAccountKind] = useState<AccountKind>('asset');
   const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>('general');
   const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
+  const [initialPrimarySource, setInitialPrimarySource] = useState<PrimaryDataSource>('manual');
   const [selectedPrimarySource, setSelectedPrimarySource] = useState<PrimaryDataSource>('manual');
 
   const [saving, setSaving] = useState(false);
@@ -129,7 +130,9 @@ export default function AccountConfigureDrawer({
       setAccountKind(account.account_kind ?? 'asset');
       setAccountSubtype(account.account_subtype ?? 'general');
       setIncludeInNetWorth(account.include_in_net_worth !== false);
-      setSelectedPrimarySource(summary?.primary_source ?? 'manual');
+      const initSource = summary?.primary_source ?? 'manual';
+      setInitialPrimarySource(initSource);
+      setSelectedPrimarySource(initSource);
       setError(null);
       setRelinkTargets({});
       setPendingMerge(null);
@@ -179,6 +182,11 @@ export default function AccountConfigureDrawer({
           : {}),
         notes: notes.trim(),
       };
+      const nextPriority = resolveDrawerPriorityUpdate(
+        account,
+        initialPrimarySource,
+        selectedPrimarySource,
+      );
       await updateAccount(account.id, {
         account_label: trimmedLabel,
         owner,
@@ -188,7 +196,7 @@ export default function AccountConfigureDrawer({
         account_kind: accountKind,
         account_subtype: accountSubtype,
         include_in_net_worth: includeInNetWorth,
-        primary_source_priority: primarySourceToPriority(selectedPrimarySource),
+        ...(nextPriority ? { primary_source_priority: nextPriority } : {}),
       });
       await onSaved(`Updated settings for "${trimmedLabel}".`);
     } catch (err: unknown) {

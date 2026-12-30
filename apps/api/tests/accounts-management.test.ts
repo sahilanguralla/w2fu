@@ -282,13 +282,22 @@ describe('Accounts Management — Soft Remove, Restore & Sync Protection', () =>
     // Soft-remove the account
     await db.archiveAccount(archivedId);
 
+    // A subsequent sync while still connected must preserve archived_from_account_id
+    await syncSvc.syncConnection(claimed.connection.id, 'scheduled');
+    const feedAfterSync = (await db.listWealthProviderAccounts())[0];
+    assert.equal(feedAfterSync?.sync_status, 'ignored');
+    assert.equal(feedAfterSync?.metadata_json.archived_from_account_id, archivedId);
+
     // Disconnect connection (cascades wealth_provider_accounts) and reconnect
     await syncSvc.deleteConnection(claimed.connection.id);
-    await syncSvc.claimSimplefinToken({
+    const reconnected = await syncSvc.claimSimplefinToken({
       label: 'Bridge 2',
       defaultOwner: 'joint',
       setupToken: 'aHR0cHM6Ly9icmlkZ2Uuc2ltcGxlZmluLm9yZy9jbGFpbS8y',
     });
+
+    // Syncing again after reconnect must STILL preserve archived_from_account_id
+    await syncSvc.syncConnection(reconnected.connection.id, 'scheduled');
 
     // No zombie active account should exist
     const accountsAfter = await db.listAccounts({ activeOnly: true });
@@ -675,6 +684,48 @@ describe('Accounts Management HTTP API', () => {
         json: {},
       });
       assert.equal(restStubRes.status, 409);
+
+      // /update must also reject reactivating a merged stub (409) and strip forged reserved keys
+      const forgeReactivateRes = await h.client.post(`/api/accounts/${mergedStub.id}/update`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { is_active: true },
+      });
+      assert.equal(forgeReactivateRes.status, 409);
+
+      const forgeKeysRes = await h.client.post(`/api/accounts/${preRegBody.account.id}/update`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          assumptions_json: {
+            notes: 'clean note',
+            archived_reason: 'user',
+            archived_at: '2026-01-01T00:00:00Z',
+            merged_into_account_id: 999,
+          },
+        },
+      });
+      assert.equal(forgeKeysRes.status, 200);
+      const forgeKeysBody = await forgeKeysRes.json<{
+        account: { assumptions_json: Record<string, unknown> };
+      }>();
+      assert.equal(forgeKeysBody.account.assumptions_json.notes, 'clean note');
+      assert.equal(forgeKeysBody.account.assumptions_json.archived_reason, undefined);
+      assert.equal(forgeKeysBody.account.assumptions_json.archived_at, undefined);
+      assert.equal(forgeKeysBody.account.assumptions_json.merged_into_account_id, undefined);
+
+      // Summary latest_balance_cents respects manual_only priority when manual snapshot exists alongside newer provider snapshot
+      await h.db.upsertWealthBalanceSnapshot({
+        account_id: mortBody.account.id,
+        snapshot_date: '2026-12-29',
+        balance_cents: -49_000_000,
+        source: 'simplefin',
+      });
+      const summaryManualRes = await h.client.get('/api/accounts?with_summaries=1');
+      assert.equal(summaryManualRes.status, 200);
+      const summaryManualBody = await summaryManualRes.json<AccountsListResponse>();
+      assert.equal(
+        summaryManualBody.summaries_by_id?.[mortBody.account.id]?.latest_balance_cents,
+        -50_000_000,
+      );
 
       const bypassStubRes = await h.client.post('/api/accounts', {
         headers: { 'X-CSRF-Token': csrf },

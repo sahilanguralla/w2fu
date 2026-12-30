@@ -128,6 +128,16 @@ export function parseAccountCurrency(raw: unknown, fallback = 'USD'): string {
  * or legacy per-column `*_source_priority` fields. Rejects mismatched values so
  * balances, holdings, and transactions always use one active source at a time.
  */
+export function stripReservedAccountAssumptions(
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const cleaned = { ...incoming };
+  delete cleaned.archived_at;
+  delete cleaned.archived_reason;
+  delete cleaned.merged_into_account_id;
+  return cleaned;
+}
+
 export function resolveLockstepPriority(payload: Record<string, unknown>): SourcePriority | null {
   const candidates: SourcePriority[] = [];
 
@@ -289,20 +299,18 @@ export async function buildAccountManagementSummaries(
     }
   }
 
-  const latestSnapByAccount = new Map<number, { cents: number; date: string }>();
+  const snapsByAccount = new Map<number, typeof snapshots>();
   for (const snap of snapshots) {
-    const prev = latestSnapByAccount.get(snap.account_id);
-    if (!prev || snap.snapshot_date >= prev.date) {
-      latestSnapByAccount.set(snap.account_id, {
-        cents: snap.balance_cents,
-        date: snap.snapshot_date,
-      });
-    }
+    const list = snapsByAccount.get(snap.account_id) ?? [];
+    list.push(snap);
+    snapsByAccount.set(snap.account_id, list);
   }
 
-  const holdingsCountByAccount = new Map<number, number>();
+  const holdingsByAccount = new Map<number, typeof holdings>();
   for (const h of holdings) {
-    holdingsCountByAccount.set(h.account_id, (holdingsCountByAccount.get(h.account_id) ?? 0) + 1);
+    const list = holdingsByAccount.get(h.account_id) ?? [];
+    list.push(h);
+    holdingsByAccount.set(h.account_id, list);
   }
 
   const docCountByAccount = new Map<number, number>();
@@ -312,10 +320,55 @@ export async function buildAccountManagementSummaries(
     }
   }
 
+  const pickLatestSnapshot = (
+    acct: AccountRecord,
+    acctSnaps: typeof snapshots,
+  ): { cents: number; date: string } | null => {
+    if (acctSnaps.length === 0) return null;
+    const priority = acct.balance_source_priority ?? 'snaptrade_first';
+    const preferredOrder: readonly ('snaptrade' | 'simplefin' | 'manual')[] =
+      priority === 'manual_only'
+        ? ['manual']
+        : priority === 'simplefin_first'
+          ? ['simplefin', 'snaptrade', 'manual']
+          : ['snaptrade', 'simplefin', 'manual'];
+
+    const preferredSnaps =
+      priority === 'manual_only' ? acctSnaps.filter((s) => s.source === 'manual') : acctSnaps;
+    const pool = preferredSnaps.length > 0 ? preferredSnaps : acctSnaps;
+
+    let best: (typeof pool)[number] | null = null;
+    for (const snap of pool) {
+      if (!best || snap.snapshot_date > best.snapshot_date) {
+        best = snap;
+      } else if (snap.snapshot_date === best.snapshot_date) {
+        const snapRank = preferredOrder.indexOf(snap.source);
+        const bestRank = preferredOrder.indexOf(best.source);
+        const normSnap = snapRank === -1 ? 99 : snapRank;
+        const normBest = bestRank === -1 ? 99 : bestRank;
+        if (normSnap < normBest) {
+          best = snap;
+        }
+      }
+    }
+    return best ? { cents: best.balance_cents, date: best.snapshot_date } : null;
+  };
+
+  const hasWinningHoldings = (acct: AccountRecord, acctHoldings: typeof holdings): boolean => {
+    if (acctHoldings.length === 0) return false;
+    const priority = acct.holdings_source_priority ?? 'snaptrade_first';
+    if (priority === 'manual_only') {
+      return acctHoldings.some((h) => h.source === 'manual');
+    }
+    return true;
+  };
+
   for (const acct of accounts) {
     const linkedSet = linkedProvidersByAccount.get(acct.id) ?? new Set<LinkedWealthProvider>();
-    const latestSnap = latestSnapByAccount.get(acct.id) ?? null;
-    const hasWealthData = latestSnap !== null || (holdingsCountByAccount.get(acct.id) ?? 0) > 0;
+    const acctSnaps = snapsByAccount.get(acct.id) ?? [];
+    const acctHoldings = holdingsByAccount.get(acct.id) ?? [];
+    const latestSnap = pickLatestSnapshot(acct, acctSnaps);
+    const hasWealthData = latestSnap !== null || hasWinningHoldings(acct, acctHoldings);
     summaries[acct.id] = {
       primary_source: resolvePrimaryDataSource(acct, linkedSet, { hasWealthData }),
       latest_balance_cents: latestSnap ? latestSnap.cents : null,

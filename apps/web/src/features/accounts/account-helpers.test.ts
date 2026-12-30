@@ -7,6 +7,7 @@ import {
   getAvailablePrimarySources,
   hasMixedLegacyPriorities,
   primarySourceToPriority,
+  resolveDrawerPriorityUpdate,
 } from './account-helpers';
 
 function makeAccount(overrides: Partial<AccountRecord> = {}): AccountRecord {
@@ -80,6 +81,26 @@ test('hasMixedLegacyPriorities detects split balance/holdings/transactions prior
     ),
     true,
   );
+});
+
+test('resolveDrawerPriorityUpdate omits priority when unchanged on unlinked pre-registered account, but emits it on explicit change or mixed legacy priorities', () => {
+  const preRegistered = makeAccount({
+    source_kind: 'manual',
+    balance_source_priority: 'snaptrade_first',
+    holdings_source_priority: 'snaptrade_first',
+    transactions_source_priority: 'snaptrade_first',
+  });
+  // Unchanged 'manual' display on pre-registered snaptrade_first account must NOT downgrade to manual_only
+  assert.equal(resolveDrawerPriorityUpdate(preRegistered, 'manual', 'manual'), undefined);
+  // Explicitly changing source DOES emit priority
+  assert.equal(resolveDrawerPriorityUpdate(preRegistered, 'snaptrade', 'manual'), 'manual_only');
+  // Pre-existing mixed legacy priorities ALWAYS emit priority to reconcile
+  const mixed = makeAccount({
+    balance_source_priority: 'snaptrade_first',
+    holdings_source_priority: 'simplefin_first',
+    transactions_source_priority: 'snaptrade_first',
+  });
+  assert.equal(resolveDrawerPriorityUpdate(mixed, 'snaptrade', 'snaptrade'), 'snaptrade_first');
 });
 
 test('filterVisibleIgnoredFeeds hides archive-ignored feeds belonging to soft-removed accounts', () => {
