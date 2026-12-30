@@ -1487,4 +1487,266 @@ describe('WealthAnalyticsService', () => {
     assert.equal(res.total_unrealized_gain_cents, 50_000);
     assert.equal(res.period_delta_cents, 10_000);
   });
+
+  it('does not count newly connected accounts entire balance as 1D/1W/1M/1Y gains or losses', async () => {
+    const db = new FakeDatabase();
+    const existingChecking = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Alice Checking',
+      account_last4: '1111',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+    });
+    const newBrokerage = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Alice New Brokerage',
+      account_last4: '2222',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'brokerage',
+      source_kind: 'snaptrade',
+    });
+    const newMortgage = await db.upsertAccount({
+      institution: 'Wells Fargo',
+      account_label: 'Joint Mortgage',
+      account_last4: '3333',
+      owner: 'joint',
+      tax_wrapper: 'loan_mortgage',
+      account_kind: 'liability',
+      account_subtype: 'mortgage',
+      source_kind: 'simplefin',
+    });
+
+    // Existing account has full history across 1M / 1W / 1D
+    await db.upsertWealthBalanceSnapshot({
+      account_id: existingChecking.id,
+      snapshot_date: '2026-11-28',
+      balance_cents: 1_000_000, // $10,000
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: existingChecking.id,
+      snapshot_date: '2026-12-21',
+      balance_cents: 1_050_000, // $10,500
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: existingChecking.id,
+      snapshot_date: '2026-12-27',
+      balance_cents: 1_100_000, // $11,000
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: existingChecking.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 1_120_000, // $11,200
+      source: 'simplefin',
+    });
+
+    // Newly connected today with only today's snapshot
+    await db.upsertWealthBalanceSnapshot({
+      account_id: newBrokerage.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 50_000_000, // $500,000
+      source: 'snaptrade',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: newMortgage.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: -20_000_000, // -$200,000
+      source: 'simplefin',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    const expectedByPeriod = [
+      { period: '1D' as const, deltaCents: 20_000 },
+      { period: '1W' as const, deltaCents: 70_000 },
+      { period: '1M' as const, deltaCents: 120_000 },
+      { period: '1Y' as const, deltaCents: 120_000 },
+    ];
+
+    for (const { period, deltaCents } of expectedByPeriod) {
+      const overview = await service.getOverview({
+        owner: 'overall',
+        period,
+        asOfDate: '2026-12-28',
+      });
+
+      assert.equal(overview.net_worth_cents, 31_120_000, `${period} net worth`);
+      assert.equal(overview.delta_cents, deltaCents, `${period} overall delta`);
+      assert.equal(overview.individuals.user.delta_cents, deltaCents, `${period} user delta`);
+      assert.equal(overview.individuals.joint.delta_cents, 0, `${period} joint delta`);
+      assert.equal(
+        overview.trend.at(-1)!.net_worth_cents - overview.trend[0]!.net_worth_cents,
+        deltaCents,
+        `${period} trend start-to-end matches delta`,
+      );
+      // Assets & liabilities stay smooth before the new accounts' first snapshot date
+      assert.equal(
+        overview.trend[0]!.liabilities_cents,
+        -20_000_000,
+        `${period} baseline liabilities`,
+      );
+    }
+  });
+
+  it('reports zero change on initial connect when accounts have staggered provider balance dates', async () => {
+    const db = new FakeDatabase();
+    const staleSimplefin = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Stale Bank',
+      account_last4: '4444',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+    });
+    const freshSnaptrade = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Fresh Brokerage',
+      account_last4: '5555',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'brokerage',
+      source_kind: 'snaptrade',
+    });
+
+    // Day-1 connect: SimpleFIN bank balance-date was 2 days ago, SnapTrade is today
+    await db.upsertWealthBalanceSnapshot({
+      account_id: staleSimplefin.id,
+      snapshot_date: '2026-12-26',
+      balance_cents: 1_000_000,
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: freshSnaptrade.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 75_000_000,
+      source: 'snaptrade',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    for (const period of ['1D', '1W', '1M', '1Y'] as const) {
+      const overview = await service.getOverview({
+        owner: 'overall',
+        period,
+        asOfDate: '2026-12-28',
+      });
+      assert.equal(overview.net_worth_cents, 76_000_000, `${period} net worth`);
+      assert.equal(overview.delta_cents, 0, `${period} delta must be 0 on initial connect`);
+      assert.equal(overview.delta_pct, 0, `${period} delta_pct must be 0 on initial connect`);
+      for (const pt of overview.trend) {
+        assert.equal(pt.net_worth_cents, 76_000_000, `${period} flat trend on ${pt.date}`);
+      }
+    }
+  });
+
+  it('includes only real observed post-connect gains for accounts added mid-window', async () => {
+    const db = new FakeDatabase();
+    const oldAcct = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Existing Checking',
+      account_last4: '6666',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+    });
+    const midWindowAcct = await db.upsertAccount({
+      institution: 'Schwab',
+      account_label: 'Mid-Window Brokerage',
+      account_last4: '7777',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      account_subtype: 'brokerage',
+      source_kind: 'snaptrade',
+    });
+
+    // Old account grew +$2,000 over 1M (Nov 28 -> Dec 28)
+    await db.upsertWealthBalanceSnapshot({
+      account_id: oldAcct.id,
+      snapshot_date: '2026-11-28',
+      balance_cents: 1_000_000,
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: oldAcct.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 1_200_000,
+      source: 'simplefin',
+    });
+
+    // Mid-window account connected on Dec 26 at $500k and grew +$5k by Dec 28
+    await db.upsertWealthBalanceSnapshot({
+      account_id: midWindowAcct.id,
+      snapshot_date: '2026-12-26',
+      balance_cents: 50_000_000,
+      source: 'snaptrade',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: midWindowAcct.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 50_500_000,
+      source: 'snaptrade',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    const overview1m = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+    // Real combined change = +$2,000 + $5,000 = +$7,000 (never +$507,000)
+    assert.equal(overview1m.delta_cents, 700_000);
+    assert.equal(overview1m.trend[0]?.net_worth_cents, 51_000_000);
+    assert.equal(overview1m.trend.at(-1)?.net_worth_cents, 51_700_000);
+
+    // Aggregate delta equals the sum of individual account deltas
+    const sumAccountDeltas = overview1m.accounts.reduce(
+      (sum, item) => sum + (item.delta_cents ?? 0),
+      0,
+    );
+    assert.equal(overview1m.delta_cents, sumAccountDeltas);
+  });
 });
