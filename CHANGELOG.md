@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/sahilanguralla/w2fu/compare/v0.12.1...v0.13.0) (2026-12-30)
+
+
+### Features
+
+* **accounts:** unify accounts management hub with soft remove and single active data source ([#36](https://github.com/sahilanguralla/w2fu/issues/36)) ([cddc213](https://github.com/sahilanguralla/w2fu/commit/cddc21365c8a482feba420804e923d3da028fd41f0b6f408073f1d65844212ce))
+
 ## [0.12.1](https://github.com/sahilanguralla/w2fu/compare/v0.12.0...v0.12.1) (2026-12-30)
 
 
