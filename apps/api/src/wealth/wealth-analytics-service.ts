@@ -274,8 +274,10 @@ function buildBalanceSeries(
         idx += 1;
       }
       cursors[i] = idx;
-      if (idx < 0) continue;
-      const weighted = applyWeight(snaps[idx]!.balance_cents, ref.weight);
+      // Carry backward the earliest known balance for dates prior to an account's first
+      // snapshot so newly connected accounts do not appear as $0 -> full-balance gains/losses.
+      const snap = snaps[idx >= 0 ? idx : 0]!;
+      const weighted = applyWeight(snap.balance_cents, ref.weight);
       if (weighted >= 0) {
         assets += weighted;
       } else {
