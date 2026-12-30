@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/sahilanguralla/w2fu/compare/v0.12.0...v0.12.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **wealth:** avoid counting newly connected account balances as gains ([#34](https://github.com/sahilanguralla/w2fu/issues/34)) ([6a7b322](https://github.com/sahilanguralla/w2fu/commit/6a7b32250b2ef1e212993fa940d28376ad06fded4c90d1e35a9af5d21991e54a))
+
 ## [0.12.0](https://github.com/sahilanguralla/w2fu/compare/v0.11.3...v0.12.0) (2026-12-30)
 
 
