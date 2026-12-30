@@ -1,5 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import type { DocumentRecord, OwnerRole, RsuGrantRecord, TaxWrapper } from '@w2fu/shared';
+import type {
+  AccountKind,
+  AccountSubtype,
+  DocumentRecord,
+  OwnerRole,
+  RsuGrantRecord,
+  SourcePriority,
+  TaxWrapper,
+} from '@w2fu/shared';
+import {
+  ALLOWED_ACCOUNT_KINDS,
+  ALLOWED_ACCOUNT_SUBTYPES,
+  ALLOWED_OWNERS,
+  ALLOWED_WRAPPERS,
+  applyPostAccountUpdateEffects,
+  buildAccountManagementSummaries,
+  inferDefaultAccountKind,
+  inferDefaultAccountSubtype,
+  normalizeSignedBalanceCents,
+  parseAccountCurrency,
+  parseBoundedAccountText,
+  resolveLockstepPriority,
+} from '../account-management.js';
 import {
   ALL_STATE_CODES,
   DEFAULT_HOUSEHOLD_SETTINGS,
@@ -8,21 +31,15 @@ import {
   STATE_CATALOG,
   validateHouseholdSettingsPayload,
 } from '../state-registry.js';
-import { type AppContext, parsePosInt, readJsonBody, sendJson, wrapAsync } from './context.js';
-
-const ALLOWED_OWNERS = new Set<string>(['user', 'spouse', 'joint']);
-const ALLOWED_WRAPPERS = new Set<string>([
-  'taxable',
-  'hsa',
-  'tax_deferred_401k_ira',
-  'roth',
-  '529',
-  'credit_card',
-  'real_estate',
-  'loan_mortgage',
-  'other_asset',
-  'other_liability',
-]);
+import { AccountRestoreConflictError } from '../types/db.js';
+import {
+  type AppContext,
+  parseOptionalDate,
+  parsePosInt,
+  readJsonBody,
+  sendJson,
+  wrapAsync,
+} from './context.js';
 
 function collectRepoDetectedStates(docs: DocumentRecord[], grants: RsuGrantRecord[]): string[] {
   const detected = new Set<string>();
@@ -60,8 +77,19 @@ export function createSettingsRouter(ctx: AppContext): Router {
 
   router.get(
     '/api/accounts',
-    wrapAsync(async (_req, res) => {
-      const accounts = await ctx.db.listAccounts({ activeOnly: false });
+    wrapAsync(async (req, res) => {
+      const includeArchived =
+        req.query.include_archived === '1' || req.query.include_archived === 'true';
+      const withSummaries = req.query.with_summaries === '1' || req.query.with_summaries === 'true';
+      const accounts = await ctx.db.listAccounts({
+        activeOnly: true,
+        includeArchived,
+      });
+      if (withSummaries) {
+        const summariesById = await buildAccountManagementSummaries(ctx.db, accounts);
+        sendJson(res, { accounts, summaries_by_id: summariesById });
+        return;
+      }
       sendJson(res, { accounts });
     }),
   );
@@ -72,19 +100,44 @@ export function createSettingsRouter(ctx: AppContext): Router {
       const payload = await readJsonBody(req, res);
       if (payload === null) return;
 
-      const institution = String(payload.institution ?? '').trim();
-      const accountLabel = String(payload.account_label ?? '').trim();
-      const owner = String(payload.owner ?? 'joint').trim();
-      const taxWrapper = String(payload.tax_wrapper ?? 'taxable').trim();
+      const hasWealthPayload =
+        payload.source_kind === 'manual' ||
+        'account_kind' in payload ||
+        'account_subtype' in payload ||
+        'currency' in payload ||
+        'include_in_net_worth' in payload ||
+        'initial_balance_cents' in payload ||
+        'balance_date' in payload;
 
-      if (!institution || !accountLabel) {
-        sendJson(res, { error: 'institution and account_label are required' }, 400);
+      let institution: string;
+      let accountLabel: string;
+      let accountLast4: string;
+      let planNumber: string;
+      try {
+        institution = parseBoundedAccountText(payload.institution, 'institution', 120, {
+          required: true,
+        });
+        accountLabel = parseBoundedAccountText(payload.account_label, 'account_label', 160, {
+          required: true,
+        });
+        accountLast4 = parseBoundedAccountText(payload.account_last4, 'account_last4', 12);
+        planNumber = parseBoundedAccountText(payload.plan_number, 'plan_number', 24);
+      } catch (err) {
+        sendJson(res, { error: err instanceof Error ? err.message : 'Invalid account input' }, 400);
         return;
       }
-      if (!ALLOWED_OWNERS.has(owner) || !ALLOWED_WRAPPERS.has(taxWrapper)) {
+
+      const ownerRaw = String(payload.owner ?? 'joint').trim();
+      const taxWrapperRaw = String(payload.tax_wrapper ?? 'taxable').trim();
+      if (
+        !ALLOWED_OWNERS.has(ownerRaw as OwnerRole) ||
+        !ALLOWED_WRAPPERS.has(taxWrapperRaw as TaxWrapper)
+      ) {
         sendJson(res, { error: 'Invalid owner or tax_wrapper' }, 400);
         return;
       }
+      const owner = ownerRaw as OwnerRole;
+      const taxWrapper = taxWrapperRaw as TaxWrapper;
 
       const assumptions = payload.assumptions_json ?? {};
       if (!assumptions || typeof assumptions !== 'object' || Array.isArray(assumptions)) {
@@ -92,20 +145,164 @@ export function createSettingsRouter(ctx: AppContext): Router {
         return;
       }
 
+      if (!hasWealthPayload) {
+        const acct = await ctx.db.upsertAccount({
+          institution,
+          account_label: accountLabel,
+          account_last4: accountLast4,
+          owner,
+          tax_wrapper: taxWrapper,
+          plan_number: planNumber,
+          assumptions_json: assumptions as Record<string, unknown>,
+        });
+        sendJson(res, { account: acct });
+        return;
+      }
+
+      let accountKind: AccountKind;
+      let accountSubtype: AccountSubtype;
+      let currency: string;
+      let includeInNetWorth = true;
+      let initialBalanceCents: number | null = null;
+      let balanceDate: string | null = null;
+
+      try {
+        if (payload.account_kind !== undefined && payload.account_kind !== null) {
+          const kindStr = String(payload.account_kind).trim();
+          if (!ALLOWED_ACCOUNT_KINDS.has(kindStr as AccountKind)) {
+            throw new Error('account_kind must be asset or liability');
+          }
+          accountKind = kindStr as AccountKind;
+        } else {
+          accountKind = inferDefaultAccountKind(taxWrapper);
+        }
+
+        if (payload.account_subtype !== undefined && payload.account_subtype !== null) {
+          const subtypeStr = String(payload.account_subtype).trim();
+          if (!ALLOWED_ACCOUNT_SUBTYPES.has(subtypeStr as AccountSubtype)) {
+            throw new Error('Invalid account_subtype');
+          }
+          accountSubtype = subtypeStr as AccountSubtype;
+        } else {
+          accountSubtype = inferDefaultAccountSubtype(taxWrapper);
+        }
+
+        currency = parseAccountCurrency(payload.currency, 'USD');
+
+        if (payload.include_in_net_worth !== undefined && payload.include_in_net_worth !== null) {
+          if (typeof payload.include_in_net_worth !== 'boolean') {
+            throw new Error('include_in_net_worth must be a boolean');
+          }
+          includeInNetWorth = payload.include_in_net_worth;
+        }
+
+        if (payload.initial_balance_cents !== undefined && payload.initial_balance_cents !== null) {
+          if (
+            typeof payload.initial_balance_cents !== 'number' ||
+            !Number.isSafeInteger(payload.initial_balance_cents)
+          ) {
+            throw new Error('initial_balance_cents must be an integer');
+          }
+          initialBalanceCents = normalizeSignedBalanceCents(
+            payload.initial_balance_cents,
+            accountKind,
+          );
+        }
+
+        balanceDate =
+          parseOptionalDate(payload.balance_date) ??
+          (initialBalanceCents !== null ? new Date().toISOString().slice(0, 10) : null);
+      } catch (err) {
+        sendJson(
+          res,
+          { error: err instanceof Error ? err.message : 'Invalid account payload' },
+          400,
+        );
+        return;
+      }
+
+      // Collision check on non-empty last4 or plan_number: reject active or user-archived
+      // collisions with 409, while bypassing merged duplicate stubs via synthetic disambiguator.
+      let disambiguator = '';
+      if (!accountLast4 && !planNumber) {
+        disambiguator = `manual:${randomUUID()}`;
+      } else {
+        const allExisting = await ctx.db.listAccounts({ activeOnly: false });
+        const instLower = institution.toLowerCase();
+        const matches = allExisting.filter(
+          (acc) =>
+            acc.institution.trim().toLowerCase() === instLower &&
+            acc.account_last4 === accountLast4 &&
+            acc.owner === owner &&
+            acc.plan_number === planNumber,
+        );
+        const activeMatch = matches.find((acc) => acc.is_active);
+        if (activeMatch) {
+          sendJson(
+            res,
+            { error: 'An active account with that institution, last 4, and owner already exists' },
+            409,
+          );
+          return;
+        }
+        const archivedMatch = matches.find(
+          (acc) =>
+            !acc.is_active &&
+            acc.assumptions_json?.archived_reason === 'user' &&
+            (acc.assumptions_json?.merged_into_account_id === undefined ||
+              acc.assumptions_json?.merged_into_account_id === null),
+        );
+        if (archivedMatch) {
+          sendJson(
+            res,
+            {
+              error:
+                'A removed account with that institution and last 4 exists. Enable "Show removed" to restore it.',
+            },
+            409,
+          );
+          return;
+        }
+        if (matches.some((acc) => (acc.disambiguator ?? '') === '')) {
+          disambiguator = `manual:${randomUUID()}`;
+        }
+      }
+
+      const defaultPriority: SourcePriority =
+        initialBalanceCents !== null ? 'manual_only' : 'snaptrade_first';
+
       const acct = await ctx.db.upsertAccount({
         institution,
         account_label: accountLabel,
-        account_last4: String(payload.account_last4 ?? '')
-          .trim()
-          .slice(0, 12),
-        owner: owner as OwnerRole,
-        tax_wrapper: taxWrapper as TaxWrapper,
-        plan_number: String(payload.plan_number ?? '')
-          .trim()
-          .slice(0, 24),
+        account_last4: accountLast4,
+        owner,
+        tax_wrapper: taxWrapper,
+        plan_number: planNumber,
+        disambiguator,
         assumptions_json: assumptions as Record<string, unknown>,
+        account_kind: accountKind,
+        account_subtype: accountSubtype,
+        source_kind: 'manual',
+        include_in_net_worth: includeInNetWorth,
+        currency,
+        balance_source_priority: defaultPriority,
+        holdings_source_priority: defaultPriority,
+        transactions_source_priority: defaultPriority,
+        is_active: true,
       });
-      sendJson(res, { account: acct });
+
+      let snapshot = null;
+      if (initialBalanceCents !== null && balanceDate !== null) {
+        snapshot = await ctx.db.upsertWealthBalanceSnapshot({
+          account_id: acct.id,
+          snapshot_date: balanceDate,
+          balance_cents: initialBalanceCents,
+          available_balance_cents: null,
+          source: 'manual',
+        });
+      }
+
+      sendJson(res, { account: acct, snapshot });
     }),
   );
 
@@ -120,42 +317,177 @@ export function createSettingsRouter(ctx: AppContext): Router {
       const payload = await readJsonBody(req, res);
       if (payload === null) return;
 
-      const { owner } = payload;
-      if (owner !== undefined && owner !== null && !ALLOWED_OWNERS.has(String(owner))) {
-        sendJson(res, { error: 'Invalid owner' }, 400);
-        return;
-      }
-      const taxWrapper = payload.tax_wrapper;
-      if (
-        taxWrapper !== undefined &&
-        taxWrapper !== null &&
-        !ALLOWED_WRAPPERS.has(String(taxWrapper))
-      ) {
-        sendJson(res, { error: 'Invalid tax_wrapper' }, 400);
-        return;
-      }
-      const assumptions = payload.assumptions_json;
-      if (
-        assumptions !== undefined &&
-        assumptions !== null &&
-        (typeof assumptions !== 'object' || Array.isArray(assumptions))
-      ) {
-        sendJson(res, { error: 'assumptions_json must be an object' }, 400);
+      const existing = await ctx.db.getAccount(accountId);
+      if (!existing) {
+        sendJson(res, { error: 'Account not found' }, 404);
         return;
       }
 
-      const updated = await ctx.db.updateAccount(accountId, {
-        account_label: typeof payload.account_label === 'string' ? payload.account_label : null,
-        owner: (owner as OwnerRole | null | undefined) ?? null,
-        tax_wrapper: (taxWrapper as TaxWrapper | null | undefined) ?? null,
-        assumptions_json: (assumptions as Record<string, unknown> | null | undefined) ?? null,
-        is_active: typeof payload.is_active === 'boolean' ? payload.is_active : null,
-      });
+      let accountLabel: string | null = null;
+      let owner: OwnerRole | null = null;
+      let taxWrapper: TaxWrapper | null = null;
+      let planNumber: string | null = null;
+      let accountKind: AccountKind | null = null;
+      let accountSubtype: AccountSubtype | null = null;
+      let includeInNetWorth: boolean | null = null;
+      let nextAssumptions: Record<string, unknown> | null = null;
+      let lockstepPriority: SourcePriority | null = null;
+
+      try {
+        if (payload.account_label !== undefined && payload.account_label !== null) {
+          accountLabel = parseBoundedAccountText(payload.account_label, 'account_label', 160, {
+            required: true,
+          });
+        }
+        if (payload.owner !== undefined && payload.owner !== null) {
+          const ownerStr = String(payload.owner).trim();
+          if (!ALLOWED_OWNERS.has(ownerStr as OwnerRole)) {
+            throw new Error('Invalid owner');
+          }
+          owner = ownerStr as OwnerRole;
+        }
+        if (payload.tax_wrapper !== undefined && payload.tax_wrapper !== null) {
+          const wrapperStr = String(payload.tax_wrapper).trim();
+          if (!ALLOWED_WRAPPERS.has(wrapperStr as TaxWrapper)) {
+            throw new Error('Invalid tax_wrapper');
+          }
+          taxWrapper = wrapperStr as TaxWrapper;
+        }
+        if (payload.plan_number !== undefined && payload.plan_number !== null) {
+          planNumber = parseBoundedAccountText(payload.plan_number, 'plan_number', 24);
+        }
+        if (payload.account_kind !== undefined && payload.account_kind !== null) {
+          const kindStr = String(payload.account_kind).trim();
+          if (!ALLOWED_ACCOUNT_KINDS.has(kindStr as AccountKind)) {
+            throw new Error('Invalid account_kind');
+          }
+          accountKind = kindStr as AccountKind;
+        }
+        if (payload.account_subtype !== undefined && payload.account_subtype !== null) {
+          const subtypeStr = String(payload.account_subtype).trim();
+          if (!ALLOWED_ACCOUNT_SUBTYPES.has(subtypeStr as AccountSubtype)) {
+            throw new Error('Invalid account_subtype');
+          }
+          accountSubtype = subtypeStr as AccountSubtype;
+        }
+        if (payload.include_in_net_worth !== undefined && payload.include_in_net_worth !== null) {
+          if (typeof payload.include_in_net_worth !== 'boolean') {
+            throw new Error('include_in_net_worth must be a boolean');
+          }
+          includeInNetWorth = payload.include_in_net_worth;
+        }
+        if (payload.assumptions_json !== undefined && payload.assumptions_json !== null) {
+          if (
+            typeof payload.assumptions_json !== 'object' ||
+            Array.isArray(payload.assumptions_json)
+          ) {
+            throw new Error('assumptions_json must be an object');
+          }
+          const incoming = payload.assumptions_json as Record<string, unknown>;
+          const prev =
+            existing.assumptions_json && typeof existing.assumptions_json === 'object'
+              ? existing.assumptions_json
+              : {};
+          // Preserve internal archive/merge metadata keys across user edits
+          nextAssumptions = {
+            ...incoming,
+            ...(prev.archived_at !== undefined ? { archived_at: prev.archived_at } : {}),
+            ...(prev.archived_reason !== undefined
+              ? { archived_reason: prev.archived_reason }
+              : {}),
+            ...(prev.merged_into_account_id !== undefined
+              ? { merged_into_account_id: prev.merged_into_account_id }
+              : {}),
+          };
+        }
+        lockstepPriority = resolveLockstepPriority(payload);
+      } catch (err) {
+        sendJson(
+          res,
+          { error: err instanceof Error ? err.message : 'Invalid account update payload' },
+          400,
+        );
+        return;
+      }
+
+      let updated;
+      try {
+        updated = await ctx.db.updateAccount(accountId, {
+          account_label: accountLabel,
+          owner,
+          tax_wrapper: taxWrapper,
+          plan_number: planNumber,
+          assumptions_json: nextAssumptions,
+          is_active: typeof payload.is_active === 'boolean' ? payload.is_active : null,
+          account_kind: accountKind,
+          account_subtype: accountSubtype,
+          include_in_net_worth: includeInNetWorth,
+          balance_source_priority: lockstepPriority,
+          holdings_source_priority: lockstepPriority,
+          transactions_source_priority: lockstepPriority,
+        });
+      } catch (err) {
+        const pgCode = (err as { code?: string } | null)?.code;
+        if (pgCode === '23505') {
+          sendJson(
+            res,
+            { error: 'An account with that institution, last-4, owner, and plan already exists' },
+            409,
+          );
+          return;
+        }
+        throw err;
+      }
+
       if (!updated) {
         sendJson(res, { error: 'Account not found' }, 404);
         return;
       }
+
+      await applyPostAccountUpdateEffects(ctx.db, existing, updated);
       sendJson(res, { account: updated });
+    }),
+  );
+
+  router.post(
+    '/api/accounts/:account_id/archive',
+    wrapAsync(async (req, res) => {
+      const accountId = parsePosInt(req.params.account_id);
+      if (accountId === null) {
+        sendJson(res, { error: 'Invalid account ID' }, 400);
+        return;
+      }
+      const result = await ctx.db.archiveAccount(accountId);
+      if (!result) {
+        sendJson(res, { error: 'Account not found' }, 404);
+        return;
+      }
+      sendJson(res, result);
+    }),
+  );
+
+  router.post(
+    '/api/accounts/:account_id/restore',
+    wrapAsync(async (req, res) => {
+      const accountId = parsePosInt(req.params.account_id);
+      if (accountId === null) {
+        sendJson(res, { error: 'Invalid account ID' }, 400);
+        return;
+      }
+      try {
+        const result = await ctx.db.restoreAccount(accountId);
+        if (!result) {
+          sendJson(res, { error: 'Account not found' }, 404);
+          return;
+        }
+        sendJson(res, result);
+      } catch (err) {
+        if (err instanceof AccountRestoreConflictError) {
+          sendJson(res, { error: err.message }, 409);
+          return;
+        }
+        throw err;
+      }
     }),
   );
 

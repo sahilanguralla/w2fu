@@ -1,39 +1,41 @@
-import type {
-  AccountRecord,
-  HistoryCoverage,
-  OwnerRole,
-  SourcePriority,
-  StockHistoricalPoint,
-  StockHistoricalSeriesRecord,
-  StockPeriodReturnRecord,
-  StockPriceServicePort,
-  StockQuoteRecord,
-  TaxSummaryResponse,
-  TaxWrapper,
-  WealthAccountTreeItem,
-  WealthAnalyticsServicePort,
-  WealthBalanceSnapshotRecord,
-  WealthDataSource,
-  WealthHoldingDetail,
-  WealthHoldingRecord,
-  WealthHoldingsQuery,
-  WealthHoldingsResponse,
-  WealthHoldingSnapshotRecord,
-  WealthIndividualBreakdown,
-  WealthLiquidCashSummary,
-  WealthNonUsdAccountSummary,
-  WealthOverviewQuery,
-  WealthOverviewResponse,
-  WealthOwnerScope,
-  WealthPeriod,
-  WealthRsuOverlaySummary,
-  WealthTaxOverlaySummary,
-  WealthTransactionItem,
-  WealthTransactionRecord,
-  WealthTransactionsQuery,
-  WealthTransactionsResponse,
-  WealthTrendPoint,
-  WealthWrapperAllocationItem,
+import {
+  resolvePrimaryDataSource,
+  type AccountRecord,
+  type HistoryCoverage,
+  type LinkedWealthProvider,
+  type OwnerRole,
+  type SourcePriority,
+  type StockHistoricalPoint,
+  type StockHistoricalSeriesRecord,
+  type StockPeriodReturnRecord,
+  type StockPriceServicePort,
+  type StockQuoteRecord,
+  type TaxSummaryResponse,
+  type TaxWrapper,
+  type WealthAccountTreeItem,
+  type WealthAnalyticsServicePort,
+  type WealthBalanceSnapshotRecord,
+  type WealthDataSource,
+  type WealthHoldingDetail,
+  type WealthHoldingRecord,
+  type WealthHoldingsQuery,
+  type WealthHoldingsResponse,
+  type WealthHoldingSnapshotRecord,
+  type WealthIndividualBreakdown,
+  type WealthLiquidCashSummary,
+  type WealthNonUsdAccountSummary,
+  type WealthOverviewQuery,
+  type WealthOverviewResponse,
+  type WealthOwnerScope,
+  type WealthPeriod,
+  type WealthRsuOverlaySummary,
+  type WealthTaxOverlaySummary,
+  type WealthTransactionItem,
+  type WealthTransactionRecord,
+  type WealthTransactionsQuery,
+  type WealthTransactionsResponse,
+  type WealthTrendPoint,
+  type WealthWrapperAllocationItem,
 } from '@w2fu/shared';
 import type { DatabasePort } from '../types/db.js';
 import { Decimal, HUNDRED, ZERO, parseDecimal, roundCents } from '../decimal.js';
@@ -738,16 +740,23 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       allHoldings,
     );
 
-    const providerSourcesByAccount = new Map<number, Set<WealthDataSource>>();
+    const activeConnectionIds = new Set<number>(
+      connections.filter((c) => c.status !== 'disabled').map((c) => c.id),
+    );
+    const providerSourcesByAccount = new Map<number, Set<LinkedWealthProvider>>();
     let pendingReviewCount = 0;
     for (const pa of providerAccounts) {
       if (pa.sync_status === 'pending_review') {
         pendingReviewCount += 1;
       }
-      if (pa.canonical_account_id !== null && pa.sync_status === 'linked') {
+      if (
+        pa.canonical_account_id !== null &&
+        pa.sync_status === 'linked' &&
+        activeConnectionIds.has(pa.connection_id)
+      ) {
         let srcs = providerSourcesByAccount.get(pa.canonical_account_id);
         if (!srcs) {
-          srcs = new Set<WealthDataSource>();
+          srcs = new Set<LinkedWealthProvider>();
           providerSourcesByAccount.set(pa.canonical_account_id, srcs);
         }
         srcs.add(pa.provider);
@@ -788,7 +797,9 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
         });
       }
 
-      const sources = new Set<WealthDataSource>(providerSourcesByAccount.get(acct.id) ?? []);
+      const linkedProviders =
+        providerSourcesByAccount.get(acct.id) ?? new Set<LinkedWealthProvider>();
+      const sources = new Set<WealthDataSource>(linkedProviders);
       if (acct.source_kind === 'manual' || latestSnap?.source === 'manual') {
         sources.add('manual');
       }
@@ -798,6 +809,10 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       ) {
         sources.add(acct.source_kind);
       }
+
+      const holdingsCount = winningHoldingsByAccount.get(acct.id)?.length ?? 0;
+      const hasWealthData = snaps.length > 0 || holdingsCount > 0;
+      const primarySource = resolvePrimaryDataSource(acct, linkedProviders, { hasWealthData });
 
       accountTreeItems.push({
         account: acct,
@@ -809,7 +824,8 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
         baseline_date: acctSeries.baselineDate,
         last_snapshot_date: latestSnap?.date ?? null,
         sources: Array.from(sources),
-        holdings_count: winningHoldingsByAccount.get(acct.id)?.length ?? 0,
+        primary_source: primarySource,
+        holdings_count: holdingsCount,
       });
     }
 
