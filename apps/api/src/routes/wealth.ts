@@ -19,6 +19,7 @@ import type {
   WealthTxType,
 } from '@w2fu/shared';
 import type { UpsertWealthBalanceSnapshotInput, UpdateWealthHoldingInput } from '../types/db.js';
+import { applyPostAccountUpdateEffects, resolveLockstepPriority } from '../account-management.js';
 import { DEFAULT_SIMPLEFIN_ALLOWED_HOSTS } from '../config.js';
 import { parseEncryptionKey, SecretCryptoError } from '../crypto-secrets.js';
 import { Decimal, ZERO, roundCents } from '../decimal.js';
@@ -1485,9 +1486,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       let accountKind: AccountKind | null = null;
       let accountSubtype: AccountSubtype | null = null;
       let includeInNetWorth: boolean | null = null;
-      let balancePriority: SourcePriority | null = null;
-      let holdingsPriority: SourcePriority | null = null;
-      let transactionsPriority: SourcePriority | null = null;
+      let lockstepPriority: SourcePriority | null = null;
 
       try {
         if ('owner' in payload && payload.owner !== null) {
@@ -1513,30 +1512,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           }
           includeInNetWorth = payload.include_in_net_worth;
         }
-        for (const [field, setter] of [
-          [
-            'balance_source_priority',
-            (v: SourcePriority) => {
-              balancePriority = v;
-            },
-          ],
-          [
-            'holdings_source_priority',
-            (v: SourcePriority) => {
-              holdingsPriority = v;
-            },
-          ],
-          [
-            'transactions_source_priority',
-            (v: SourcePriority) => {
-              transactionsPriority = v;
-            },
-          ],
-        ] as const) {
-          if (field in payload && payload[field] !== null) {
-            setter(parseEnum(payload[field], ALLOWED_SOURCE_PRIORITIES, field));
-          }
-        }
+        lockstepPriority = resolveLockstepPriority(payload);
       } catch (err) {
         sendJson(
           res,
@@ -1553,9 +1529,9 @@ export function createWealthRouter(ctx: AppContext): Router {
           account_kind: accountKind,
           account_subtype: accountSubtype,
           include_in_net_worth: includeInNetWorth,
-          balance_source_priority: balancePriority,
-          holdings_source_priority: holdingsPriority,
-          transactions_source_priority: transactionsPriority,
+          balance_source_priority: lockstepPriority,
+          holdings_source_priority: lockstepPriority,
+          transactions_source_priority: lockstepPriority,
         });
       } catch (err) {
         const pgCode = (err as { code?: string } | null)?.code;
@@ -1574,67 +1550,7 @@ export function createWealthRouter(ctx: AppContext): Router {
         return;
       }
 
-      // Preserve explicit manual owner edits across future provider re-syncs.
-      if (owner !== null && owner !== existing.owner) {
-        const linkedForOwner = await ctx.db.listWealthProviderAccounts({
-          canonicalAccountId: updated.id,
-        });
-        for (const pa of linkedForOwner) {
-          await ctx.db.upsertWealthProviderAccount({
-            connection_id: pa.connection_id,
-            provider: pa.provider,
-            external_account_id: pa.external_account_id,
-            institution_name: pa.institution_name,
-            account_name: pa.account_name,
-            account_number_last4: pa.account_number_last4,
-            account_type_raw: pa.account_type_raw,
-            currency: pa.currency,
-            canonical_account_id: pa.canonical_account_id,
-            sync_status: pa.sync_status,
-            raw_balance_cents: pa.raw_balance_cents,
-            available_balance_cents: pa.available_balance_cents,
-            balance_as_of: pa.balance_as_of,
-            last_synced_at: pa.last_synced_at,
-            metadata_json: {
-              ...(pa.metadata_json ?? {}),
-              owner_user_edited: true,
-            },
-          });
-        }
-      }
-
-      // Immediately apply the newly preferred provider's latest raw balance snapshot
-      // so switching sources between SimpleFIN and SnapTrade takes effect right away.
-      if (
-        balancePriority !== null &&
-        balancePriority !== 'manual_only' &&
-        balancePriority !== existing.balance_source_priority
-      ) {
-        const linkedProviders = (
-          await ctx.db.listWealthProviderAccounts({ canonicalAccountId: updated.id })
-        ).filter((pa) => pa.sync_status === 'linked' && pa.raw_balance_cents !== null);
-        const preferredOrder: readonly ('snaptrade' | 'simplefin')[] =
-          balancePriority === 'simplefin_first'
-            ? ['simplefin', 'snaptrade']
-            : ['snaptrade', 'simplefin'];
-        const chosen = preferredOrder
-          .map((prov) => linkedProviders.find((pa) => pa.provider === prov))
-          .find((pa) => pa !== undefined);
-        if (chosen && chosen.raw_balance_cents !== null) {
-          const isLiability = updated.account_kind === 'liability';
-          const rawCents = Math.trunc(chosen.raw_balance_cents);
-          const signedCents = isLiability && rawCents > 0 ? -rawCents : rawCents;
-          const snapshotDate = (chosen.balance_as_of ?? new Date().toISOString()).slice(0, 10);
-          await ctx.db.upsertWealthBalanceSnapshot({
-            account_id: updated.id,
-            snapshot_date: snapshotDate,
-            balance_cents: signedCents === 0 ? 0 : signedCents,
-            available_balance_cents: chosen.available_balance_cents,
-            source: chosen.provider,
-            captured_at: new Date(),
-          });
-        }
-      }
+      await applyPostAccountUpdateEffects(ctx.db, existing, updated);
 
       sendJson(res, { account: updated });
     }),

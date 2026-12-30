@@ -25,7 +25,6 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
 import type {
   OwnerRole,
-  SourcePriority,
   WealthHoldingsResponse,
   WealthOverviewResponse,
   WealthOwnerScope,
@@ -41,14 +40,13 @@ import {
   isUnauthorizedError,
   type OwnerLabels,
   triggerWealthSync,
-  updateWealthAccountSettings,
   type WealthHoldingsSort,
 } from '../../api/client';
 import { formatCurrency, formatTimestamp } from '../../shared/formatters';
+import AddAccountModal from '../accounts/AddAccountModal';
 import AccountBalanceHistoryModal, { type AccountModalTab } from './AccountBalanceHistoryModal';
 import AccountsTreeRail from './AccountsTreeRail';
 import HoldingsTableCard from './HoldingsTableCard';
-import ManualAccountModal from './ManualAccountModal';
 import NetWorthTrendChart from './NetWorthTrendChart';
 import TransactionsCashFlowCard from './TransactionsCashFlowCard';
 import {
@@ -67,6 +65,7 @@ export interface WealthViewProps {
   selectedAccountId: number | null;
   onSelectAccount: (id: number | null) => void;
   ownerLabels: OwnerLabels;
+  onNavigateAccounts: (accountId?: number | null) => void;
   onNavigateIntegrations: () => void;
   onUnauthorized?: () => void;
 }
@@ -99,6 +98,7 @@ export default function WealthView({
   selectedAccountId,
   onSelectAccount,
   ownerLabels,
+  onNavigateAccounts,
   onNavigateIntegrations,
   onUnauthorized,
 }: WealthViewProps) {
@@ -125,7 +125,6 @@ export default function WealthView({
   const [txError, setTxError] = useState<string | null>(null);
 
   const [syncing, setSyncing] = useState(false);
-  const [switchingSource, setSwitchingSource] = useState(false);
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [showManualModal, setShowManualModal] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<AccountModalTab | null>(null);
@@ -271,44 +270,6 @@ export default function WealthView({
   const refreshAll = useCallback(async () => {
     await Promise.all([loadOverview(), loadHoldings(), loadTransactions()]);
   }, [loadHoldings, loadOverview, loadTransactions]);
-
-  const handleSwitchAccountSource = async (
-    accountId: number,
-    accountLabel: string,
-    nextPriority: SourcePriority,
-  ) => {
-    setSwitchingSource(true);
-    setBanner(null);
-    try {
-      await updateWealthAccountSettings(accountId, {
-        balance_source_priority: nextPriority,
-        holdings_source_priority: nextPriority,
-        transactions_source_priority: nextPriority,
-      });
-      await refreshAll();
-      const sourceLabel =
-        nextPriority === 'snaptrade_first'
-          ? 'SnapTrade'
-          : nextPriority === 'simplefin_first'
-            ? 'SimpleFIN'
-            : 'Manual';
-      setBanner({
-        type: 'success',
-        text: `Switched active source for "${accountLabel}" to ${sourceLabel}.`,
-      });
-    } catch (err: unknown) {
-      if (isUnauthorizedError(err)) {
-        onUnauthorized?.();
-        return;
-      }
-      setBanner({
-        type: 'error',
-        text: getErrorMessage(err, 'Failed to switch account source.'),
-      });
-    } finally {
-      setSwitchingSource(false);
-    }
-  };
 
   const handleSyncNow = async () => {
     setSyncing(true);
@@ -592,7 +553,7 @@ export default function WealthView({
                 Start Tracking Your Household Net Worth
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                Connect bank and brokerage aggregators in Settings → Integrations, or add manual
+                Connect bank and brokerage aggregators in Settings → Connections, or add manual
                 assets and liabilities (such as real estate or mortgages) to build your command
                 center.
               </Typography>
@@ -618,7 +579,7 @@ export default function WealthView({
                       Sync banks, checking, savings, credit cards, 401(k)s, and loans securely.
                     </Typography>
                     <Button variant="outlined" size="small" onClick={onNavigateIntegrations}>
-                      Open Integrations
+                      Open Connections
                     </Button>
                   </Stack>
                 </CardContent>
@@ -635,7 +596,7 @@ export default function WealthView({
                       activity.
                     </Typography>
                     <Button variant="outlined" size="small" onClick={onNavigateIntegrations}>
-                      Open Integrations
+                      Open Connections
                     </Button>
                   </Stack>
                 </CardContent>
@@ -689,7 +650,7 @@ export default function WealthView({
             selectedAccountId={selectedAccountId}
             pendingReviewCount={overview.pending_review_count}
             onSelectAccount={handleSelectAccount}
-            onNavigateIntegrations={onNavigateIntegrations}
+            onNavigateAccounts={() => onNavigateAccounts(null)}
             onOpenManualAccountModal={() => setShowManualModal(true)}
           />
 
@@ -761,15 +722,20 @@ export default function WealthView({
                                 formatSourceBadge(
                                   selectedAccountItem.sources,
                                   selectedAccountItem.account.source_kind,
+                                  selectedAccountItem.primary_source,
+                                  selectedAccountItem.account.balance_source_priority,
                                 ).label
                               }
                               color={
                                 formatSourceBadge(
                                   selectedAccountItem.sources,
                                   selectedAccountItem.account.source_kind,
+                                  selectedAccountItem.primary_source,
+                                  selectedAccountItem.account.balance_source_priority,
                                 ).color
                               }
                               variant="outlined"
+                              data-testid="wealth-detail-source-badge"
                             />
                             {!isUsdCurrency(selectedAccountItem.account.currency) ? (
                               <Chip
@@ -801,67 +767,17 @@ export default function WealthView({
                             Import History
                           </Button>
                           <Button
+                            type="button"
                             size="small"
                             variant="outlined"
                             startIcon={<SettingsOutlinedIcon />}
-                            onClick={() => setAccountModalTab('settings')}
+                            data-testid="wealth-manage-account-btn"
+                            onClick={() => onNavigateAccounts(selectedAccountItem.account.id)}
                           >
-                            Settings / Priority
+                            Manage Account
                           </Button>
                         </Stack>
                       </Stack>
-
-                      {selectedAccountItem.sources.length >= 2 ? (
-                        <Stack
-                          direction={{ xs: 'column', sm: 'row' }}
-                          spacing={1}
-                          sx={{
-                            alignItems: { xs: 'flex-start', sm: 'center' },
-                            justifyContent: 'space-between',
-                            px: 1.5,
-                            py: 1,
-                            borderRadius: 1,
-                            bgcolor: 'action.hover',
-                          }}
-                        >
-                          <Typography variant="caption" color="text.secondary">
-                            Multiple providers linked — only the active source is used for this
-                            account:
-                          </Typography>
-                          <ToggleButtonGroup
-                            exclusive
-                            size="small"
-                            disabled={switchingSource}
-                            aria-label="Active source for account"
-                            data-testid="account-active-source-toggle"
-                            value={
-                              selectedAccountItem.account.balance_source_priority ===
-                                selectedAccountItem.account.holdings_source_priority &&
-                              selectedAccountItem.account.balance_source_priority ===
-                                selectedAccountItem.account.transactions_source_priority
-                                ? (selectedAccountItem.account.balance_source_priority ??
-                                  'snaptrade_first')
-                                : null
-                            }
-                            onChange={(_e, next: SourcePriority | null) => {
-                              if (!next) return;
-                              void handleSwitchAccountSource(
-                                selectedAccountItem.account.id,
-                                selectedAccountItem.account.account_label,
-                                next,
-                              );
-                            }}
-                          >
-                            {selectedAccountItem.sources.includes('snaptrade') ? (
-                              <ToggleButton value="snaptrade_first">SnapTrade</ToggleButton>
-                            ) : null}
-                            {selectedAccountItem.sources.includes('simplefin') ? (
-                              <ToggleButton value="simplefin_first">SimpleFIN</ToggleButton>
-                            ) : null}
-                            <ToggleButton value="manual_only">Manual</ToggleButton>
-                          </ToggleButtonGroup>
-                        </Stack>
-                      ) : null}
 
                       <Divider />
 
@@ -1457,15 +1373,16 @@ export default function WealthView({
         </Box>
       ) : null}
 
-      <ManualAccountModal
+      <AddAccountModal
         open={showManualModal}
         ownerLabels={ownerLabels}
+        defaultTaxWrapper="real_estate"
         onClose={() => setShowManualModal(false)}
         onCreated={async (acct) => {
           setShowManualModal(false);
           setBanner({
             type: 'success',
-            text: `Created manual account "${acct.account_label}".`,
+            text: `Created account "${acct.account_label}".`,
           });
           await refreshAll();
         }}
@@ -1477,7 +1394,6 @@ export default function WealthView({
         initialTab={accountModalTab ?? 'balance'}
         account={selectedAccountItem?.account ?? null}
         currentBalanceCents={selectedAccountItem?.balance_cents ?? 0}
-        ownerLabels={ownerLabels}
         onClose={() => setAccountModalTab(null)}
         onSaved={async (msg) => {
           setAccountModalTab(null);

@@ -4,6 +4,7 @@ import type {
   AccountSourceKind,
   AccountSubtype,
   AmountScope,
+  ArchiveAccountResponse,
   ConfidenceStatus,
   CostBasisMode,
   DocumentPageRecord,
@@ -25,6 +26,7 @@ import type {
   PriorYearReturnRecord,
   ProviderAccountSyncStatus,
   ReconciliationStatus,
+  RestoreAccountResponse,
   RsuGrantRecord,
   RsuVestRecord,
   SourcePriority,
@@ -150,10 +152,18 @@ export interface UpsertAccountInput {
   transactions_source_priority?: SourcePriority;
 }
 
+export class AccountRestoreConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AccountRestoreConflictError';
+  }
+}
+
 export interface UpdateAccountInput {
   account_label?: string | null;
   owner?: OwnerRole | null;
   tax_wrapper?: TaxWrapper | null;
+  plan_number?: string | null;
   assumptions_json?: Record<string, unknown> | null;
   is_active?: boolean | null;
   account_kind?: AccountKind | null;
@@ -606,10 +616,15 @@ export interface DatabasePort {
   ): Promise<void>;
   getLatestSyncRun(): Promise<SyncRunRecord | null>;
 
-  listAccounts(opts?: { activeOnly?: boolean }): Promise<AccountRecord[]>;
+  listAccounts(opts?: {
+    activeOnly?: boolean;
+    includeArchived?: boolean;
+  }): Promise<AccountRecord[]>;
   getAccount(accountId: number): Promise<AccountRecord | null>;
   upsertAccount(input: UpsertAccountInput): Promise<AccountRecord>;
   updateAccount(accountId: number, input: UpdateAccountInput): Promise<AccountRecord | null>;
+  archiveAccount(accountId: number): Promise<ArchiveAccountResponse | null>;
+  restoreAccount(accountId: number): Promise<RestoreAccountResponse | null>;
 
   replaceDocumentLineItems(
     docId: string,

@@ -598,15 +598,18 @@ export class WealthRepository {
       );
 
       // 5. Deactivate source account B so carried-forward snapshots never double-count
+      //    and stamp merged_into_account_id so merged stubs cannot be user-restored.
       await client.query(
         `
         UPDATE accounts
         SET is_active = FALSE,
             include_in_net_worth = FALSE,
+            assumptions_json = COALESCE(assumptions_json, '{}'::jsonb)
+              || jsonb_build_object('merged_into_account_id', $2::bigint),
             updated_at = NOW()
         WHERE id = $1
         `,
-        [sourceId],
+        [sourceId, targetId],
       );
     });
   }

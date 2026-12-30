@@ -118,6 +118,7 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(
     initialRoute.settingsSection,
   );
+  const [settingsEditAccountId, setSettingsEditAccountId] = useState<number | null>(null);
   const [dashboardYear, setDashboardYear] = useState(2026);
   const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
 
@@ -247,6 +248,18 @@ export default function App() {
     [activeTab, syncBrowserUrl],
   );
 
+  const handleNavigateAccountsManagement = useCallback(
+    (accountId?: number | null) => {
+      setSettingsEditAccountId(
+        typeof accountId === 'number' && Number.isSafeInteger(accountId) && accountId > 0
+          ? accountId
+          : null,
+      );
+      handleSettingsSectionChange('accounts');
+    },
+    [handleSettingsSectionChange],
+  );
+
   const handleSelectWealthAccount = useCallback(
     (nextAccountId: number | null) => {
       const normalized =
@@ -299,6 +312,7 @@ export default function App() {
     clearAuthState();
     setUser(null);
     setWealthAccountId(null);
+    setSettingsEditAccountId(null);
     setDocumentGroups([]);
     setAvailableYears([]);
     setHasUnassignedYear(false);
@@ -1342,6 +1356,7 @@ export default function App() {
               selectedAccountId={wealthAccountId}
               onSelectAccount={handleSelectWealthAccount}
               ownerLabels={ownerLabels}
+              onNavigateAccounts={handleNavigateAccountsManagement}
               onNavigateIntegrations={() => handleSettingsSectionChange('integrations')}
               onUnauthorized={() => handleUnauthorized()}
             />
@@ -1592,6 +1607,9 @@ export default function App() {
               taxYear={dashboardYear}
               section={settingsSection}
               onSectionChange={handleSettingsSectionChange}
+              initialEditAccountId={settingsEditAccountId}
+              onConsumedInitialEditAccount={() => setSettingsEditAccountId(null)}
+              onNavigateWealthAccount={handleSelectWealthAccount}
               ownerLabels={ownerLabels}
               onConfigChanged={bumpDashboard}
             />

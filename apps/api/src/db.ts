@@ -7,6 +7,7 @@ import type {
   AccountKind,
   AccountRecord,
   AccountSubtype,
+  ArchiveAccountResponse,
   DocumentPageRecord,
   DocumentRecord,
   DuplicateResolveAction,
@@ -20,6 +21,7 @@ import type {
   MoveLogRecord,
   PriorYearReturnRecord,
   ReconciliationStatus,
+  RestoreAccountResponse,
   RsuGrantRecord,
   RsuVestRecord,
   SyncRunRecord,
@@ -35,8 +37,9 @@ import type {
   WealthSyncRunRecord,
   WealthTransactionRecord,
 } from '@w2fu/shared';
-import type {
-  ActiveSessionRecord,
+import {
+  AccountRestoreConflictError,
+  type ActiveSessionRecord,
   CreateEstimatedPaymentInput,
   CreateWealthConnectionInput,
   CreateWealthSyncRunInput,
@@ -799,17 +802,30 @@ export class PostgresDatabase implements DatabasePort {
 
   // --- Phase 2: Accounts ---
 
-  async listAccounts(opts?: { activeOnly?: boolean }): Promise<AccountRecord[]> {
+  async listAccounts(opts?: {
+    activeOnly?: boolean;
+    includeArchived?: boolean;
+  }): Promise<AccountRecord[]> {
     const activeOnly = opts?.activeOnly ?? false;
+    const includeArchived = opts?.includeArchived ?? false;
     return this.withClient(async (client) => {
       const res = await client.query(
         `
         SELECT *
         FROM accounts
-        WHERE ($1::boolean = FALSE OR is_active = TRUE)
+        WHERE (
+          ($1::boolean = FALSE AND $2::boolean = FALSE)
+          OR is_active = TRUE
+          OR (
+            $2::boolean = TRUE
+            AND is_active = FALSE
+            AND COALESCE(assumptions_json->>'archived_reason', '') = 'user'
+            AND (assumptions_json->'merged_into_account_id') IS NULL
+          )
+        )
         ORDER BY owner ASC, institution ASC, account_last4 ASC, id ASC
         `,
-        [activeOnly],
+        [activeOnly, includeArchived],
       );
       return res.rows.map((row) => normalizeRow(row) as unknown as AccountRecord);
     });
@@ -927,6 +943,10 @@ export class PostgresDatabase implements DatabasePort {
         input.tax_wrapper !== undefined && input.tax_wrapper !== null
           ? input.tax_wrapper
           : existing.tax_wrapper;
+      const nextPlanNumber =
+        input.plan_number !== undefined && input.plan_number !== null
+          ? stripNul(input.plan_number.trim())
+          : (existing.plan_number ?? '');
       const nextAssumptions =
         input.assumptions_json !== undefined && input.assumptions_json !== null
           ? input.assumptions_json
@@ -979,25 +999,27 @@ export class PostgresDatabase implements DatabasePort {
         SET account_label = $1,
             owner = $2,
             tax_wrapper = $3,
-            assumptions_json = $4::jsonb,
-            is_active = $5,
-            account_kind = $6,
-            account_subtype = $7,
-            disambiguator = $8,
-            source_kind = $9,
-            include_in_net_worth = $10,
-            currency = $11,
-            balance_source_priority = $12,
-            holdings_source_priority = $13,
-            transactions_source_priority = $14,
+            plan_number = $4,
+            assumptions_json = $5::jsonb,
+            is_active = $6,
+            account_kind = $7,
+            account_subtype = $8,
+            disambiguator = $9,
+            source_kind = $10,
+            include_in_net_worth = $11,
+            currency = $12,
+            balance_source_priority = $13,
+            holdings_source_priority = $14,
+            transactions_source_priority = $15,
             updated_at = NOW()
-        WHERE id = $15
+        WHERE id = $16
         RETURNING *
         `,
         [
           nextLabel,
           nextOwner,
           nextWrapper,
+          nextPlanNumber,
           jsonParam(nextAssumptions),
           nextActive,
           nextKind,
@@ -1014,6 +1036,150 @@ export class PostgresDatabase implements DatabasePort {
       );
       const row = res.rows[0];
       return row ? (normalizeRow(row) as unknown as AccountRecord) : null;
+    });
+  }
+
+  async archiveAccount(accountId: number): Promise<ArchiveAccountResponse | null> {
+    const id = Math.trunc(accountId);
+    return this.withTransaction(async (client) => {
+      const existingRes = await client.query('SELECT * FROM accounts WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        return null;
+      }
+
+      const archivedAt = new Date().toISOString();
+      const prevAssumptions =
+        existing.assumptions_json && typeof existing.assumptions_json === 'object'
+          ? (existing.assumptions_json as Record<string, unknown>)
+          : {};
+      const nextAssumptions = {
+        ...prevAssumptions,
+        archived_at: archivedAt,
+        archived_reason: 'user',
+      };
+
+      const updatedRes = await client.query(
+        `
+        UPDATE accounts
+        SET is_active = FALSE,
+            assumptions_json = $1::jsonb,
+            updated_at = NOW()
+        WHERE id = $2
+        RETURNING *
+        `,
+        [jsonParam(nextAssumptions), id],
+      );
+
+      const ignoredRes = await client.query(
+        `
+        UPDATE wealth_provider_accounts
+        SET sync_status = 'ignored',
+            canonical_account_id = NULL,
+            metadata_json = COALESCE(metadata_json, '{}'::jsonb) || jsonb_build_object('archived_from_account_id', $1::bigint),
+            updated_at = NOW()
+        WHERE canonical_account_id = $1
+          AND sync_status IN ('linked', 'pending_review')
+        RETURNING id
+        `,
+        [id],
+      );
+
+      const docCountRes = await client.query(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM documents
+        WHERE account_id = $1
+          AND status = 'active'
+        `,
+        [id],
+      );
+
+      const account = normalizeRow(updatedRes.rows[0]!) as unknown as AccountRecord;
+      const ignoredIds = ignoredRes.rows.map((r) => Number(r.id));
+      const linkedDocumentCount = Number(docCountRes.rows[0]?.cnt ?? 0);
+
+      return {
+        account,
+        ignored_provider_account_ids: ignoredIds,
+        linked_document_count: linkedDocumentCount,
+      };
+    });
+  }
+
+  async restoreAccount(accountId: number): Promise<RestoreAccountResponse | null> {
+    const id = Math.trunc(accountId);
+    return this.withTransaction(async (client) => {
+      const existingRes = await client.query('SELECT * FROM accounts WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        return null;
+      }
+
+      const prevAssumptions =
+        existing.assumptions_json && typeof existing.assumptions_json === 'object'
+          ? { ...(existing.assumptions_json as Record<string, unknown>) }
+          : {};
+
+      if (existing.is_active === true) {
+        return {
+          account: normalizeRow(existing) as unknown as AccountRecord,
+          relinked_provider_account_ids: [],
+        };
+      }
+
+      if (
+        prevAssumptions.merged_into_account_id !== undefined &&
+        prevAssumptions.merged_into_account_id !== null
+      ) {
+        throw new AccountRestoreConflictError('Merged duplicate accounts cannot be restored');
+      }
+      if (prevAssumptions.archived_reason !== 'user') {
+        throw new AccountRestoreConflictError('Legacy inactive accounts cannot be restored');
+      }
+
+      delete prevAssumptions.archived_at;
+      delete prevAssumptions.archived_reason;
+
+      const updatedRes = await client.query(
+        `
+        UPDATE accounts
+        SET is_active = TRUE,
+            assumptions_json = $1::jsonb,
+            updated_at = NOW()
+        WHERE id = $2
+        RETURNING *
+        `,
+        [jsonParam(prevAssumptions), id],
+      );
+
+      const relinkedRes = await client.query(
+        `
+        UPDATE wealth_provider_accounts wpa
+        SET sync_status = 'linked',
+            canonical_account_id = $1,
+            metadata_json = COALESCE(wpa.metadata_json, '{}'::jsonb) - 'archived_from_account_id',
+            updated_at = NOW()
+        FROM wealth_connections wc
+        WHERE wpa.connection_id = wc.id
+          AND wpa.sync_status = 'ignored'
+          AND wpa.canonical_account_id IS NULL
+          AND (wpa.metadata_json->>'archived_from_account_id') = $2
+        RETURNING wpa.id
+        `,
+        [id, String(id)],
+      );
+
+      const account = normalizeRow(updatedRes.rows[0]!) as unknown as AccountRecord;
+      const relinkedIds = relinkedRes.rows.map((r) => Number(r.id));
+      return {
+        account,
+        relinked_provider_account_ids: relinkedIds,
+      };
     });
   }
 

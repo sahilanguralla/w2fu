@@ -107,8 +107,9 @@ export function parseAppRoute(pathname: string): AppRouteState {
   }
 
   if (head === 'settings') {
-    const section = VALID_SETTINGS_SECTIONS.has(second as SettingsSectionId)
-      ? (second as SettingsSectionId)
+    const normalizedSecond = second === 'connections' ? 'integrations' : second;
+    const section = VALID_SETTINGS_SECTIONS.has(normalizedSecond as SettingsSectionId)
+      ? (normalizedSecond as SettingsSectionId)
       : 'household';
     return {
       ...DEFAULT_ROUTE_STATE,

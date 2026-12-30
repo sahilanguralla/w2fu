@@ -3,6 +3,7 @@ import type {
   AccountKind,
   AccountRecord,
   AccountSubtype,
+  ArchiveAccountResponse,
   DocumentPageRecord,
   DocumentRecord,
   DuplicateResolveAction,
@@ -16,6 +17,7 @@ import type {
   MoveLogRecord,
   PriorYearReturnRecord,
   ReconciliationStatus,
+  RestoreAccountResponse,
   RsuGrantRecord,
   RsuVestRecord,
   SyncRunRecord,
@@ -31,8 +33,9 @@ import type {
   WealthSyncRunRecord,
   WealthTransactionRecord,
 } from '@w2fu/shared';
-import type {
-  ActiveSessionRecord,
+import {
+  AccountRestoreConflictError,
+  type ActiveSessionRecord,
   CreateEstimatedPaymentInput,
   CreateWealthConnectionInput,
   CreateWealthSyncRunInput,
@@ -636,9 +639,25 @@ export class FakeDatabase implements DatabasePort {
     return last ? clone(last) : null;
   }
 
-  async listAccounts(opts?: { activeOnly?: boolean }): Promise<AccountRecord[]> {
+  async listAccounts(opts?: {
+    activeOnly?: boolean;
+    includeArchived?: boolean;
+  }): Promise<AccountRecord[]> {
     const activeOnly = opts?.activeOnly ?? false;
-    const rows = Array.from(this.accounts.values()).filter((a) => !activeOnly || a.is_active);
+    const includeArchived = opts?.includeArchived ?? false;
+    const rows = Array.from(this.accounts.values()).filter((a) => {
+      if (!activeOnly && !includeArchived) return true;
+      if (a.is_active) return true;
+      if (
+        includeArchived &&
+        a.assumptions_json?.archived_reason === 'user' &&
+        (a.assumptions_json?.merged_into_account_id === undefined ||
+          a.assumptions_json?.merged_into_account_id === null)
+      ) {
+        return true;
+      }
+      return false;
+    });
     rows.sort((a, b) => {
       if (a.owner !== b.owner) return a.owner < b.owner ? -1 : 1;
       if (a.institution !== b.institution) return a.institution < b.institution ? -1 : 1;
@@ -713,6 +732,9 @@ export class FakeDatabase implements DatabasePort {
     if (input.tax_wrapper !== undefined && input.tax_wrapper !== null) {
       existing.tax_wrapper = input.tax_wrapper;
     }
+    if (input.plan_number !== undefined && input.plan_number !== null) {
+      existing.plan_number = stripNul(input.plan_number.trim());
+    }
     if (input.assumptions_json !== undefined && input.assumptions_json !== null) {
       existing.assumptions_json = stripNulJson(input.assumptions_json);
     }
@@ -751,6 +773,105 @@ export class FakeDatabase implements DatabasePort {
     }
     existing.updated_at = new Date().toISOString();
     return clone(existing);
+  }
+
+  async archiveAccount(accountId: number): Promise<ArchiveAccountResponse | null> {
+    const id = Math.trunc(accountId);
+    const existing = this.accounts.get(id);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    existing.is_active = false;
+    existing.assumptions_json = {
+      ...(existing.assumptions_json ?? {}),
+      archived_at: now,
+      archived_reason: 'user',
+    };
+    existing.updated_at = now;
+
+    const ignoredIds: number[] = [];
+    for (const pa of this.wealthProviderAccounts.values()) {
+      if (
+        pa.canonical_account_id === id &&
+        (pa.sync_status === 'linked' || pa.sync_status === 'pending_review')
+      ) {
+        pa.sync_status = 'ignored';
+        pa.canonical_account_id = null;
+        pa.metadata_json = {
+          ...(pa.metadata_json ?? {}),
+          archived_from_account_id: id,
+        };
+        pa.updated_at = now;
+        ignoredIds.push(pa.id);
+      }
+    }
+
+    let linkedDocumentCount = 0;
+    for (const doc of this.documents.values()) {
+      if (doc.account_id === id && doc.status === 'active') {
+        linkedDocumentCount += 1;
+      }
+    }
+
+    return {
+      account: clone(existing),
+      ignored_provider_account_ids: ignoredIds,
+      linked_document_count: linkedDocumentCount,
+    };
+  }
+
+  async restoreAccount(accountId: number): Promise<RestoreAccountResponse | null> {
+    const id = Math.trunc(accountId);
+    const existing = this.accounts.get(id);
+    if (!existing) return null;
+
+    if (existing.is_active) {
+      return {
+        account: clone(existing),
+        relinked_provider_account_ids: [],
+      };
+    }
+
+    const prevAssumptions = { ...(existing.assumptions_json ?? {}) };
+    if (
+      prevAssumptions.merged_into_account_id !== undefined &&
+      prevAssumptions.merged_into_account_id !== null
+    ) {
+      throw new AccountRestoreConflictError('Merged duplicate accounts cannot be restored');
+    }
+    if (prevAssumptions.archived_reason !== 'user') {
+      throw new AccountRestoreConflictError('Legacy inactive accounts cannot be restored');
+    }
+
+    const now = new Date().toISOString();
+    delete prevAssumptions.archived_at;
+    delete prevAssumptions.archived_reason;
+    existing.is_active = true;
+    existing.assumptions_json = prevAssumptions;
+    existing.updated_at = now;
+
+    const relinkedIds: number[] = [];
+    for (const pa of this.wealthProviderAccounts.values()) {
+      if (
+        pa.sync_status === 'ignored' &&
+        pa.canonical_account_id === null &&
+        Number(pa.metadata_json?.archived_from_account_id) === id &&
+        this.wealthConnections.has(pa.connection_id)
+      ) {
+        pa.sync_status = 'linked';
+        pa.canonical_account_id = id;
+        const nextMeta = { ...(pa.metadata_json ?? {}) };
+        delete nextMeta.archived_from_account_id;
+        pa.metadata_json = nextMeta;
+        pa.updated_at = now;
+        relinkedIds.push(pa.id);
+      }
+    }
+
+    return {
+      account: clone(existing),
+      relinked_provider_account_ids: relinkedIds,
+    };
   }
 
   async replaceDocumentLineItems(
@@ -2106,9 +2227,13 @@ export class FakeDatabase implements DatabasePort {
       }
     }
 
-    // 5. Deactivate source account
+    // 5. Deactivate source account and mark merged_into_account_id
     source.is_active = false;
     source.include_in_net_worth = false;
+    source.assumptions_json = {
+      ...(source.assumptions_json ?? {}),
+      merged_into_account_id: targetId,
+    };
     source.updated_at = now;
   }
 

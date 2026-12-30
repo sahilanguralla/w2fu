@@ -1297,6 +1297,22 @@ export class WealthSyncService implements WealthSyncServicePort {
       const labelSuffix = existingPa.account_number_last4
         ? ` (****${existingPa.account_number_last4})`
         : '';
+      const baseDisambiguator = `${existingPa.provider}:${existingPa.external_account_id}`;
+      const allAccountsForCreate = await this.db.listAccounts({ activeOnly: false });
+      const instLower = (existingPa.institution_name || 'Unknown Institution').trim().toLowerCase();
+      const collidesInactive = allAccountsForCreate.some(
+        (acc) =>
+          !acc.is_active &&
+          acc.institution.trim().toLowerCase() === instLower &&
+          acc.account_last4 === existingPa.account_number_last4 &&
+          acc.owner === detected.owner &&
+          acc.plan_number === '' &&
+          (acc.disambiguator ?? '') === baseDisambiguator,
+      );
+      const disambiguator = collidesInactive
+        ? `${baseDisambiguator}:${randomUUID().slice(0, 8)}`
+        : baseDisambiguator;
+
       const createdAccount = await this.db.upsertAccount({
         institution: existingPa.institution_name || 'Unknown Institution',
         account_label:
@@ -1305,7 +1321,7 @@ export class WealthSyncService implements WealthSyncServicePort {
         owner: detected.owner,
         tax_wrapper: classification.taxWrapper,
         plan_number: '',
-        disambiguator: `${existingPa.provider}:${existingPa.external_account_id}`,
+        disambiguator,
         account_kind: classification.accountKind,
         account_subtype: classification.accountSubtype,
         source_kind: existingPa.provider,
@@ -1385,8 +1401,29 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (!updatedPa) {
       throw new WealthSyncError('Provider account not found', 404);
     }
-    await this.maybeWriteInitialSnapshotForLinkedAccount(updatedPa, targetAccount);
-    return { providerAccount: updatedPa, canonicalAccount: targetAccount };
+
+    let effectiveTarget = targetAccount;
+    if (targetAccount.balance_source_priority === 'manual_only') {
+      const [existingSnaps, existingHoldings] = await Promise.all([
+        this.db.listWealthBalanceSnapshots({ accountIds: [targetAccount.id] }),
+        this.db.listWealthHoldings({ accountIds: [targetAccount.id] }),
+      ]);
+      if (existingSnaps.length === 0 && existingHoldings.length === 0) {
+        const promotedPriority: SourcePriority =
+          existingPa.provider === 'snaptrade' ? 'snaptrade_first' : 'simplefin_first';
+        const promoted = await this.db.updateAccount(targetAccount.id, {
+          balance_source_priority: promotedPriority,
+          holdings_source_priority: promotedPriority,
+          transactions_source_priority: promotedPriority,
+        });
+        if (promoted) {
+          effectiveTarget = promoted;
+        }
+      }
+    }
+
+    await this.maybeWriteInitialSnapshotForLinkedAccount(updatedPa, effectiveTarget);
+    return { providerAccount: updatedPa, canonicalAccount: effectiveTarget };
   }
 
   private async getLatestBalanceByAccount(accountIds: number[]): Promise<Map<number, number>> {
@@ -1464,10 +1501,14 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (existing) {
       const preservedUserDetached = existing.metadata_json?.user_detached === true;
       const preservedOwnerEdited = existing.metadata_json?.owner_user_edited === true;
+      const preservedArchivedFrom = existing.metadata_json?.archived_from_account_id;
       const mergedMeta: Record<string, unknown> = {
         ...desc.metadataJson,
         ...(preservedUserDetached ? { user_detached: true } : {}),
         ...(preservedOwnerEdited ? { owner_user_edited: true } : {}),
+        ...(preservedArchivedFrom !== undefined && preservedArchivedFrom !== null
+          ? { archived_from_account_id: preservedArchivedFrom }
+          : {}),
       };
 
       let updated = await this.db.upsertWealthProviderAccount({
@@ -1747,16 +1788,77 @@ export class WealthSyncService implements WealthSyncServicePort {
       }
     }
 
-    // 3. Create new canonical account
+    // 2.5. Respect user-archived accounts on reconnect or second-provider sync:
+    //      auto-ignore matching feeds with archived_from_account_id so removed accounts
+    //      are never recreated as zombies, while restoring the account re-links them cleanly.
+    const allAccountsForArchiveCheck = await this.db.listAccounts({ activeOnly: false });
+    const archivedMatch = allAccountsForArchiveCheck.find((acc) => {
+      if (acc.is_active) return false;
+      if (acc.assumptions_json?.archived_reason !== 'user') return false;
+      if (
+        acc.assumptions_json?.merged_into_account_id !== undefined &&
+        acc.assumptions_json?.merged_into_account_id !== null
+      ) {
+        return false;
+      }
+      if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
+      if ((acc.disambiguator ?? '') === expectedDisambiguator) return true;
+      if (!normInst || !desc.accountNumberLast4) return false;
+      const sameInstAndLast4 =
+        normalizeInstitutionKey(acc.institution, { ownerKeywords }) === normInst &&
+        getEffectiveAccountLast4(acc) === desc.accountNumberLast4;
+      if (!sameInstAndLast4) return false;
+      return acc.owner === detectedOwner || acc.owner === 'joint' || detectedOwner === 'joint';
+    });
+    if (archivedMatch) {
+      const autoIgnored = await this.db.upsertWealthProviderAccount({
+        connection_id: connection.id,
+        provider: connection.provider,
+        external_account_id: desc.externalAccountId,
+        institution_name: desc.institutionName,
+        account_name: desc.accountName,
+        account_number_last4: desc.accountNumberLast4,
+        account_type_raw: desc.accountTypeRaw,
+        currency: remoteCurrency,
+        canonical_account_id: null,
+        sync_status: 'ignored',
+        raw_balance_cents: desc.rawBalanceCents,
+        available_balance_cents: desc.availableBalanceCents,
+        balance_as_of: desc.balanceAsOfIso,
+        last_synced_at: syncedAtIso,
+        metadata_json: {
+          ...desc.metadataJson,
+          archived_from_account_id: archivedMatch.id,
+        },
+      });
+      return { providerAccount: autoIgnored, canonicalAccount: null, isPendingReview: false };
+    }
+
+    // 3. Create new canonical account (avoid colliding with hidden inactive rows)
     const labelSuffix = desc.accountNumberLast4 ? ` (****${desc.accountNumberLast4})` : '';
+    const newInst = desc.institutionName || 'Unknown Institution';
+    const newInstLower = newInst.trim().toLowerCase();
+    const collidesInactive = allAccountsForArchiveCheck.some(
+      (acc) =>
+        !acc.is_active &&
+        acc.institution.trim().toLowerCase() === newInstLower &&
+        acc.account_last4 === desc.accountNumberLast4 &&
+        acc.owner === detectedOwner &&
+        acc.plan_number === '' &&
+        (acc.disambiguator ?? '') === expectedDisambiguator,
+    );
+    const createDisambiguator = collidesInactive
+      ? `${expectedDisambiguator}:${randomUUID().slice(0, 8)}`
+      : expectedDisambiguator;
+
     const canonicalAccount = await this.db.upsertAccount({
-      institution: desc.institutionName || 'Unknown Institution',
+      institution: newInst,
       account_label: desc.accountName || `${desc.institutionName || 'Account'}${labelSuffix}`,
       account_last4: desc.accountNumberLast4,
       owner: detectedOwner,
       tax_wrapper: classification.taxWrapper,
       plan_number: '',
-      disambiguator: `${connection.provider}:${desc.externalAccountId}`,
+      disambiguator: createDisambiguator,
       account_kind: classification.accountKind,
       account_subtype: classification.accountSubtype,
       source_kind: connection.provider,

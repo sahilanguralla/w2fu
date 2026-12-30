@@ -646,6 +646,51 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
             });
             return;
           }
+          if (path === '/api/accounts/1/update') {
+            accounts[0] = {
+              ...accounts[0]!,
+              account_label: String(body.account_label || accounts[0]!.account_label),
+              balance_source_priority: String(
+                body.primary_source_priority || accounts[0]!.balance_source_priority,
+              ),
+              holdings_source_priority: String(
+                body.primary_source_priority || accounts[0]!.holdings_source_priority,
+              ),
+              transactions_source_priority: String(
+                body.primary_source_priority || accounts[0]!.transactions_source_priority,
+              ),
+            };
+            send({ account: accounts[0] });
+            return;
+          }
+          if (path === '/api/accounts/2/archive') {
+            accounts[1] = {
+              ...accounts[1]!,
+              is_active: false,
+              assumptions_json: {
+                archived_at: '2026-12-29T00:00:00Z',
+                archived_reason: 'user',
+              },
+            };
+            send({
+              account: accounts[1],
+              ignored_provider_account_ids: [],
+              linked_document_count: 1,
+            });
+            return;
+          }
+          if (path === '/api/accounts/2/restore') {
+            accounts[1] = {
+              ...accounts[1]!,
+              is_active: true,
+              assumptions_json: {},
+            };
+            send({
+              account: accounts[1],
+              relinked_provider_account_ids: [],
+            });
+            return;
+          }
           if (path === '/api/wealth/accounts/1/wealth-settings') {
             accounts[0] = {
               ...accounts[0]!,
@@ -719,7 +764,47 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
         return;
       }
       if (path === '/api/accounts') {
-        sendGet({ accounts });
+        const acctReqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        const includeArchived = acctReqUrl.searchParams.get('include_archived') === '1';
+        const withSummaries = acctReqUrl.searchParams.get('with_summaries') === '1';
+        const visibleAccounts = includeArchived
+          ? accounts
+          : accounts.filter((a) => a.is_active !== false);
+        if (withSummaries) {
+          const summariesById: Record<number, unknown> = {};
+          for (const acct of visibleAccounts) {
+            const linked = connectionsPayload.provider_accounts
+              .filter((pa) => pa.sync_status === 'linked' && pa.canonical_account_id === acct.id)
+              .map((pa) => pa.provider);
+            const prio = acct.balance_source_priority || 'snaptrade_first';
+            const primary =
+              prio === 'manual_only'
+                ? 'manual'
+                : prio === 'simplefin_first'
+                  ? linked.includes('simplefin')
+                    ? 'simplefin'
+                    : linked.includes('snaptrade')
+                      ? 'snaptrade'
+                      : 'manual'
+                  : linked.includes('snaptrade')
+                    ? 'snaptrade'
+                    : linked.includes('simplefin')
+                      ? 'simplefin'
+                      : 'manual';
+            summariesById[acct.id] = {
+              primary_source: primary,
+              latest_balance_cents: acct.id === 1 ? 12_500_000 : 1_850_000,
+              latest_snapshot_date: '2026-12-28',
+              linked_provider_count: linked.length,
+              linked_providers: Array.from(new Set(linked)),
+              linked_document_count: acct.id === 2 ? 1 : 0,
+              has_wealth_data: true,
+            };
+          }
+          sendGet({ accounts: visibleAccounts, summaries_by_id: summariesById });
+        } else {
+          sendGet({ accounts: visibleAccounts });
+        }
         return;
       }
       if (path === '/api/label-mappings') {
@@ -904,7 +989,10 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
   assert.match(initialText, /SnapTrade/i);
   assert.match(initialText, /Configured/i);
   assert.match(initialText, /Connect Brokerage/i);
-  assert.match(initialText, /Pending Review/i);
+  assert.match(initialText, /awaiting merge review in Settings → Accounts/i);
+  // Connections section must NOT render moved account-mapping or source-priority tables
+  assert.equal(initialText.includes('Per-Account Source Priority'), false);
+  assert.equal(initialText.includes('Provider Account Mapping'), false);
 
   // Submit SimpleFIN Setup Token -> input must be cleared immediately and never stored in Web Storage
   await cdp.call('Runtime.evaluate', {
@@ -968,22 +1056,94 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
     },
   ]);
 
-  // Verify pending_review badge and action buttons on provider account 101
-  const pendingReviewCheck = await cdp.call('Runtime.evaluate', {
-    expression: `(() => ({
-      badge: document.querySelector('[data-testid="provider-status-101"]')?.textContent?.trim() || '',
-      hasMergeBtn: Boolean(document.querySelector('[data-testid="merge-existing-btn-101"]')),
-    }))()`,
-    returnByValue: true,
+  // SnapTrade disconnect fails with 502 -> shows force_local_delete escape hatch
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="disconnect-connection-btn-20"]').click()`,
   });
-  assert.deepEqual((pendingReviewCheck.result as { value?: unknown })?.value, {
-    badge: 'Pending Review',
-    hasMergeBtn: true,
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="confirm-disconnect-btn"]'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'disconnect dialog');
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="confirm-disconnect-btn"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="force-local-delete-btn"]'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'force_local_delete retry button');
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="force-local-delete-btn"]').click()`,
+  });
+  await waitFor(
+    async () =>
+      postCalls.some(
+        (c) => c.path === '/api/wealth/connections/20/delete' && c.body.force_local_delete === true,
+      ) || false,
+    'force_local_delete POST',
+  );
+
+  // Navigate from Connections -> Unified Settings -> Accounts Hub
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="connections-go-to-accounts-btn"]').click()`,
   });
 
-  // Re-link already-linked provider account 102 onto canonical account 2 -> opens confirm_merge Dialog
+  // Verify Needs Review pending badge, Merge button, and single Primary Data Source badge on Accounts hub
+  const accountsHubState = await waitFor<{
+    badge: string;
+    hasMergeBtn: boolean;
+    acct1Source: string;
+  }>(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `(() => {
+        const badge = document.querySelector('[data-testid="provider-status-101"]')?.textContent?.trim() || '';
+        const hasMergeBtn = Boolean(document.querySelector('[data-testid="merge-existing-btn-101"]'));
+        const acct1Source = document.querySelector('[data-testid="account-primary-source-1"]')?.textContent?.trim() || '';
+        if (!badge || !acct1Source) return null;
+        return { badge, hasMergeBtn, acct1Source };
+      })()`,
+      returnByValue: true,
+    });
+    return (
+      r.result as { value?: { badge: string; hasMergeBtn: boolean; acct1Source: string } | null }
+    )?.value;
+  }, 'unified Accounts hub to render');
+  assert.deepEqual(accountsHubState, {
+    badge: 'Pending Review',
+    hasMergeBtn: true,
+    acct1Source: 'SnapTrade',
+  });
+
+  // Open Configure drawer on Account 1 -> Data Source tab -> test Re-link merge dialog (500 error + retry)
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('#relink-select-102')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`,
+    expression: `document.querySelector('[data-testid="configure-account-btn-1"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="drawer-tab-source"]'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'Configure drawer');
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="drawer-tab-source"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('#drawer-relink-select-102'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'drawer relink select 102');
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('#drawer-relink-select-102')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`,
   });
   await waitFor(async () => {
     const r = await pageCdp.call('Runtime.evaluate', {
@@ -1039,60 +1199,84 @@ test('Settings Integrations UI renders SimpleFIN quota meter, SnapTrade Connect 
     'Expected Confirm Merge to retry POST with confirm_merge: true',
   );
 
-  // SnapTrade disconnect fails with 502 -> shows force_local_delete escape hatch
+  // Re-open Configure drawer on Account 1 and switch single Primary Data Source to Manual -> posts primary_source_priority
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('[data-testid="disconnect-connection-btn-20"]').click()`,
+    expression: `document.querySelector('[data-testid="configure-account-btn-1"]').click()`,
   });
   await waitFor(async () => {
     const r = await pageCdp.call('Runtime.evaluate', {
-      expression: `Boolean(document.querySelector('[data-testid="confirm-disconnect-btn"]'))`,
+      expression: `Boolean(document.querySelector('[data-testid="drawer-tab-source"]'))`,
       returnByValue: true,
     });
     return (r.result as { value?: boolean })?.value || false;
-  }, 'disconnect dialog');
+  }, 'Configure drawer reopened');
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('[data-testid="confirm-disconnect-btn"]').click()`,
+    expression: `document.querySelector('[data-testid="drawer-tab-source"]').click()`,
   });
   await waitFor(async () => {
     const r = await pageCdp.call('Runtime.evaluate', {
-      expression: `Boolean(document.querySelector('[data-testid="force-local-delete-btn"]'))`,
+      expression: `Boolean(document.querySelector('[data-testid="primary-source-radio-manual"]'))`,
       returnByValue: true,
     });
     return (r.result as { value?: boolean })?.value || false;
-  }, 'force_local_delete retry button');
+  }, 'primary source radio manual');
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('[data-testid="force-local-delete-btn"]').click()`,
-  });
-  await waitFor(
-    async () =>
-      postCalls.some(
-        (c) => c.path === '/api/wealth/connections/20/delete' && c.body.force_local_delete === true,
-      ) || false,
-    'force_local_delete POST',
-  );
-
-  // Per-account source priority selector posts to /api/wealth/accounts/1/wealth-settings
-  await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('#priority-1-balance_source_priority')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))`,
-  });
-  await waitFor(async () => {
-    const r = await pageCdp.call('Runtime.evaluate', {
-      expression: `Boolean(document.querySelector('[role="listbox"] [role="option"][data-value="simplefin_first"]'))`,
-      returnByValue: true,
-    });
-    return (r.result as { value?: boolean })?.value || false;
-  }, 'source priority dropdown option');
-  await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelector('[role="listbox"] [role="option"][data-value="simplefin_first"]').click()`,
+    expression: `(() => {
+      document.querySelector('[data-testid="primary-source-radio-manual"]').click();
+      document.querySelector('[data-testid="drawer-save-account-btn"]').click();
+    })()`,
   });
   await waitFor(
     async () =>
       postCalls.some(
         (c) =>
-          c.path === '/api/wealth/accounts/1/wealth-settings' &&
-          c.body.balance_source_priority === 'simplefin_first',
+          c.path === '/api/accounts/1/update' && c.body.primary_source_priority === 'manual_only',
       ) || false,
-    'wealth-settings priority POST',
+    'unified account primary_source_priority POST',
+  );
+
+  // Soft-remove Account 2 -> confirm dialog -> hides row -> Show removed -> Restore
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="remove-account-btn-2"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="confirm-remove-account-btn"]'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'remove account confirmation dialog');
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="confirm-remove-account-btn"]').click()`,
+  });
+  await waitFor(
+    async () => postCalls.some((c) => c.path === '/api/accounts/2/archive') || false,
+    'account archive POST',
+  );
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="show-removed-accounts-checkbox"]')) && !document.querySelector('[data-testid="account-row-2"]')`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'removed account hidden and Show removed checkbox shown');
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="show-removed-accounts-checkbox"]').click()`,
+  });
+  await waitFor(async () => {
+    const r = await pageCdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="restore-account-btn-2"]'))`,
+      returnByValue: true,
+    });
+    return (r.result as { value?: boolean })?.value || false;
+  }, 'restore account button visible');
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="restore-account-btn-2"]').click()`,
+  });
+  await waitFor(
+    async () => postCalls.some((c) => c.path === '/api/accounts/2/restore') || false,
+    'account restore POST',
   );
 
   // Verify zero CSP violations and zero uncaught errors

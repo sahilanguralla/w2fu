@@ -1,7 +1,10 @@
 import type {
   AccountKind,
   AccountRecord,
+  AccountsListResponse,
+  AccountSourceKind,
   AccountSubtype,
+  ArchiveAccountResponse,
   AuthSessionResponse,
   AutoFilingApplyResponse,
   AutoFilingPreviewItem,
@@ -37,6 +40,7 @@ import type {
   RefreshRsuPricesResponse,
   ResolveDuplicatesRequest,
   ResolveDuplicatesResponse,
+  RestoreAccountResponse,
   RsuGrantRecord,
   RsuPricesResponse,
   RsuVestRecord,
@@ -423,8 +427,17 @@ export async function getLineItemProvenance(
   );
 }
 
-export async function listAccounts(): Promise<{ accounts: AccountRecord[] }> {
-  return request<{ accounts: AccountRecord[] }>('/api/accounts');
+export interface ListAccountsOptions {
+  includeArchived?: boolean;
+  withSummaries?: boolean;
+}
+
+export async function listAccounts(opts?: ListAccountsOptions): Promise<AccountsListResponse> {
+  const params = new URLSearchParams();
+  if (opts?.includeArchived) params.set('include_archived', '1');
+  if (opts?.withSummaries) params.set('with_summaries', '1');
+  const qs = params.toString();
+  return request<AccountsListResponse>(qs ? `/api/accounts?${qs}` : '/api/accounts');
 }
 
 export interface CreateAccountPayload {
@@ -435,19 +448,34 @@ export interface CreateAccountPayload {
   tax_wrapper: TaxWrapper;
   plan_number?: string;
   assumptions_json?: Record<string, unknown>;
+  source_kind?: AccountSourceKind;
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  currency?: string;
+  include_in_net_worth?: boolean;
+  initial_balance_cents?: number | null;
+  balance_date?: string | null;
 }
 
 export async function createAccount(
   payload: CreateAccountPayload,
-): Promise<{ account: AccountRecord }> {
-  return postJson<{ account: AccountRecord }>('/api/accounts', payload);
+): Promise<{ account: AccountRecord; snapshot?: WealthBalanceSnapshotRecord | null }> {
+  return postJson<{ account: AccountRecord; snapshot?: WealthBalanceSnapshotRecord | null }>(
+    '/api/accounts',
+    payload,
+  );
 }
 
 export interface UpdateAccountPayload {
   account_label?: string;
   owner?: OwnerRole;
   tax_wrapper?: TaxWrapper;
+  plan_number?: string;
   assumptions_json?: Record<string, unknown>;
+  account_kind?: AccountKind;
+  account_subtype?: AccountSubtype;
+  include_in_net_worth?: boolean;
+  primary_source_priority?: SourcePriority;
 }
 
 export async function updateAccount(
@@ -457,6 +485,20 @@ export async function updateAccount(
   return postJson<{ account: AccountRecord }>(
     `/api/accounts/${encodeURIComponent(accountId)}/update`,
     payload,
+  );
+}
+
+export async function archiveAccount(accountId: number): Promise<ArchiveAccountResponse> {
+  return postJson<ArchiveAccountResponse>(
+    `/api/accounts/${encodeURIComponent(accountId)}/archive`,
+    {},
+  );
+}
+
+export async function restoreAccount(accountId: number): Promise<RestoreAccountResponse> {
+  return postJson<RestoreAccountResponse>(
+    `/api/accounts/${encodeURIComponent(accountId)}/restore`,
+    {},
   );
 }
 
@@ -939,6 +981,7 @@ export interface UpdateWealthAccountSettingsPayload {
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
   include_in_net_worth?: boolean;
+  primary_source_priority?: SourcePriority;
   balance_source_priority?: SourcePriority;
   holdings_source_priority?: SourcePriority;
   transactions_source_priority?: SourcePriority;

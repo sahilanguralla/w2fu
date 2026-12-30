@@ -47,7 +47,7 @@ export interface AccountsTreeRailProps {
   selectedAccountId: number | null;
   pendingReviewCount: number;
   onSelectAccount: (accountId: number | null) => void;
-  onNavigateIntegrations: () => void;
+  onNavigateAccounts: () => void;
   onOpenManualAccountModal: () => void;
 }
 
@@ -78,7 +78,7 @@ export default function AccountsTreeRail({
   selectedAccountId,
   pendingReviewCount,
   onSelectAccount,
-  onNavigateIntegrations,
+  onNavigateAccounts,
   onOpenManualAccountModal,
 }: AccountsTreeRailProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -190,13 +190,14 @@ export default function AccountsTreeRail({
             review
           </Typography>
           <Button
+            type="button"
             size="small"
             color="warning"
             variant="text"
-            onClick={onNavigateIntegrations}
+            onClick={onNavigateAccounts}
             sx={{ p: 0, mt: 0.25, minWidth: 0 }}
           >
-            Review in Settings → Integrations
+            Review in Settings → Accounts
           </Button>
         </Alert>
       ) : null}
@@ -291,7 +292,12 @@ export default function AccountsTreeRail({
                       const acct = item.account;
                       const selected = selectedAccountId === acct.id;
                       const nonUsd = !isUsdCurrency(acct.currency);
-                      const sourceBadge = formatSourceBadge(item.sources, acct.source_kind);
+                      const sourceBadge = formatSourceBadge(
+                        item.sources,
+                        acct.source_kind,
+                        item.primary_source,
+                        acct.balance_source_priority,
+                      );
                       const rowDeltaColor =
                         item.delta_cents === null
                           ? 'text.secondary'

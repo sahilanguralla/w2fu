@@ -35,14 +35,7 @@ import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import type {
-  AccountRecord,
-  OwnerRole,
-  SourcePriority,
-  WealthConnectionRecord,
-  WealthConnectionsResponse,
-  WealthProviderAccountWithAccount,
-} from '@w2fu/shared';
+import type { OwnerRole, WealthConnectionRecord, WealthConnectionsResponse } from '@w2fu/shared';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   claimSimpleFinConnection,
@@ -50,14 +43,12 @@ import {
   deleteWealthConnection,
   getErrorMessage,
   getWealthConnections,
-  linkWealthProviderAccount,
   type OwnerLabels,
   registerSnapTradeConnection,
   triggerWealthSync,
-  updateWealthAccountSettings,
 } from '../../api/client';
 import { ResponsiveTableBox, StatusChip } from '../../shared/components/UiPrimitives';
-import { formatCurrency, formatTimestamp } from '../../shared/formatters';
+import { formatTimestamp } from '../../shared/formatters';
 
 export interface IntegrationsSummary {
   connectionCount: number;
@@ -66,7 +57,7 @@ export interface IntegrationsSummary {
 
 export interface IntegrationsSectionProps {
   ownerLabels: OwnerLabels;
-  accounts: AccountRecord[];
+  onNavigateAccounts?: () => void;
   onAccountsChanged?: () => void | Promise<void>;
   onSummaryChange?: (summary: IntegrationsSummary) => void;
 }
@@ -76,17 +67,6 @@ interface BannerState {
   text: string;
 }
 
-interface PendingMergeState {
-  providerAccount: WealthProviderAccountWithAccount;
-  targetAccountId: number;
-}
-
-const PRIORITY_OPTIONS: { value: SourcePriority; label: string }[] = [
-  { value: 'snaptrade_first', label: 'SnapTrade First' },
-  { value: 'simplefin_first', label: 'SimpleFIN First' },
-  { value: 'manual_only', label: 'Manual Only' },
-];
-
 const CONNECTION_STATUS_COLORS: Record<
   WealthConnectionRecord['status'],
   'success' | 'error' | 'default'
@@ -95,22 +75,6 @@ const CONNECTION_STATUS_COLORS: Record<
   error: 'error',
   disabled: 'default',
 };
-
-function formatAccountBalance(cents: number | null | undefined, currency: string): string {
-  if (cents === null || cents === undefined || Number.isNaN(Number(cents))) {
-    return '—';
-  }
-  const code = (currency || 'USD').toUpperCase();
-  if (code === 'USD') {
-    return formatCurrency(cents);
-  }
-  const num = Number(cents) / 100;
-  const formatted = Math.abs(num).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${code} ${formatted}` : `${code} ${formatted}`;
-}
 
 function getSafeHttpsUrl(raw: string): string | null {
   try {
@@ -124,15 +88,9 @@ function getSafeHttpsUrl(raw: string): string | null {
   }
 }
 
-function formatCanonicalAccountOption(acct: AccountRecord, ownerLabels: OwnerLabels): string {
-  const mask = acct.account_last4 ? ` · ****${acct.account_last4}` : '';
-  const owner = ownerLabels[acct.owner] || acct.owner;
-  return `${acct.account_label} (${acct.institution}${mask} · ${owner})`;
-}
-
 export default function IntegrationsSection({
   ownerLabels,
-  accounts,
+  onNavigateAccounts,
   onAccountsChanged,
   onSummaryChange,
 }: IntegrationsSectionProps) {
@@ -159,16 +117,6 @@ export default function IntegrationsSection({
   // Per-row action busy states
   const [syncingConnId, setSyncingConnId] = useState<number | null>(null);
   const [openingPortalId, setOpeningPortalId] = useState<number | null>(null);
-  const [linkingProviderAcctId, setLinkingProviderAcctId] = useState<number | null>(null);
-  const [savingPriorityKey, setSavingPriorityKey] = useState<string | null>(null);
-
-  // Provider account target picker selections
-  const [selectedTargets, setSelectedTargets] = useState<Record<number, string>>({});
-
-  // Merge confirmation dialog state
-  const [pendingMerge, setPendingMerge] = useState<PendingMergeState | null>(null);
-  const [merging, setMerging] = useState(false);
-  const [mergeError, setMergeError] = useState<string | null>(null);
 
   // Disconnect confirmation dialog state
   const [disconnectTarget, setDisconnectTarget] = useState<WealthConnectionRecord | null>(null);
@@ -195,7 +143,7 @@ export default function IntegrationsSection({
           reportSummary(res);
         })
         .catch((err: unknown) => {
-          const message = getErrorMessage(err, 'Failed to load wealth integrations.');
+          const message = getErrorMessage(err, 'Failed to load provider connections.');
           setLoadError(message);
           setData((current) => {
             if (current !== null) {
@@ -234,7 +182,7 @@ export default function IntegrationsSection({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setLoadError(getErrorMessage(err, 'Failed to load wealth integrations.'));
+          setLoadError(getErrorMessage(err, 'Failed to load provider connections.'));
         }
       })
       .finally(() => {
@@ -256,38 +204,6 @@ export default function IntegrationsSection({
     [ownerLabels],
   );
 
-  const allCanonicalAccounts = useMemo(() => {
-    const map = new Map<number, AccountRecord>();
-    for (const acct of accounts) {
-      map.set(acct.id, acct);
-    }
-    for (const pa of data?.provider_accounts ?? []) {
-      if (pa.canonical_account) {
-        map.set(pa.canonical_account.id, pa.canonical_account);
-      }
-    }
-    return Array.from(map.values())
-      .filter((acct) => acct.is_active)
-      .sort((a, b) => a.account_label.localeCompare(b.account_label));
-  }, [accounts, data?.provider_accounts]);
-
-  const accountById = useMemo(
-    () => new Map(allCanonicalAccounts.map((a) => [a.id, a])),
-    [allCanonicalAccounts],
-  );
-
-  const providersByCanonicalId = useMemo(() => {
-    const map = new Map<number, Set<string>>();
-    for (const pa of data?.provider_accounts ?? []) {
-      if (pa.canonical_account_id !== null && pa.sync_status === 'linked') {
-        const set = map.get(pa.canonical_account_id) ?? new Set<string>();
-        set.add(pa.provider);
-        map.set(pa.canonical_account_id, set);
-      }
-    }
-    return map;
-  }, [data?.provider_accounts]);
-
   const simplefinConnections = useMemo(
     () => (data?.connections ?? []).filter((c) => c.provider === 'simplefin'),
     [data?.connections],
@@ -301,7 +217,6 @@ export default function IntegrationsSection({
   const encryptionKeyConfigured = data?.encryption_key_configured ?? false;
   const snaptradeConfigured = data?.snaptrade_configured ?? false;
   const defaultDailyLimit = data?.simplefin_daily_limit ?? 20;
-  const providerAccounts = data?.provider_accounts ?? [];
   const pendingReviewCount = data?.pending_review_count ?? 0;
   const recentSyncRuns = data?.recent_sync_runs ?? [];
 
@@ -335,7 +250,7 @@ export default function IntegrationsSection({
         type: warnCount > 0 ? 'warning' : 'success',
         text: `Connected "${res.connection.label}" and synced ${res.sync_result.accounts_synced} account(s)${
           warnCount > 0 ? ` (${warnCount} warning(s))` : ''
-        }.`,
+        }. Review or configure accounts in Settings → Accounts.`,
       });
     } catch (err: unknown) {
       setBanner({
@@ -477,139 +392,6 @@ export default function IntegrationsSection({
     }
   }
 
-  async function executeProviderLink(
-    pa: WealthProviderAccountWithAccount,
-    action: 'link_existing' | 'create_new' | 'ignore',
-    canonicalAccountId?: number,
-    confirmMerge?: boolean,
-  ) {
-    setLinkingProviderAcctId(pa.id);
-    setBanner(null);
-    if (confirmMerge) {
-      setMergeError(null);
-    }
-    try {
-      await linkWealthProviderAccount(pa.id, {
-        action,
-        canonical_account_id: canonicalAccountId,
-        confirm_merge: confirmMerge,
-      });
-      setPendingMerge(null);
-      setMergeError(null);
-      await refreshConnections();
-      await onAccountsChanged?.();
-      const actionDesc =
-        action === 'ignore'
-          ? `Ignored "${pa.account_name}".`
-          : action === 'create_new'
-            ? `Kept "${pa.account_name}" as a separate account.`
-            : confirmMerge
-              ? `Merged "${pa.account_name}" into the selected account.`
-              : `Linked "${pa.account_name}".`;
-      setBanner({ type: 'success', text: actionDesc });
-    } catch (err: unknown) {
-      const message = getErrorMessage(err, 'Failed to update provider account link.');
-      if (confirmMerge) {
-        setMergeError(message);
-      } else {
-        setBanner({ type: 'error', text: message });
-      }
-    } finally {
-      setLinkingProviderAcctId(null);
-    }
-  }
-
-  function handleCloseMergeDialog() {
-    if (merging) return;
-    setPendingMerge(null);
-    setMergeError(null);
-  }
-
-  function handleRequestLinkExisting(pa: WealthProviderAccountWithAccount) {
-    const rawTarget =
-      selectedTargets[pa.id] ??
-      (pa.canonical_account_id !== null ? String(pa.canonical_account_id) : '');
-    const targetId = Number(rawTarget);
-    if (!Number.isInteger(targetId) || targetId <= 0) {
-      setBanner({ type: 'error', text: 'Select a target account first.' });
-      return;
-    }
-    // Re-linking an already-linked provider account onto a different canonical account requires merge confirmation.
-    if (pa.canonical_account_id !== null && targetId !== pa.canonical_account_id) {
-      setMergeError(null);
-      setPendingMerge({ providerAccount: pa, targetAccountId: targetId });
-      return;
-    }
-    void executeProviderLink(pa, 'link_existing', targetId, false);
-  }
-
-  async function handleConfirmMerge() {
-    if (!pendingMerge) return;
-    setMerging(true);
-    try {
-      await executeProviderLink(
-        pendingMerge.providerAccount,
-        'link_existing',
-        pendingMerge.targetAccountId,
-        true,
-      );
-    } finally {
-      setMerging(false);
-    }
-  }
-
-  async function handlePriorityChange(
-    accountId: number,
-    field: 'balance_source_priority' | 'holdings_source_priority' | 'transactions_source_priority',
-    value: SourcePriority,
-  ) {
-    const key = `${accountId}:${field}`;
-    setSavingPriorityKey(key);
-    setBanner(null);
-    try {
-      await updateWealthAccountSettings(accountId, { [field]: value });
-      await refreshConnections();
-      await onAccountsChanged?.();
-      setBanner({ type: 'success', text: 'Updated account source priority.' });
-    } catch (err: unknown) {
-      setBanner({
-        type: 'error',
-        text: getErrorMessage(err, 'Failed to update account source priority.'),
-      });
-    } finally {
-      setSavingPriorityKey(null);
-    }
-  }
-
-  async function handleActiveSourceChange(accountId: number, value: SourcePriority) {
-    const key = `${accountId}:all`;
-    setSavingPriorityKey(key);
-    setBanner(null);
-    try {
-      await updateWealthAccountSettings(accountId, {
-        balance_source_priority: value,
-        holdings_source_priority: value,
-        transactions_source_priority: value,
-      });
-      await refreshConnections();
-      await onAccountsChanged?.();
-      const label =
-        value === 'snaptrade_first'
-          ? 'SnapTrade'
-          : value === 'simplefin_first'
-            ? 'SimpleFIN'
-            : 'Manual only';
-      setBanner({ type: 'success', text: `Switched active source to ${label}.` });
-    } catch (err: unknown) {
-      setBanner({
-        type: 'error',
-        text: getErrorMessage(err, 'Failed to switch active account source.'),
-      });
-    } finally {
-      setSavingPriorityKey(null);
-    }
-  }
-
   if (loading) {
     return (
       <Card>
@@ -617,7 +399,7 @@ export default function IntegrationsSection({
           <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', py: 2 }}>
             <CircularProgress size={20} />
             <Typography variant="body2" color="text.secondary">
-              Loading wealth integrations...
+              Loading provider connections...
             </Typography>
           </Stack>
         </CardContent>
@@ -629,7 +411,7 @@ export default function IntegrationsSection({
     return (
       <Stack component="section" spacing={2.5} aria-labelledby="settings-integrations-heading">
         <Typography id="settings-integrations-heading" variant="h6">
-          Wealth Integrations &amp; Account Linking
+          Provider Connections
         </Typography>
         <Alert
           severity="error"
@@ -649,7 +431,7 @@ export default function IntegrationsSection({
             </Button>
           }
         >
-          {loadError || 'Failed to load wealth integrations.'}
+          {loadError || 'Failed to load provider connections.'}
         </Alert>
       </Stack>
     );
@@ -657,13 +439,55 @@ export default function IntegrationsSection({
 
   return (
     <Stack component="section" spacing={2.5} aria-labelledby="settings-integrations-heading">
-      <Typography id="settings-integrations-heading" variant="h6">
-        Wealth Integrations &amp; Account Linking
-      </Typography>
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        spacing={1.5}
+        sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}
+      >
+        <Box>
+          <Typography id="settings-integrations-heading" variant="h6">
+            Provider Connections
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Manage SimpleFIN Bridge and SnapTrade credentials, API quotas, and sync logs. All
+            account configuration, duplicate review, and data source selection live in Settings →
+            Accounts.
+          </Typography>
+        </Box>
+        {onNavigateAccounts ? (
+          <Button
+            type="button"
+            variant="outlined"
+            size="small"
+            data-testid="connections-go-to-accounts-btn"
+            onClick={onNavigateAccounts}
+            sx={{ flexShrink: 0 }}
+          >
+            {pendingReviewCount > 0
+              ? `Review Accounts (${pendingReviewCount} pending)`
+              : 'Manage Accounts'}
+          </Button>
+        ) : null}
+      </Stack>
 
       {banner ? (
         <Alert severity={banner.type} onClose={() => setBanner(null)} role="status">
           {banner.text}
+        </Alert>
+      ) : null}
+
+      {pendingReviewCount > 0 && onNavigateAccounts ? (
+        <Alert
+          severity="warning"
+          data-testid="connections-pending-review-banner"
+          action={
+            <Button type="button" color="inherit" size="small" onClick={onNavigateAccounts}>
+              Open Accounts
+            </Button>
+          }
+        >
+          {pendingReviewCount} discovered provider feed{pendingReviewCount === 1 ? '' : 's'}{' '}
+          awaiting merge review in Settings → Accounts.
         </Alert>
       ) : null}
 
@@ -1127,403 +951,6 @@ export default function IntegrationsSection({
         </CardContent>
       </Card>
 
-      {/* Provider Account Mapping & Merge Review Table */}
-      <Card aria-labelledby="provider-mapping-heading">
-        <CardHeader
-          title={
-            <Box
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 1,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Typography id="provider-mapping-heading" variant="subtitle1">
-                Provider Account Mapping &amp; Merge Review
-              </Typography>
-              {pendingReviewCount > 0 ? (
-                <StatusChip
-                  label={`${pendingReviewCount} pending review`}
-                  color="warning"
-                  testId="pending-review-count-chip"
-                />
-              ) : (
-                <StatusChip label="All reviewed" color="success" />
-              )}
-            </Box>
-          }
-          subheader="Link discovered SimpleFIN and SnapTrade accounts onto canonical accounts to prevent double-counting"
-          sx={{ pb: 1 }}
-        />
-        <Divider />
-        <ResponsiveTableBox>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Provider Account</TableCell>
-                <TableCell align="right">Raw Balance</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell>Canonical Account &amp; Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {providerAccounts.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4}>
-                    <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
-                      No provider accounts discovered yet. Connect SimpleFIN or SnapTrade and run a
-                      sync to discover accounts.
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              ) : (
-                providerAccounts.map((pa) => {
-                  const busy = linkingProviderAcctId === pa.id;
-                  const targetValue =
-                    selectedTargets[pa.id] ??
-                    (pa.canonical_account_id !== null ? String(pa.canonical_account_id) : '');
-                  const targetChanged =
-                    Boolean(targetValue) && Number(targetValue) !== pa.canonical_account_id;
-                  const statusLabel =
-                    pa.sync_status === 'pending_review'
-                      ? 'Pending Review'
-                      : pa.sync_status === 'ignored'
-                        ? 'Ignored'
-                        : 'Linked';
-                  const statusColor: 'warning' | 'default' | 'success' =
-                    pa.sync_status === 'pending_review'
-                      ? 'warning'
-                      : pa.sync_status === 'ignored'
-                        ? 'default'
-                        : 'success';
-                  return (
-                    <TableRow key={pa.id}>
-                      <TableCell>
-                        <Stack spacing={0.25}>
-                          <Stack
-                            direction="row"
-                            spacing={0.75}
-                            useFlexGap
-                            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                          >
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              label={pa.provider === 'snaptrade' ? 'SnapTrade' : 'SimpleFIN'}
-                            />
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {pa.account_name || pa.external_account_id}
-                            </Typography>
-                          </Stack>
-                          <Typography variant="caption" color="text.secondary">
-                            {pa.institution_name || 'Unknown institution'}
-                            {pa.account_number_last4 ? ` · ****${pa.account_number_last4}` : ''}
-                            {pa.account_type_raw ? ` · ${pa.account_type_raw}` : ''}
-                            {pa.currency && pa.currency.toUpperCase() !== 'USD'
-                              ? ` · ${pa.currency.toUpperCase()}`
-                              : ''}
-                          </Typography>
-                        </Stack>
-                      </TableCell>
-                      <TableCell align="right" className="mono-value">
-                        {formatAccountBalance(pa.raw_balance_cents, pa.currency)}
-                      </TableCell>
-                      <TableCell>
-                        <StatusChip
-                          label={statusLabel}
-                          color={statusColor}
-                          testId={`provider-status-${pa.id}`}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Stack spacing={1} sx={{ minWidth: 260 }}>
-                          {pa.canonical_account ? (
-                            <Typography variant="caption" color="text.secondary">
-                              Current:{' '}
-                              <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
-                                {pa.canonical_account.account_label}
-                              </Box>
-                              {pa.canonical_account.account_last4
-                                ? ` (****${pa.canonical_account.account_last4})`
-                                : ''}
-                            </Typography>
-                          ) : null}
-                          <Stack
-                            direction="row"
-                            spacing={1}
-                            useFlexGap
-                            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                          >
-                            <FormControl size="small" sx={{ minWidth: 200, flex: 1 }}>
-                              <InputLabel id={`relink-select-label-${pa.id}`}>
-                                Target Account
-                              </InputLabel>
-                              <Select<string>
-                                labelId={`relink-select-label-${pa.id}`}
-                                id={`relink-select-${pa.id}`}
-                                label="Target Account"
-                                value={targetValue}
-                                disabled={busy}
-                                onChange={(e) =>
-                                  setSelectedTargets((prev) => ({
-                                    ...prev,
-                                    [pa.id]: String(e.target.value),
-                                  }))
-                                }
-                              >
-                                {allCanonicalAccounts.map((acct) => (
-                                  <MenuItem key={acct.id} value={String(acct.id)}>
-                                    {formatCanonicalAccountOption(acct, ownerLabels)}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-
-                            {pa.sync_status === 'pending_review' ? (
-                              <>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  variant="contained"
-                                  disabled={busy || !targetValue}
-                                  data-testid={`merge-existing-btn-${pa.id}`}
-                                  onClick={() => handleRequestLinkExisting(pa)}
-                                >
-                                  Merge with Existing
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  variant="outlined"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    void executeProviderLink(pa, 'create_new');
-                                  }}
-                                >
-                                  Keep Separate
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  color="inherit"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    void executeProviderLink(pa, 'ignore');
-                                  }}
-                                >
-                                  Ignore
-                                </Button>
-                              </>
-                            ) : pa.sync_status === 'linked' ? (
-                              <>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  variant="outlined"
-                                  disabled={busy || !targetChanged}
-                                  data-testid={`relink-btn-${pa.id}`}
-                                  onClick={() => handleRequestLinkExisting(pa)}
-                                >
-                                  Re-link
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  color="inherit"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    void executeProviderLink(pa, 'ignore');
-                                  }}
-                                >
-                                  Ignore
-                                </Button>
-                              </>
-                            ) : (
-                              <>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  variant="outlined"
-                                  disabled={busy || !targetValue}
-                                  onClick={() => handleRequestLinkExisting(pa)}
-                                >
-                                  Link Existing
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  variant="outlined"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    void executeProviderLink(pa, 'create_new');
-                                  }}
-                                >
-                                  Create Account
-                                </Button>
-                              </>
-                            )}
-                          </Stack>
-                        </Stack>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-        </ResponsiveTableBox>
-      </Card>
-
-      {/* Per-Account Source Priority Selectors */}
-      <Card aria-labelledby="source-priority-heading">
-        <CardHeader
-          title={
-            <Typography id="source-priority-heading" variant="subtitle1">
-              Per-Account Source Priority
-            </Typography>
-          }
-          subheader="Choose the single active source (or fine-tune per data type) when multiple providers link to an account"
-          sx={{ pb: 1 }}
-        />
-        <Divider />
-        <ResponsiveTableBox>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Account</TableCell>
-                <TableCell>Active Source</TableCell>
-                <TableCell>Balance Priority</TableCell>
-                <TableCell>Holdings Priority</TableCell>
-                <TableCell>Transactions Priority</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {(() => {
-                const priorityAccounts = allCanonicalAccounts.filter(
-                  (acct) => providersByCanonicalId.has(acct.id) || acct.source_kind !== 'document',
-                );
-                if (priorityAccounts.length === 0) {
-                  return (
-                    <TableRow>
-                      <TableCell colSpan={5}>
-                        <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
-                          No wealth accounts yet.
-                        </Typography>
-                      </TableCell>
-                    </TableRow>
-                  );
-                }
-                return priorityAccounts.map((acct) => {
-                  const linkedProviders = Array.from(providersByCanonicalId.get(acct.id) ?? []);
-                  const balP = acct.balance_source_priority ?? 'snaptrade_first';
-                  const holdP = acct.holdings_source_priority ?? 'snaptrade_first';
-                  const txP = acct.transactions_source_priority ?? 'snaptrade_first';
-                  const unifiedSource: SourcePriority | 'custom' =
-                    balP === holdP && balP === txP ? balP : 'custom';
-                  const isSavingAll = savingPriorityKey === `${acct.id}:all`;
-                  return (
-                    <TableRow key={acct.id}>
-                      <TableCell>
-                        <Stack spacing={0.25}>
-                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                            {acct.account_label}
-                          </Typography>
-                          <Stack
-                            direction="row"
-                            spacing={0.5}
-                            useFlexGap
-                            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                          >
-                            <Typography variant="caption" color="text.secondary">
-                              {acct.institution}
-                              {acct.account_last4 ? ` · ****${acct.account_last4}` : ''} ·{' '}
-                              {ownerLabels[acct.owner] || acct.owner}
-                            </Typography>
-                            {linkedProviders.map((prov) => (
-                              <Chip
-                                key={prov}
-                                size="small"
-                                variant="outlined"
-                                label={prov === 'snaptrade' ? 'SnapTrade' : 'SimpleFIN'}
-                              />
-                            ))}
-                          </Stack>
-                        </Stack>
-                      </TableCell>
-                      <TableCell>
-                        <Select<SourcePriority | 'custom'>
-                          size="small"
-                          id={`active-source-${acct.id}`}
-                          aria-label={`Active source for ${acct.account_label}`}
-                          value={unifiedSource}
-                          disabled={isSavingAll}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === 'custom') return;
-                            void handleActiveSourceChange(acct.id, val);
-                          }}
-                          sx={{ minWidth: 155 }}
-                        >
-                          {PRIORITY_OPTIONS.map((opt) => (
-                            <MenuItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </MenuItem>
-                          ))}
-                          {unifiedSource === 'custom' ? (
-                            <MenuItem value="custom" disabled>
-                              Custom (mixed)
-                            </MenuItem>
-                          ) : null}
-                        </Select>
-                      </TableCell>
-                      {(
-                        [
-                          'balance_source_priority',
-                          'holdings_source_priority',
-                          'transactions_source_priority',
-                        ] as const
-                      ).map((field) => {
-                        const fieldLabel =
-                          field === 'balance_source_priority'
-                            ? 'Balance priority'
-                            : field === 'holdings_source_priority'
-                              ? 'Holdings priority'
-                              : 'Transactions priority';
-                        const val: SourcePriority = acct[field] ?? 'snaptrade_first';
-                        const isSaving = savingPriorityKey === `${acct.id}:${field}` || isSavingAll;
-                        return (
-                          <TableCell key={field}>
-                            <Select<SourcePriority>
-                              size="small"
-                              id={`priority-${acct.id}-${field}`}
-                              aria-label={`${fieldLabel} for ${acct.account_label}`}
-                              value={val}
-                              disabled={isSaving}
-                              onChange={(e) => {
-                                void handlePriorityChange(acct.id, field, e.target.value);
-                              }}
-                              sx={{ minWidth: 155 }}
-                            >
-                              {PRIORITY_OPTIONS.map((opt) => (
-                                <MenuItem key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </MenuItem>
-                              ))}
-                            </Select>
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
-                  );
-                });
-              })()}
-            </TableBody>
-          </Table>
-        </ResponsiveTableBox>
-      </Card>
-
       {/* Recent Sync Runs (Collapsed by default) */}
       {recentSyncRuns.length > 0 ? (
         <Accordion>
@@ -1571,78 +998,6 @@ export default function IntegrationsSection({
           </AccordionDetails>
         </Accordion>
       ) : null}
-
-      {/* Confirm Merge Dialog */}
-      <Dialog
-        open={Boolean(pendingMerge)}
-        onClose={handleCloseMergeDialog}
-        maxWidth="sm"
-        fullWidth
-        aria-labelledby="confirm-merge-dialog-title"
-        data-testid="confirm-merge-dialog"
-      >
-        <DialogTitle id="confirm-merge-dialog-title">
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <WarningAmberIcon color="warning" />
-            <span>Confirm Account Merge?</span>
-          </Stack>
-        </DialogTitle>
-        <DialogContent dividers>
-          {pendingMerge ? (
-            <Stack spacing={1.5}>
-              <Typography variant="body2">
-                Moving{' '}
-                <Box component="span" sx={{ fontWeight: 700 }}>
-                  {pendingMerge.providerAccount.account_name}
-                </Box>{' '}
-                from{' '}
-                <Box component="span" sx={{ fontWeight: 700 }}>
-                  {pendingMerge.providerAccount.canonical_account?.account_label ||
-                    `Account #${pendingMerge.providerAccount.canonical_account_id}`}
-                </Box>{' '}
-                to{' '}
-                <Box component="span" sx={{ fontWeight: 700 }}>
-                  {accountById.get(pendingMerge.targetAccountId)?.account_label ||
-                    `Account #${pendingMerge.targetAccountId}`}
-                </Box>{' '}
-                runs a transactional merge.
-              </Typography>
-              <Alert severity="warning">
-                Non-overlapping balance snapshots, holdings, transactions, and linked tax documents
-                will move to the target account, and the previous canonical account will be
-                deactivated to prevent double-counting.
-              </Alert>
-              {mergeError ? (
-                <Alert severity="error" role="alert" data-testid="confirm-merge-error">
-                  {mergeError}
-                </Alert>
-              ) : null}
-            </Stack>
-          ) : null}
-        </DialogContent>
-        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
-          <Button
-            type="button"
-            variant="outlined"
-            disabled={merging}
-            onClick={handleCloseMergeDialog}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant="contained"
-            color="warning"
-            disabled={merging}
-            data-testid="confirm-merge-submit-btn"
-            onClick={() => {
-              void handleConfirmMerge();
-            }}
-          >
-            {merging ? 'Merging...' : 'Confirm Merge'}
-          </Button>
-        </DialogActions>
-      </Dialog>
 
       {/* Disconnect Connection Dialog */}
       <Dialog

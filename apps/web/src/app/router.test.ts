@@ -76,6 +76,7 @@ test('parseAppRoute resolves Documents, Wealth, RSU, Planner, and Settings secti
   assert.equal(parseAppRoute('/settings/config').settingsSection, 'config');
   assert.equal(parseAppRoute('/settings/mappings').settingsSection, 'mappings');
   assert.equal(parseAppRoute('/settings/integrations').settingsSection, 'integrations');
+  assert.equal(parseAppRoute('/settings/connections').settingsSection, 'integrations');
   assert.equal(parseAppRoute('/settings/invalid').settingsSection, 'household');
 });
 
