@@ -2,54 +2,33 @@ import UploadFileIcon from '@mui/icons-material/UploadFile';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Checkbox from '@mui/material/Checkbox';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
-import FormControl from '@mui/material/FormControl';
-import FormControlLabel from '@mui/material/FormControlLabel';
-import InputLabel from '@mui/material/InputLabel';
-import MenuItem from '@mui/material/MenuItem';
-import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import type {
-  AccountKind,
-  AccountRecord,
-  AccountSubtype,
-  OwnerRole,
-  SourcePriority,
-} from '@w2fu/shared';
+import type { AccountRecord } from '@w2fu/shared';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   getErrorMessage,
   importWealthAccountHistory,
   isUnauthorizedError,
-  type OwnerLabels,
   recordWealthAccountBalance,
-  updateWealthAccountSettings,
 } from '../../api/client';
 import { formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
-import {
-  ACCOUNT_SUBTYPE_OPTIONS,
-  formatNativeOrUsd,
-  parseBalanceHistoryCsv,
-  SOURCE_PRIORITY_OPTIONS,
-  todayIsoDate,
-} from './wealth-helpers';
+import { formatNativeOrUsd, parseBalanceHistoryCsv, todayIsoDate } from './wealth-helpers';
 
-export type AccountModalTab = 'balance' | 'history' | 'settings';
+export type AccountModalTab = 'balance' | 'history';
 
 export interface AccountBalanceHistoryModalProps {
   open: boolean;
   initialTab: AccountModalTab;
   account: AccountRecord | null;
   currentBalanceCents: number;
-  ownerLabels?: OwnerLabels;
   onClose: () => void;
   onSaved: (message: string) => void | Promise<void>;
   onUnauthorized?: () => void;
@@ -60,7 +39,6 @@ export default function AccountBalanceHistoryModal({
   initialTab,
   account,
   currentBalanceCents,
-  ownerLabels,
   onClose,
   onSaved,
   onUnauthorized,
@@ -70,14 +48,6 @@ export default function AccountBalanceHistoryModal({
   const [balanceInput, setBalanceInput] = useState('');
   const [snapshotDate, setSnapshotDate] = useState(() => todayIsoDate());
   const [csvText, setCsvText] = useState('');
-
-  const [owner, setOwner] = useState<OwnerRole>('joint');
-  const [accountKind, setAccountKind] = useState<AccountKind>('asset');
-  const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>('general');
-  const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
-  const [balancePriority, setBalancePriority] = useState<SourcePriority>('snaptrade_first');
-  const [holdingsPriority, setHoldingsPriority] = useState<SourcePriority>('snaptrade_first');
-  const [txPriority, setTxPriority] = useState<SourcePriority>('snaptrade_first');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,13 +61,6 @@ export default function AccountBalanceHistoryModal({
       setBalanceInput(formatDollarsInput(currentBalanceCents));
       setSnapshotDate(todayIsoDate());
       setCsvText('');
-      setOwner(account.owner ?? 'joint');
-      setAccountKind(account.account_kind ?? 'asset');
-      setAccountSubtype(account.account_subtype ?? 'general');
-      setIncludeInNetWorth(account.include_in_net_worth !== false);
-      setBalancePriority(account.balance_source_priority ?? 'snaptrade_first');
-      setHoldingsPriority(account.holdings_source_priority ?? 'snaptrade_first');
-      setTxPriority(account.transactions_source_priority ?? 'snaptrade_first');
       setError(null);
     }
   }
@@ -200,39 +163,12 @@ export default function AccountBalanceHistoryModal({
     }
   };
 
-  const handleSaveSettings = async () => {
-    setError(null);
-    setSubmitting(true);
-    try {
-      await updateWealthAccountSettings(account.id, {
-        owner,
-        account_kind: accountKind,
-        account_subtype: accountSubtype,
-        include_in_net_worth: includeInNetWorth,
-        balance_source_priority: balancePriority,
-        holdings_source_priority: holdingsPriority,
-        transactions_source_priority: txPriority,
-      });
-      await onSaved(`Saved Wealth settings for "${account.account_label}".`);
-    } catch (err: unknown) {
-      if (isUnauthorizedError(err)) {
-        onUnauthorized?.();
-        return;
-      }
-      setError(getErrorMessage(err, 'Failed to update account settings.'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (activeTab === 'balance') {
       void handleSaveBalance();
-    } else if (activeTab === 'history') {
-      void handleImportHistory();
     } else {
-      void handleSaveSettings();
+      void handleImportHistory();
     }
   };
 
@@ -259,7 +195,6 @@ export default function AccountBalanceHistoryModal({
           >
             <Tab value="balance" label="Update Balance" />
             <Tab value="history" label="Import History" />
-            <Tab value="settings" label="Settings / Priority" />
           </Tabs>
         </Box>
         <DialogContent dividers>
@@ -288,7 +223,7 @@ export default function AccountBalanceHistoryModal({
                   fullWidth
                 />
               </>
-            ) : activeTab === 'history' ? (
+            ) : (
               <>
                 <Stack
                   direction={{ xs: 'column', sm: 'row' }}
@@ -378,129 +313,15 @@ export default function AccountBalanceHistoryModal({
                   </Alert>
                 ) : null}
               </>
-            ) : (
-              <>
-                <FormControl fullWidth>
-                  <InputLabel id="acct-settings-owner-label">Account Owner</InputLabel>
-                  <Select<OwnerRole>
-                    labelId="acct-settings-owner-label"
-                    label="Account Owner"
-                    value={owner}
-                    onChange={(e) => setOwner(e.target.value)}
-                  >
-                    <MenuItem value="user">{ownerLabels?.user || 'Primary'}</MenuItem>
-                    <MenuItem value="spouse">{ownerLabels?.spouse || 'Spouse'}</MenuItem>
-                    <MenuItem value="joint">{ownerLabels?.joint || 'Joint'}</MenuItem>
-                  </Select>
-                </FormControl>
-
-                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-                  <FormControl fullWidth>
-                    <InputLabel id="acct-settings-kind-label">Account Kind</InputLabel>
-                    <Select<AccountKind>
-                      labelId="acct-settings-kind-label"
-                      label="Account Kind"
-                      value={accountKind}
-                      onChange={(e) => setAccountKind(e.target.value)}
-                    >
-                      <MenuItem value="asset">Asset</MenuItem>
-                      <MenuItem value="liability">Liability</MenuItem>
-                    </Select>
-                  </FormControl>
-                  <FormControl fullWidth>
-                    <InputLabel id="acct-settings-subtype-label">Subtype</InputLabel>
-                    <Select<AccountSubtype>
-                      labelId="acct-settings-subtype-label"
-                      label="Subtype"
-                      value={accountSubtype}
-                      onChange={(e) => setAccountSubtype(e.target.value)}
-                    >
-                      {ACCOUNT_SUBTYPE_OPTIONS.map((opt) => (
-                        <MenuItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                </Stack>
-
-                <FormControlLabel
-                  control={
-                    <Checkbox
-                      checked={includeInNetWorth}
-                      onChange={(e) => setIncludeInNetWorth(e.target.checked)}
-                    />
-                  }
-                  label="Include this account in Net Worth totals"
-                />
-
-                <FormControl fullWidth>
-                  <InputLabel id="acct-settings-bal-prio-label">Balance Source Priority</InputLabel>
-                  <Select<SourcePriority>
-                    labelId="acct-settings-bal-prio-label"
-                    label="Balance Source Priority"
-                    value={balancePriority}
-                    onChange={(e) => setBalancePriority(e.target.value)}
-                  >
-                    {SOURCE_PRIORITY_OPTIONS.map((opt) => (
-                      <MenuItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-
-                <FormControl fullWidth>
-                  <InputLabel id="acct-settings-hold-prio-label">
-                    Holdings Source Priority
-                  </InputLabel>
-                  <Select<SourcePriority>
-                    labelId="acct-settings-hold-prio-label"
-                    label="Holdings Source Priority"
-                    value={holdingsPriority}
-                    onChange={(e) => setHoldingsPriority(e.target.value)}
-                  >
-                    {SOURCE_PRIORITY_OPTIONS.map((opt) => (
-                      <MenuItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-
-                <FormControl fullWidth>
-                  <InputLabel id="acct-settings-tx-prio-label">
-                    Transactions Source Priority
-                  </InputLabel>
-                  <Select<SourcePriority>
-                    labelId="acct-settings-tx-prio-label"
-                    label="Transactions Source Priority"
-                    value={txPriority}
-                    onChange={(e) => setTxPriority(e.target.value)}
-                  >
-                    {SOURCE_PRIORITY_OPTIONS.map((opt) => (
-                      <MenuItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              </>
             )}
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={handleClose} disabled={submitting}>
+          <Button type="button" onClick={handleClose} disabled={submitting}>
             Cancel
           </Button>
           <Button type="submit" variant="contained" disabled={submitting}>
-            {submitting
-              ? 'Saving...'
-              : activeTab === 'balance'
-                ? 'Save Balance'
-                : activeTab === 'history'
-                  ? 'Import History'
-                  : 'Save Settings'}
+            {submitting ? 'Saving...' : activeTab === 'balance' ? 'Save Balance' : 'Import History'}
           </Button>
         </DialogActions>
       </form>

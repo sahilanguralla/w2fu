@@ -1,18 +1,23 @@
-import type {
-  AccountKind,
-  AccountRecord,
-  AccountSubtype,
-  CostBasisMode,
-  HistoryCoverage,
-  SourcePriority,
-  TaxWrapper,
-  WealthAccountTreeItem,
-  WealthDataSource,
-  WealthOverviewResponse,
-  WealthPeriod,
+import {
+  resolvePrimaryDataSource,
+  type AccountKind,
+  type AccountRecord,
+  type AccountSourceKind,
+  type AccountSubtype,
+  type CostBasisMode,
+  type HistoryCoverage,
+  type LinkedWealthProvider,
+  type PrimaryDataSource,
+  type SourcePriority,
+  type TaxWrapper,
+  type WealthAccountTreeItem,
+  type WealthDataSource,
+  type WealthOverviewResponse,
+  type WealthPeriod,
 } from '@w2fu/shared';
 import type { WealthHistoryPointInput } from '../../api/client';
 import { formatCurrency } from '../../shared/formatters';
+import { formatPrimarySourceBadge } from '../accounts/account-helpers';
 
 export type WealthTreeGroupKey =
   'cash_taxable' | 'retirement_hsa' | 'real_estate_other' | 'credit_debt';
@@ -305,27 +310,27 @@ export function formatPeriodDeltaLabel(
 export function formatSourceBadge(
   sources: readonly WealthDataSource[],
   accountSourceKind?: string,
+  primarySource?: PrimaryDataSource,
+  balanceSourcePriority?: SourcePriority,
 ): {
   label: string;
-  color: 'default' | 'primary' | 'secondary' | 'info';
+  color: 'default' | 'primary' | 'secondary' | 'warning';
 } {
-  const hasSimplefin = sources.includes('simplefin');
-  const hasSnaptrade = sources.includes('snaptrade');
-  const hasManual = sources.includes('manual');
-
-  if (hasSimplefin && hasSnaptrade) {
-    return { label: 'Both', color: 'info' };
+  if (primarySource) {
+    return formatPrimarySourceBadge(primarySource);
   }
-  if (hasSnaptrade) {
-    return { label: 'SnapTrade', color: 'primary' };
-  }
-  if (hasSimplefin) {
-    return { label: 'SimpleFIN', color: 'secondary' };
-  }
-  if (hasManual || accountSourceKind === 'manual') {
-    return { label: 'Manual', color: 'default' };
-  }
-  return { label: 'Document', color: 'default' };
+  const linkedProviders = sources.filter(
+    (src): src is LinkedWealthProvider => src === 'simplefin' || src === 'snaptrade',
+  );
+  const resolved = resolvePrimaryDataSource(
+    {
+      source_kind: (accountSourceKind as AccountSourceKind | undefined) ?? 'manual',
+      balance_source_priority: balanceSourcePriority ?? 'snaptrade_first',
+    },
+    linkedProviders,
+    { hasWealthData: sources.length > 0 },
+  );
+  return formatPrimarySourceBadge(resolved);
 }
 
 function isValidIsoDate(raw: string): boolean {

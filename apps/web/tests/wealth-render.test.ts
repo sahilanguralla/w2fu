@@ -1045,7 +1045,9 @@ test('Wealth page renders Command Center, Accounts Tree, Account Detail routing,
   assert.equal(detailVal.hasDetailHeader, true);
   assert.match(String(detailVal.detailText), /Update Balance/);
   assert.match(String(detailVal.detailText), /Import History/);
-  assert.match(String(detailVal.detailText), /Settings/);
+  assert.match(String(detailVal.detailText), /Manage Account/);
+  assert.equal(String(detailVal.detailText).includes('Settings / Priority'), false);
+  assert.equal(String(detailVal.detailText).includes('Both'), false);
   // With +RSU ($150k) and -Tax ($20k) active, All Accounts button keeps household total ($1,330,000.00), not account 1 ($580,000.00)
   assert.match(String(detailVal.allAccountsText), /\$1,330,000\.00/);
 

@@ -193,11 +193,25 @@ test('formatPeriodDeltaLabel formats partial-history baseline labels accurately'
 });
 
 test('formatSourceBadge, formatNativeOrUsd, and formatDeltaPercent return expected labels', () => {
-  assert.equal(formatSourceBadge(['simplefin', 'snaptrade']).label, 'Both');
+  // Single active primary source — never "Both"
+  assert.equal(
+    formatSourceBadge(['simplefin', 'snaptrade'], 'snaptrade', undefined, 'snaptrade_first').label,
+    'SnapTrade',
+  );
+  assert.equal(
+    formatSourceBadge(['simplefin', 'snaptrade'], 'snaptrade', undefined, 'simplefin_first').label,
+    'SimpleFIN',
+  );
+  assert.equal(
+    formatSourceBadge(['simplefin', 'snaptrade'], 'snaptrade', undefined, 'manual_only').label,
+    'Manual',
+  );
   assert.equal(formatSourceBadge(['snaptrade']).label, 'SnapTrade');
   assert.equal(formatSourceBadge(['simplefin']).label, 'SimpleFIN');
   assert.equal(formatSourceBadge(['manual']).label, 'Manual');
   assert.equal(formatSourceBadge([], 'manual').label, 'Manual');
+  assert.equal(formatSourceBadge([], 'document').label, 'Tax Docs');
+  assert.equal(formatSourceBadge(['simplefin'], 'simplefin', 'manual').label, 'Manual');
 
   assert.equal(formatNativeOrUsd(123_456, 'USD'), '$1,234.56');
   assert.equal(formatNativeOrUsd(-123_456, 'USD'), '-$1,234.56');

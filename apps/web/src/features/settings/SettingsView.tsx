@@ -41,21 +41,17 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import type {
-  AccountRecord,
   CustomStateConfig,
   FilingStatus,
   LabelMappingRecord,
-  OwnerRole,
   PriorYearReturnRecord,
   StateCatalogEntry,
   TaxBracketPair,
   TaxConfig,
-  TaxWrapper,
   UiTheme,
 } from '@w2fu/shared';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  createAccount,
   getErrorMessage,
   getHouseholdSettings,
   getPriorYearReturn,
@@ -66,7 +62,6 @@ import {
   saveLabelMapping,
   savePriorYearReturn,
   saveTaxConfig,
-  updateAccount,
   updateHouseholdSettings,
 } from '../../api/client';
 import { useUiTheme } from '../../app/Providers';
@@ -78,34 +73,10 @@ import {
 } from '../../shared/components/UiPrimitives';
 import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
 import { UI_THEMES } from '../../theme';
+import AccountsManagementSection, {
+  type AccountsHubSummary,
+} from '../accounts/AccountsManagementSection';
 import IntegrationsSection, { type IntegrationsSummary } from './IntegrationsSection';
-
-const OWNER_OPTIONS: { value: OwnerRole; label: string }[] = [
-  { value: 'user', label: 'Primary (user)' },
-  { value: 'spouse', label: 'Spouse (spouse)' },
-  { value: 'joint', label: 'Joint' },
-];
-
-const WRAPPER_OPTIONS: { value: TaxWrapper; label: string }[] = [
-  { value: 'taxable', label: 'Taxable' },
-  { value: 'hsa', label: 'HSA (Fed-Exempt / CA-Taxable)' },
-  { value: 'tax_deferred_401k_ira', label: '401(k) / IRA (Tax-Deferred)' },
-  { value: 'roth', label: 'Roth' },
-  { value: '529', label: '529' },
-  { value: 'credit_card', label: 'Credit Card' },
-  { value: 'real_estate', label: 'Real Estate' },
-  { value: 'loan_mortgage', label: 'Mortgage / Loan' },
-  { value: 'other_asset', label: 'Other Asset' },
-  { value: 'other_liability', label: 'Other Liability' },
-];
-
-const WRAPPER_LABELS: Record<string, string> = Object.fromEntries(
-  WRAPPER_OPTIONS.map((opt) => [opt.value, opt.label]),
-);
-
-const OWNER_LABELS: Record<string, string> = Object.fromEntries(
-  OWNER_OPTIONS.map((opt) => [opt.value, opt.label]),
-);
 
 const COMMON_CATEGORIES = [
   'w2_box1_wages',
@@ -150,28 +121,8 @@ const SECTION_TABS: { id: SettingsSectionId; label: string }[] = [
   { id: 'prior', label: 'Prior-Year Return' },
   { id: 'config', label: 'Tax Brackets & Rules' },
   { id: 'mappings', label: 'Label Mappings' },
-  { id: 'integrations', label: 'Integrations' },
+  { id: 'integrations', label: 'Connections' },
 ];
-
-interface NewAccountDraft {
-  institution: string;
-  account_label: string;
-  account_last4: string;
-  owner: OwnerRole;
-  tax_wrapper: TaxWrapper;
-  plan_number: string;
-  notes: string;
-}
-
-const INITIAL_NEW_ACCOUNT: NewAccountDraft = {
-  institution: '',
-  account_label: '',
-  account_last4: '',
-  owner: 'joint',
-  tax_wrapper: 'taxable',
-  plan_number: '',
-  notes: '',
-};
 
 interface MappingFormState {
   institution: string;
@@ -193,13 +144,6 @@ const INITIAL_MAPPING_FORM: MappingFormState = {
   taxable_ny: false,
   taxable_fica: false,
   explanation: '',
-};
-
-type ExtendedAccount = AccountRecord & {
-  account_name?: string;
-  account_number_last4?: string;
-  account_mask?: string;
-  notes?: string;
 };
 
 type ExtendedTaxConfig = TaxConfig & {
@@ -351,23 +295,6 @@ function formatRatePercent(rateValue: string | number | null | undefined): strin
     return String(rateValue ?? '');
   }
   return `${(num * 100).toFixed(2).replace(/\.?0+$/, '')}%`;
-}
-
-function getAccountName(acct: ExtendedAccount): string {
-  return acct.account_label || acct.account_name || '';
-}
-
-function getAccountMaskDisplay(acct: ExtendedAccount): string {
-  const last4 = acct.account_last4 || acct.account_number_last4 || acct.account_mask || '';
-  if (!last4) {
-    return '—';
-  }
-  return last4.startsWith('*') ? last4 : `****${last4}`;
-}
-
-function getAccountNotes(acct: ExtendedAccount): string {
-  const rawNotes = acct.notes ?? acct.assumptions_json?.notes;
-  return typeof rawNotes === 'string' ? rawNotes : '';
 }
 
 interface DollarInputFieldProps {
@@ -587,6 +514,9 @@ export interface SettingsViewProps {
   section?: SettingsSectionId;
   activeSection?: SettingsSectionId;
   onSectionChange?: (section: SettingsSectionId) => void;
+  initialEditAccountId?: number | null;
+  onConsumedInitialEditAccount?: () => void;
+  onNavigateWealthAccount?: (accountId: number) => void;
   ownerLabels?: OwnerLabels;
   onConfigChanged?: () => void;
   onSettingsChanged?: () => void;
@@ -598,6 +528,9 @@ export default function SettingsView({
   section,
   activeSection: propActiveSection,
   onSectionChange,
+  initialEditAccountId = null,
+  onConsumedInitialEditAccount,
+  onNavigateWealthAccount,
   ownerLabels: propOwnerLabels,
   onConfigChanged,
   onSettingsChanged,
@@ -650,24 +583,10 @@ export default function SettingsView({
   const [loadingHousehold, setLoadingHousehold] = useState(true);
   const [savingHousehold, setSavingHousehold] = useState(false);
 
-  // 1. Account Registry state
-  const [accounts, setAccounts] = useState<ExtendedAccount[]>([]);
-  const [loadingAccounts, setLoadingAccounts] = useState(true);
-  const [newAccount, setNewAccount] = useState<NewAccountDraft>(INITIAL_NEW_ACCOUNT);
-  const [creatingAccount, setCreatingAccount] = useState(false);
-  const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
-  const [editAccountForm, setEditAccountForm] = useState<{
-    account_label: string;
-    owner: OwnerRole;
-    tax_wrapper: TaxWrapper;
-    notes: string;
-  }>({
-    account_label: '',
-    owner: 'joint',
-    tax_wrapper: 'taxable',
-    notes: '',
-  });
-  const [savingAccountId, setSavingAccountId] = useState<number | null>(null);
+  // 1. Accounts & Connections summary state (for sidebar badges)
+  const [activeAccountCount, setActiveAccountCount] = useState(0);
+  const [pendingReviewCount, setPendingReviewCount] = useState(0);
+  const [connectionCount, setConnectionCount] = useState<number | null>(null);
 
   // 2. Prior-Year Return state
   const [priorYear, setPriorYear] = useState(defaultPriorYear);
@@ -691,13 +610,21 @@ export default function SettingsView({
   const [mappingForm, setMappingForm] = useState<MappingFormState>(INITIAL_MAPPING_FORM);
   const [savingMapping, setSavingMapping] = useState(false);
 
-  // 5. Integrations summary state
-  const [integrationsSummary, setIntegrationsSummary] = useState<IntegrationsSummary | null>(null);
-
   const notifyChanged = useCallback(() => {
     onConfigChanged?.();
     onSettingsChanged?.();
   }, [onConfigChanged, onSettingsChanged]);
+
+  const handleAccountsSummaryChange = useCallback((summary: AccountsHubSummary) => {
+    setActiveAccountCount(summary.activeCount);
+    setPendingReviewCount(summary.pendingReviewCount);
+    setConnectionCount(summary.connectionCount);
+  }, []);
+
+  const handleIntegrationsSummaryChange = useCallback((summary: IntegrationsSummary) => {
+    setConnectionCount(summary.connectionCount);
+    setPendingReviewCount(summary.pendingReviewCount);
+  }, []);
 
   // Re-sync selected years when the global tax year changes (adjust state during render).
   const [syncedYears, setSyncedYears] = useState({ defaultPriorYear, effectiveTaxYear });
@@ -712,27 +639,18 @@ export default function SettingsView({
     }
   }
 
-  // Loaders set state only after awaiting (safe to call from effects);
-  // refresh* variants additionally show the loading indicator first.
-  const loadAccounts = useCallback(
+  const loadAccountCount = useCallback(
     (): Promise<void> =>
       listAccounts()
         .then((res) => {
-          setAccounts(Array.isArray(res?.accounts) ? res.accounts : []);
+          const list = Array.isArray(res?.accounts) ? res.accounts : [];
+          setActiveAccountCount(list.filter((a) => a.is_active).length);
         })
-        .catch((err: unknown) => {
-          setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to load accounts.') });
-        })
-        .finally(() => {
-          setLoadingAccounts(false);
+        .catch(() => {
+          // non-fatal sidebar count refresh
         }),
     [],
   );
-
-  const refreshAccounts = useCallback(async () => {
-    setLoadingAccounts(true);
-    await loadAccounts();
-  }, [loadAccounts]);
 
   const loadMappings = useCallback(
     (): Promise<void> =>
@@ -817,9 +735,9 @@ export default function SettingsView({
   useEffect(() => {
     // Loading flags start true, so the mount fetch uses the non-indicator loaders.
     loadHousehold();
-    loadAccounts();
+    loadAccountCount();
     loadMappings();
-  }, [loadHousehold, loadAccounts, loadMappings]);
+  }, [loadHousehold, loadAccountCount, loadMappings]);
 
   // Load Prior-Year Return when priorYear changes
   useEffect(() => {
@@ -877,93 +795,6 @@ export default function SettingsView({
       cancelled = true;
     };
   }, [cfgYear]);
-
-  // --- Handlers: Account Registry ---
-
-  async function handleCreateAccount(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const institution = newAccount.institution.trim();
-    const accountLabel = newAccount.account_label.trim();
-    if (!institution || !accountLabel) {
-      setBanner({ type: 'error', text: 'Institution and account name are required.' });
-      return;
-    }
-
-    setCreatingAccount(true);
-    setBanner(null);
-    try {
-      const notes = newAccount.notes.trim();
-      await createAccount({
-        institution,
-        account_label: accountLabel,
-        account_last4: newAccount.account_last4.trim(),
-        owner: newAccount.owner,
-        tax_wrapper: newAccount.tax_wrapper,
-        plan_number: newAccount.plan_number.trim(),
-        assumptions_json: notes ? { notes } : {},
-      });
-      setNewAccount(INITIAL_NEW_ACCOUNT);
-      await refreshAccounts();
-      notifyChanged();
-      setBanner({ type: 'success', text: `Saved account "${accountLabel}".` });
-    } catch (err: unknown) {
-      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to create account.') });
-    } finally {
-      setCreatingAccount(false);
-    }
-  }
-
-  function startEditingAccount(acct: ExtendedAccount) {
-    setEditingAccountId(acct.id);
-    setEditAccountForm({
-      account_label: getAccountName(acct),
-      owner: acct.owner || 'joint',
-      tax_wrapper: acct.tax_wrapper || 'taxable',
-      notes: getAccountNotes(acct),
-    });
-  }
-
-  function cancelEditingAccount() {
-    setEditingAccountId(null);
-  }
-
-  async function handleSaveAccountEdit(acct: ExtendedAccount) {
-    const trimmedLabel = editAccountForm.account_label.trim();
-    if (!trimmedLabel) {
-      setBanner({ type: 'error', text: 'Account name cannot be empty.' });
-      return;
-    }
-
-    setSavingAccountId(acct.id);
-    setBanner(null);
-    try {
-      const updatedAssumptions = {
-        ...(acct.assumptions_json && typeof acct.assumptions_json === 'object'
-          ? acct.assumptions_json
-          : {}),
-        notes: editAccountForm.notes.trim(),
-      };
-      const res = await updateAccount(acct.id, {
-        account_label: trimmedLabel,
-        owner: editAccountForm.owner,
-        tax_wrapper: editAccountForm.tax_wrapper,
-        assumptions_json: updatedAssumptions,
-      });
-      const updatedAcct = res?.account;
-      if (updatedAcct) {
-        setAccounts((prev) => prev.map((row) => (row.id === acct.id ? updatedAcct : row)));
-      } else {
-        await refreshAccounts();
-      }
-      setEditingAccountId(null);
-      notifyChanged();
-      setBanner({ type: 'success', text: `Updated account "${trimmedLabel}".` });
-    } catch (err: unknown) {
-      setBanner({ type: 'error', text: getErrorMessage(err, 'Failed to update account.') });
-    } finally {
-      setSavingAccountId(null);
-    }
-  }
 
   // --- Handlers: Prior-Year Return ---
 
@@ -1161,17 +992,14 @@ export default function SettingsView({
     household: `${householdForm.filingStatus.toUpperCase()} · ${
       activeStates.length > 0 ? activeStates.join(', ') : 'Auto-Detect'
     }`,
-    accounts: `${accounts.length} linked`,
+    accounts: `${activeAccountCount} active${
+      pendingReviewCount > 0 ? ` · ${pendingReviewCount} review` : ''
+    }`,
     prior: priorForm.confirmed ? `${priorYear} Confirmed` : `${priorYear} Unconfirmed`,
     config: `${cfgYear} rules`,
     mappings: `${labelMappings.length} rule${labelMappings.length === 1 ? '' : 's'}`,
-    integrations: integrationsSummary
-      ? `${integrationsSummary.connectionCount} connected${
-          integrationsSummary.pendingReviewCount > 0
-            ? ` · ${integrationsSummary.pendingReviewCount} review`
-            : ''
-        }`
-      : 'SimpleFIN & SnapTrade',
+    integrations:
+      connectionCount !== null ? `${connectionCount} connected` : 'SimpleFIN & SnapTrade',
   };
 
   const uncertainFields = Array.isArray(rawTaxConfig?.uncertain_fields)
@@ -1997,331 +1825,24 @@ export default function SettingsView({
             </Stack>
           ) : null}
 
-          {/* 1. Account Registry */}
+          {/* 1. Unified Accounts Management */}
           {showSection('accounts') ? (
-            <Stack component="section" spacing={2.5} aria-labelledby="settings-accounts-heading">
-              <SectionHeader kicker="accounts" title={`1. Account Registry (${accounts.length})`} />
-
-              <Alert severity="info">
-                <strong>Tax wrapper treatment:</strong> <strong>Taxable</strong> accounts feed
-                Federal &amp; State investment income. <strong>HSA</strong> accounts are{' '}
-                <strong>Federal-exempt / California-taxable</strong> (CA non-conformity).{' '}
-                <strong>401(k)/IRA</strong>, <strong>Roth</strong>, <strong>529</strong>, and{' '}
-                <strong>Credit Card</strong> accounts are excluded from current-year taxable income.
-              </Alert>
-
-              <Card>
-                <CardHeader
-                  title={
-                    <Typography id="settings-accounts-heading" variant="subtitle1">
-                      Registered Accounts
-                    </Typography>
-                  }
-                  sx={{ pb: 1 }}
-                />
-                <Divider />
-                <ResponsiveTableBox>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Institution</TableCell>
-                        <TableCell>Account Name</TableCell>
-                        <TableCell>Mask / Last 4</TableCell>
-                        <TableCell>Owner</TableCell>
-                        <TableCell>Tax Wrapper</TableCell>
-                        <TableCell>Plan #</TableCell>
-                        <TableCell>Notes</TableCell>
-                        <TableCell align="right">Actions</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {loadingAccounts ? (
-                        <TableRow>
-                          <TableCell colSpan={8}>Loading accounts...</TableCell>
-                        </TableRow>
-                      ) : accounts.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={8}>
-                            No accounts registered yet. Add one below.
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        accounts.map((acct) => {
-                          const isEditing = editingAccountId === acct.id;
-                          const isSaving = savingAccountId === acct.id;
-                          return (
-                            <TableRow key={acct.id}>
-                              <TableCell>{acct.institution}</TableCell>
-                              <TableCell sx={{ minWidth: 160 }}>
-                                {isEditing ? (
-                                  <TextField
-                                    fullWidth
-                                    aria-label="Edit account name"
-                                    value={editAccountForm.account_label}
-                                    onChange={(e) =>
-                                      setEditAccountForm((prev) => ({
-                                        ...prev,
-                                        account_label: e.target.value,
-                                      }))
-                                    }
-                                    disabled={isSaving}
-                                  />
-                                ) : (
-                                  getAccountName(acct)
-                                )}
-                              </TableCell>
-                              <TableCell className="mono-value">
-                                {getAccountMaskDisplay(acct)}
-                              </TableCell>
-                              <TableCell sx={{ minWidth: 150 }}>
-                                {isEditing ? (
-                                  <Select
-                                    fullWidth
-                                    aria-label="Edit account owner"
-                                    value={editAccountForm.owner}
-                                    onChange={(e) =>
-                                      setEditAccountForm((prev) => ({
-                                        ...prev,
-                                        owner: e.target.value,
-                                      }))
-                                    }
-                                    disabled={isSaving}
-                                  >
-                                    {OWNER_OPTIONS.map((opt) => (
-                                      <MenuItem key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </MenuItem>
-                                    ))}
-                                  </Select>
-                                ) : (
-                                  <StatusChip label={OWNER_LABELS[acct.owner] || acct.owner} />
-                                )}
-                              </TableCell>
-                              <TableCell sx={{ minWidth: 190 }}>
-                                {isEditing ? (
-                                  <Select
-                                    fullWidth
-                                    aria-label="Edit tax wrapper"
-                                    value={editAccountForm.tax_wrapper}
-                                    onChange={(e) =>
-                                      setEditAccountForm((prev) => ({
-                                        ...prev,
-                                        tax_wrapper: e.target.value,
-                                      }))
-                                    }
-                                    disabled={isSaving}
-                                  >
-                                    {WRAPPER_OPTIONS.map((opt) => (
-                                      <MenuItem key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </MenuItem>
-                                    ))}
-                                  </Select>
-                                ) : (
-                                  <StatusChip
-                                    label={WRAPPER_LABELS[acct.tax_wrapper] || acct.tax_wrapper}
-                                    color="primary"
-                                  />
-                                )}
-                              </TableCell>
-                              <TableCell className="mono-value">
-                                {acct.plan_number || '—'}
-                              </TableCell>
-                              <TableCell sx={{ minWidth: 160 }}>
-                                {isEditing ? (
-                                  <TextField
-                                    fullWidth
-                                    aria-label="Edit account notes"
-                                    value={editAccountForm.notes}
-                                    onChange={(e) =>
-                                      setEditAccountForm((prev) => ({
-                                        ...prev,
-                                        notes: e.target.value,
-                                      }))
-                                    }
-                                    disabled={isSaving}
-                                  />
-                                ) : (
-                                  getAccountNotes(acct) || '—'
-                                )}
-                              </TableCell>
-                              <TableCell align="right">
-                                {isEditing ? (
-                                  <Stack
-                                    direction="row"
-                                    spacing={1}
-                                    sx={{ justifyContent: 'flex-end' }}
-                                  >
-                                    <Button
-                                      type="button"
-                                      size="small"
-                                      variant="contained"
-                                      onClick={() => handleSaveAccountEdit(acct)}
-                                      disabled={isSaving}
-                                    >
-                                      {isSaving ? 'Saving...' : 'Save'}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="small"
-                                      variant="text"
-                                      onClick={cancelEditingAccount}
-                                      disabled={isSaving}
-                                    >
-                                      Cancel
-                                    </Button>
-                                  </Stack>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    size="small"
-                                    variant="outlined"
-                                    onClick={() => startEditingAccount(acct)}
-                                  >
-                                    Edit
-                                  </Button>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })
-                      )}
-                    </TableBody>
-                  </Table>
-                </ResponsiveTableBox>
-              </Card>
-
-              <Accordion variant="outlined" disableGutters defaultExpanded={false}>
-                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    + Add Account
-                  </Typography>
-                </AccordionSummary>
-                <AccordionDetails>
-                  <Box component="form" onSubmit={handleCreateAccount} noValidate>
-                    <Stack spacing={2}>
-                      <Box
-                        sx={{
-                          display: 'grid',
-                          gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
-                          gap: 2,
-                        }}
-                      >
-                        <TextField
-                          id="acct-institution"
-                          label="Institution"
-                          fullWidth
-                          placeholder="e.g. Fidelity, Bank of America"
-                          value={newAccount.institution}
-                          onChange={(e) =>
-                            setNewAccount((prev) => ({ ...prev, institution: e.target.value }))
-                          }
-                          disabled={creatingAccount}
-                        />
-                        <TextField
-                          id="acct-name"
-                          label="Account Name"
-                          fullWidth
-                          placeholder="e.g. Individual Brokerage"
-                          value={newAccount.account_label}
-                          onChange={(e) =>
-                            setNewAccount((prev) => ({ ...prev, account_label: e.target.value }))
-                          }
-                          disabled={creatingAccount}
-                        />
-                        <TextField
-                          id="acct-last4"
-                          label="Last 4 / Mask"
-                          fullWidth
-                          placeholder="e.g. 1234"
-                          value={newAccount.account_last4}
-                          onChange={(e) =>
-                            setNewAccount((prev) => ({ ...prev, account_last4: e.target.value }))
-                          }
-                          disabled={creatingAccount}
-                          slotProps={{ htmlInput: { maxLength: 12 } }}
-                        />
-                        <FormControl fullWidth disabled={creatingAccount}>
-                          <InputLabel id="acct-owner-label">Owner</InputLabel>
-                          <Select
-                            labelId="acct-owner-label"
-                            id="acct-owner"
-                            label="Owner"
-                            value={newAccount.owner}
-                            onChange={(e) =>
-                              setNewAccount((prev) => ({
-                                ...prev,
-                                owner: e.target.value,
-                              }))
-                            }
-                          >
-                            {OWNER_OPTIONS.map((opt) => (
-                              <MenuItem key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </MenuItem>
-                            ))}
-                          </Select>
-                        </FormControl>
-                        <FormControl fullWidth disabled={creatingAccount}>
-                          <InputLabel id="acct-wrapper-label">Tax Wrapper</InputLabel>
-                          <Select
-                            labelId="acct-wrapper-label"
-                            id="acct-wrapper"
-                            label="Tax Wrapper"
-                            value={newAccount.tax_wrapper}
-                            onChange={(e) =>
-                              setNewAccount((prev) => ({
-                                ...prev,
-                                tax_wrapper: e.target.value,
-                              }))
-                            }
-                          >
-                            {WRAPPER_OPTIONS.map((opt) => (
-                              <MenuItem key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </MenuItem>
-                            ))}
-                          </Select>
-                        </FormControl>
-                        <TextField
-                          id="acct-plan"
-                          label="Plan Number (optional)"
-                          fullWidth
-                          placeholder="e.g. PLAN-001"
-                          value={newAccount.plan_number}
-                          onChange={(e) =>
-                            setNewAccount((prev) => ({ ...prev, plan_number: e.target.value }))
-                          }
-                          disabled={creatingAccount}
-                          slotProps={{ htmlInput: { maxLength: 24 } }}
-                        />
-                      </Box>
-                      <TextField
-                        id="acct-notes"
-                        label="Notes (optional)"
-                        fullWidth
-                        placeholder="Optional tax assumptions or account notes"
-                        value={newAccount.notes}
-                        onChange={(e) =>
-                          setNewAccount((prev) => ({ ...prev, notes: e.target.value }))
-                        }
-                        disabled={creatingAccount}
-                      />
-                      <Box>
-                        <Button
-                          type="submit"
-                          variant="contained"
-                          startIcon={<AddIcon />}
-                          disabled={creatingAccount}
-                        >
-                          {creatingAccount ? 'Adding Account...' : 'Add Account'}
-                        </Button>
-                      </Box>
-                    </Stack>
-                  </Box>
-                </AccordionDetails>
-              </Accordion>
-            </Stack>
+            <AccountsManagementSection
+              ownerLabels={{
+                user: householdForm.userDisplayName || propOwnerLabels?.user || 'Primary',
+                spouse: householdForm.spouseDisplayName || propOwnerLabels?.spouse || 'Spouse',
+                joint: householdForm.jointDisplayName || propOwnerLabels?.joint || 'Joint',
+              }}
+              initialEditAccountId={initialEditAccountId}
+              onConsumedInitialEditAccount={onConsumedInitialEditAccount}
+              onNavigateConnections={() => selectSection('integrations')}
+              onNavigateWealthAccount={onNavigateWealthAccount}
+              onAccountsChanged={async () => {
+                await loadAccountCount();
+                notifyChanged();
+              }}
+              onSummaryChange={handleAccountsSummaryChange}
+            />
           ) : null}
 
           {/* 2. Prior-Year Return (Safe Harbor Basis) */}
@@ -3036,7 +2557,7 @@ export default function SettingsView({
             </Stack>
           ) : null}
 
-          {/* 5. Wealth Integrations & Account Linking */}
+          {/* 5. Provider Connections (SimpleFIN & SnapTrade) */}
           {showSection('integrations') ? (
             <IntegrationsSection
               ownerLabels={{
@@ -3044,12 +2565,12 @@ export default function SettingsView({
                 spouse: householdForm.spouseDisplayName || propOwnerLabels?.spouse || 'Spouse',
                 joint: householdForm.jointDisplayName || propOwnerLabels?.joint || 'Joint',
               }}
-              accounts={accounts}
+              onNavigateAccounts={() => selectSection('accounts')}
               onAccountsChanged={async () => {
-                await refreshAccounts();
+                await loadAccountCount();
                 notifyChanged();
               }}
-              onSummaryChange={setIntegrationsSummary}
+              onSummaryChange={handleIntegrationsSummaryChange}
             />
           ) : null}
         </Box>
