@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/sahilanguralla/w2fu/compare/v0.13.0...v0.14.0) (2026-12-30)
+
+
+### Features
+
+* **wealth:** Shareworks RSU handling, accessible wealth strip, 4-year projection, and resilient SimpleFIN sync ([#38](https://github.com/sahilanguralla/w2fu/issues/38)) ([6c98a40](https://github.com/sahilanguralla/w2fu/commit/6c98a4084dcee90de7d59e2b6e6647ea2e85462d9f4b62cdfcfd4286b0fff1d1))
+
 ## [0.13.0](https://github.com/sahilanguralla/w2fu/compare/v0.12.1...v0.13.0) (2026-12-30)
 
 
