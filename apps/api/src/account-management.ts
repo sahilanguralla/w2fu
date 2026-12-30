@@ -196,7 +196,8 @@ export async function applyPostAccountUpdateEffects(
   const ownerEdited = updated.owner !== existing.owner;
   const classificationEdited =
     updated.account_subtype !== existing.account_subtype ||
-    (updated.rsu_balance_mode ?? 'full_balance') !== (existing.rsu_balance_mode ?? 'full_balance') ||
+    (updated.rsu_balance_mode ?? 'full_balance') !==
+      (existing.rsu_balance_mode ?? 'full_balance') ||
     (updated.include_in_net_worth ?? true) !== (existing.include_in_net_worth ?? true);
 
   if (ownerEdited || classificationEdited) {
