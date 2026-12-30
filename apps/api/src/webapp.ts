@@ -12,6 +12,7 @@ import type {
   StockPriceServicePort,
   SyncServicePort,
   WealthAnalyticsServicePort,
+  WealthProjectionServicePort,
   WealthSyncServicePort,
 } from '@w2fu/shared';
 import type { ActiveSessionRecord, DatabasePort } from './types/db.js';
@@ -64,6 +65,7 @@ import { TaxSummaryService } from './tax-summary-service.js';
 import { SimpleFinClient } from './wealth/simplefin-client.js';
 import { SnapTradeClient } from './wealth/snaptrade-client.js';
 import { WealthAnalyticsService } from './wealth/wealth-analytics-service.js';
+import { WealthProjectionService } from './wealth/wealth-projection-service.js';
 import { WealthSyncService } from './wealth/wealth-sync-service.js';
 
 const ALLOWED_METHODS = new Set<string>(['GET', 'POST']);
@@ -142,6 +144,8 @@ const ROUTE_ALLOWED_METHODS: { pattern: RegExp; methods: ReadonlySet<string> }[]
   { pattern: /^\/api\/wealth\/connections\/[^/]+\/delete$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/wealth\/provider-accounts\/[^/]+\/link$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/wealth\/sync$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/wealth\/sync\/status$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/wealth\/projection$/, methods: new Set(['GET']) },
   ...SPA_ROUTE_PATTERNS.map((pattern) => ({ pattern, methods: new Set(['GET']) })),
   { pattern: /^\/favicon\.ico$/, methods: new Set(['GET']) },
   { pattern: /^\/static\/.*$/, methods: new Set(['GET']) },
@@ -244,6 +248,7 @@ export interface CreateAppOptions {
   stockPriceService?: StockPriceServicePort;
   wealthSyncService?: WealthSyncServicePort;
   wealthAnalyticsService?: WealthAnalyticsServicePort;
+  wealthProjectionService?: WealthProjectionServicePort;
   logError?: (msg: string) => void;
 }
 
@@ -296,6 +301,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
   const simpleFinClient = new SimpleFinClient({
     allowedHosts: opts.config.simplefinAllowedHosts ?? [...DEFAULT_SIMPLEFIN_ALLOWED_HOSTS],
     allowHttpForTests: allowHttpWealthForTests,
+    timeoutMs: opts.config.simplefinTimeoutMs,
   });
   const snapTradeClient =
     opts.config.snaptradeClientId && opts.config.snaptradeConsumerKey
@@ -316,6 +322,9 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
       wealthSyncEnabled: opts.config.wealthSyncEnabled ?? true,
       snaptradeConsumerKeyForRedaction: opts.config.snaptradeConsumerKey ?? null,
       simplefinSyncIntervalSeconds: opts.config.simplefinSyncIntervalSeconds,
+      simplefinTimeoutMs: opts.config.simplefinTimeoutMs,
+      simplefinInitialLookbackDays: opts.config.simplefinInitialLookbackDays,
+      simplefinIncrementalLookbackDays: opts.config.simplefinIncrementalLookbackDays,
       snaptradeSyncIntervalSeconds: opts.config.snaptradeSyncIntervalSeconds,
     });
   const wealthAnalyticsService =
@@ -324,6 +333,16 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
       db: opts.db,
       stockPriceService,
       taxSummaryService,
+    });
+  const wealthProjectionService =
+    opts.wealthProjectionService ??
+    new WealthProjectionService({
+      db: opts.db,
+      stockPriceService,
+      wealthAnalyticsService:
+        wealthAnalyticsService instanceof WealthAnalyticsService
+          ? wealthAnalyticsService
+          : undefined,
     });
 
   const ctx: AppContext = {
@@ -343,6 +362,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
     stockPriceService,
     wealthSyncService,
     wealthAnalyticsService,
+    wealthProjectionService,
     pdfCache: opts.pdfCache,
     nextcloudClient: opts.nextcloudClient,
     staticRoot: resolvedStaticRoot,

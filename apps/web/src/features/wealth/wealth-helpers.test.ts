@@ -5,9 +5,12 @@ import {
   formatDeltaPercent,
   formatNativeOrUsd,
   formatPeriodDeltaLabel,
+  formatRsuBalanceModeLabel,
   formatSourceBadge,
   getCostBasisModeOptions,
   groupWealthAccounts,
+  isAccountInWealthScope,
+  isEquityPlanLikeAccount,
   parseBalanceHistoryCsv,
   resolveAllAccountsSummary,
   resolveInitialCostBasisMode,
@@ -63,7 +66,7 @@ function makeTreeItem(
   };
 }
 
-test('groupWealthAccounts buckets accounts into the 4 tree sections and excludes non-USD / excluded accounts from USD group totals', () => {
+test('groupWealthAccounts buckets accounts into the 5 tree sections including equity_comp and excludes non-USD / excluded accounts from USD group totals', () => {
   const items: WealthAccountTreeItem[] = [
     makeTreeItem(1, 2_500_000, 50_000, {
       account_label: 'Checking',
@@ -92,6 +95,21 @@ test('groupWealthAccounts buckets accounts into the 4 tree sections and excludes
       account_label: 'HSA',
       tax_wrapper: 'hsa',
       account_subtype: 'hsa',
+    }),
+    makeTreeItem(10, 4_000_000, 100_000, {
+      institution: 'Morgan Stanley at Work',
+      account_label: 'Shareworks Vested Shares',
+      tax_wrapper: 'taxable',
+      account_subtype: 'equity_plan',
+      rsu_balance_mode: 'available_only',
+    }),
+    makeTreeItem(11, 25_000_000, 0, {
+      institution: 'Shareworks',
+      account_label: 'Unvested RSUs',
+      tax_wrapper: 'taxable',
+      account_subtype: 'rsu_vesting',
+      rsu_balance_mode: 'exclude_unvested',
+      include_in_net_worth: false,
     }),
     makeTreeItem(6, 120_000_000, 0, {
       account_label: 'Primary Home',
@@ -125,14 +143,15 @@ test('groupWealthAccounts buckets accounts into the 4 tree sections and excludes
       { key: 'cash_taxable', label: 'Cash & Taxable' },
       { key: 'retirement_hsa', label: 'Retirement & HSA' },
       { key: 'real_estate_other', label: 'Real Estate & Other Assets' },
+      { key: 'equity_comp', label: 'Equity Comp & Unvested' },
       { key: 'credit_debt', label: 'Credit Cards & Debt' },
     ],
   );
 
-  // Cash & Taxable: includes Checking ($25k) + Brokerage ($100k); CAD ($50k) kept in items but excluded from total
-  assert.equal(groups[0]?.items.length, 3);
-  assert.equal(groups[0]?.total_cents, 12_500_000);
-  assert.equal(groups[0]?.delta_cents, 250_000);
+  // Cash & Taxable: includes Checking ($25k) + Brokerage ($100k) + vested Shareworks ($40k); CAD ($50k) kept in items but excluded from total
+  assert.equal(groups[0]?.items.length, 4);
+  assert.equal(groups[0]?.total_cents, 16_500_000);
+  assert.equal(groups[0]?.delta_cents, 350_000);
 
   // Retirement & HSA: 401(k) + HSA
   assert.equal(groups[1]?.items.length, 2);
@@ -144,10 +163,49 @@ test('groupWealthAccounts buckets accounts into the 4 tree sections and excludes
   assert.equal(groups[2]?.total_cents, 120_000_000);
   assert.equal(groups[2]?.delta_cents, 0);
 
+  // Equity Comp & Unvested: Unvested RSUs shown, excluded from total
+  assert.equal(groups[3]?.items.length, 1);
+  assert.equal(groups[3]?.total_cents, 0);
+  assert.equal(groups[3]?.delta_cents, null);
+
   // Credit Cards & Debt: Mortgage + Sapphire Reserve
-  assert.equal(groups[3]?.items.length, 2);
-  assert.equal(groups[3]?.total_cents, -80_250_000);
-  assert.equal(groups[3]?.delta_cents, 90_000);
+  assert.equal(groups[4]?.items.length, 2);
+  assert.equal(groups[4]?.total_cents, -80_250_000);
+  assert.equal(groups[4]?.delta_cents, 90_000);
+});
+
+test('isAccountInWealthScope, isEquityPlanLikeAccount, and formatRsuBalanceModeLabel classify scopes and equity plans', () => {
+  const checking = makeAccount(1, { tax_wrapper: 'taxable', account_subtype: 'checking' });
+  const ira = makeAccount(2, {
+    tax_wrapper: 'tax_deferred_401k_ira',
+    account_subtype: 'retirement',
+  });
+  const home = makeAccount(3, { tax_wrapper: 'real_estate', account_subtype: 'real_estate' });
+  const card = makeAccount(4, {
+    tax_wrapper: 'credit_card',
+    account_subtype: 'credit_card',
+    account_kind: 'liability',
+  });
+  const unvested = makeAccount(5, {
+    institution: 'Shareworks',
+    account_label: 'Unvested RSUs',
+    account_subtype: 'rsu_vesting',
+    include_in_net_worth: false,
+  });
+
+  assert.equal(isAccountInWealthScope(checking, 'accessible', true), true);
+  assert.equal(isAccountInWealthScope(ira, 'accessible', true), false);
+  assert.equal(isAccountInWealthScope(ira, 'retirement', true), true);
+  assert.equal(isAccountInWealthScope(home, 'retirement', true), true);
+  assert.equal(isAccountInWealthScope(card, 'accessible', true), true);
+  assert.equal(isAccountInWealthScope(card, 'accessible', false), false);
+  assert.equal(isAccountInWealthScope(card, 'retirement', false), true);
+  assert.equal(isAccountInWealthScope(unvested, 'accessible', true), false);
+
+  assert.equal(isEquityPlanLikeAccount(unvested), true);
+  assert.equal(isEquityPlanLikeAccount(checking), false);
+  assert.equal(formatRsuBalanceModeLabel('available_only'), 'Vested Only');
+  assert.equal(formatRsuBalanceModeLabel('exclude_unvested'), 'Unvested Excluded');
 });
 
 test('parseBalanceHistoryCsv parses YYYY-MM-DD,amount lines with headers, currency symbols, negatives, and reports invalid rows', () => {

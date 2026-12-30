@@ -5,6 +5,7 @@ import type {
   AccountSubtype,
   DocumentRecord,
   OwnerRole,
+  RsuBalanceMode,
   RsuGrantRecord,
   SourcePriority,
   TaxWrapper,
@@ -13,6 +14,7 @@ import {
   ALLOWED_ACCOUNT_KINDS,
   ALLOWED_ACCOUNT_SUBTYPES,
   ALLOWED_OWNERS,
+  ALLOWED_RSU_BALANCE_MODES,
   ALLOWED_WRAPPERS,
   applyPostAccountUpdateEffects,
   buildAccountManagementSummaries,
@@ -165,6 +167,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
 
       let accountKind: AccountKind;
       let accountSubtype: AccountSubtype;
+      let rsuBalanceMode: RsuBalanceMode = 'full_balance';
       let currency: string;
       let includeInNetWorth = true;
       let initialBalanceCents: number | null = null;
@@ -189,6 +192,16 @@ export function createSettingsRouter(ctx: AppContext): Router {
           accountSubtype = subtypeStr as AccountSubtype;
         } else {
           accountSubtype = inferDefaultAccountSubtype(taxWrapper);
+        }
+
+        if (payload.rsu_balance_mode !== undefined && payload.rsu_balance_mode !== null) {
+          const modeStr = String(payload.rsu_balance_mode).trim();
+          if (!ALLOWED_RSU_BALANCE_MODES.has(modeStr as RsuBalanceMode)) {
+            throw new Error('Invalid rsu_balance_mode');
+          }
+          rsuBalanceMode = modeStr as RsuBalanceMode;
+        } else if (accountSubtype === 'rsu_vesting') {
+          rsuBalanceMode = 'exclude_unvested';
         }
 
         currency = parseAccountCurrency(payload.currency, 'USD');
@@ -286,6 +299,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
         assumptions_json: assumptions,
         account_kind: accountKind,
         account_subtype: accountSubtype,
+        rsu_balance_mode: rsuBalanceMode,
         source_kind: 'manual',
         include_in_net_worth: includeInNetWorth,
         currency,
@@ -333,6 +347,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
       let planNumber: string | null = null;
       let accountKind: AccountKind | null = null;
       let accountSubtype: AccountSubtype | null = null;
+      let rsuBalanceMode: RsuBalanceMode | null = null;
       let includeInNetWorth: boolean | null = null;
       let nextAssumptions: Record<string, unknown> | null = null;
       let lockstepPriority: SourcePriority | null = null;
@@ -389,11 +404,21 @@ export function createSettingsRouter(ctx: AppContext): Router {
           }
           accountSubtype = subtypeStr as AccountSubtype;
         }
+        if (payload.rsu_balance_mode !== undefined && payload.rsu_balance_mode !== null) {
+          const modeStr = String(payload.rsu_balance_mode).trim();
+          if (!ALLOWED_RSU_BALANCE_MODES.has(modeStr as RsuBalanceMode)) {
+            throw new Error('Invalid rsu_balance_mode');
+          }
+          rsuBalanceMode = modeStr as RsuBalanceMode;
+        }
         if (payload.include_in_net_worth !== undefined && payload.include_in_net_worth !== null) {
           if (typeof payload.include_in_net_worth !== 'boolean') {
             throw new Error('include_in_net_worth must be a boolean');
           }
           includeInNetWorth = payload.include_in_net_worth;
+        }
+        if (rsuBalanceMode === 'exclude_unvested' && includeInNetWorth === null) {
+          includeInNetWorth = false;
         }
         if (payload.assumptions_json !== undefined && payload.assumptions_json !== null) {
           if (
@@ -442,6 +467,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
           is_active: typeof payload.is_active === 'boolean' ? payload.is_active : null,
           account_kind: accountKind,
           account_subtype: accountSubtype,
+          rsu_balance_mode: rsuBalanceMode,
           include_in_net_worth: includeInNetWorth,
           balance_source_priority: lockstepPriority,
           holdings_source_priority: lockstepPriority,

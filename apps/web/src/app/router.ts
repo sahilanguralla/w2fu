@@ -1,11 +1,13 @@
 export type AppTab = 'dashboard' | 'wealth' | 'documents' | 'rsu' | 'planner' | 'settings';
 export type OverviewSubTab = 'summary' | 'quarterly' | 'waterfall';
+export type WealthSubTab = 'overview' | 'projection';
 export type SettingsSectionId =
   'household' | 'accounts' | 'prior' | 'config' | 'mappings' | 'integrations';
 
 export interface AppRouteState {
   tab: AppTab;
   overviewSubTab: OverviewSubTab;
+  wealthSubTab: WealthSubTab;
   settingsSection: SettingsSectionId;
   documentId: string | null;
   wealthAccountId: number | null;
@@ -34,6 +36,7 @@ function parsePositiveAccountId(raw: string | undefined): number | null {
 export const DEFAULT_ROUTE_STATE: AppRouteState = {
   tab: 'dashboard',
   overviewSubTab: 'summary',
+  wealthSubTab: 'overview',
   settingsSection: 'household',
   documentId: null,
   wealthAccountId: null,
@@ -65,10 +68,19 @@ export function parseAppRoute(pathname: string): AppRouteState {
   }
 
   if (head === 'wealth') {
+    if (second === 'projection') {
+      return {
+        ...DEFAULT_ROUTE_STATE,
+        tab: 'wealth',
+        wealthSubTab: 'projection',
+        wealthAccountId: null,
+      };
+    }
     const wealthAccountId = second === 'accounts' ? parsePositiveAccountId(segments[2]) : null;
     return {
       ...DEFAULT_ROUTE_STATE,
       tab: 'wealth',
+      wealthSubTab: 'overview',
       wealthAccountId,
     };
   }
@@ -131,6 +143,9 @@ export function buildAppRoutePath(route: Partial<AppRouteState>): string {
     return `/overview/${subTab}`;
   }
   if (tab === 'wealth') {
+    if (route.wealthSubTab === 'projection') {
+      return '/wealth/projection';
+    }
     if (
       typeof route.wealthAccountId === 'number' &&
       Number.isSafeInteger(route.wealthAccountId) &&

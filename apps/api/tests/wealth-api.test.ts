@@ -1210,4 +1210,119 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
     }
     assert.equal(loopAborted, true);
   });
+
+  it('supports async sync 202 + /api/wealth/sync/status, rsu_balance_mode, wealth_scope, and /api/wealth/projection', async () => {
+    const h = await createWealthHarness();
+    try {
+      const csrf = await h.login();
+
+      // 1. Create a manual Shareworks equity_plan account and update rsu_balance_mode via wealth-settings
+      const createRes = await h.client.post('/api/wealth/accounts/manual', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          institution: 'Shareworks',
+          account_label: 'Shareworks Plan',
+          owner: 'user',
+          tax_wrapper: 'taxable',
+          account_subtype: 'equity_plan',
+          initial_balance_cents: 10_000_000,
+        },
+      });
+      assert.equal(createRes.status, 200);
+      const { account: createdAcct } = await createRes.json<{ account: { id: number } }>();
+      const acctId = createdAcct.id;
+
+      const settingsRes = await h.client.post(`/api/wealth/accounts/${acctId}/wealth-settings`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {
+          account_subtype: 'rsu_vesting',
+          rsu_balance_mode: 'exclude_unvested',
+        },
+      });
+      assert.equal(settingsRes.status, 200);
+      const { account: updatedAcct } = await settingsRes.json<{
+        account: {
+          account_subtype: string;
+          rsu_balance_mode: string;
+          include_in_net_worth: boolean;
+        };
+      }>();
+      assert.equal(updatedAcct.account_subtype, 'rsu_vesting');
+      assert.equal(updatedAcct.rsu_balance_mode, 'exclude_unvested');
+      assert.equal(updatedAcct.include_in_net_worth, false);
+
+      // Invalid rsu_balance_mode -> 400
+      const badModeRes = await h.client.post(`/api/wealth/accounts/${acctId}/wealth-settings`, {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { rsu_balance_mode: 'invalid_mode' },
+      });
+      assert.equal(badModeRes.status, 400);
+
+      // 2. GET /api/wealth/overview?wealth_scope=accessible&deduct_cards_from_accessible=0
+      const ovRes = await h.client.get(
+        '/api/wealth/overview?wealth_scope=accessible&deduct_cards_from_accessible=0',
+      );
+      assert.equal(ovRes.status, 200);
+      const ovJson = await ovRes.json<{
+        wealth_scope: string;
+        deduct_cards_from_accessible: boolean;
+        wealth_buckets: { total: unknown; accessible: unknown; retirement_long_term: unknown };
+      }>();
+      assert.equal(ovJson.wealth_scope, 'accessible');
+      assert.equal(ovJson.deduct_cards_from_accessible, false);
+      assert.ok(ovJson.wealth_buckets.accessible);
+
+      const badScopeRes = await h.client.get('/api/wealth/overview?wealth_scope=bogus');
+      assert.equal(badScopeRes.status, 400);
+
+      // 3. GET /api/wealth/projection & validation
+      const projRes = await h.client.get(
+        '/api/wealth/projection?horizon_years=4&expected_annual_return_pct=7&expense_mode=custom&monthly_expense_cents=500000',
+      );
+      assert.equal(projRes.status, 200);
+      const projJson = await projRes.json<{
+        horizon_years: number;
+        points: unknown[];
+        assumptions: { expense_mode: string; monthly_expense_cents: number };
+      }>();
+      assert.equal(projJson.horizon_years, 4);
+      assert.equal(projJson.points.length, 5);
+      assert.equal(projJson.assumptions.expense_mode, 'custom');
+      assert.equal(projJson.assumptions.monthly_expense_cents, 500_000);
+
+      const badProjRes = await h.client.get('/api/wealth/projection?horizon_years=99');
+      assert.equal(badProjRes.status, 400);
+
+      const methodProjRes = await h.client.post('/api/wealth/projection', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: {},
+      });
+      assert.equal(methodProjRes.status, 405);
+
+      // 4. Async sync -> 202 + GET /api/wealth/sync/status
+      const asyncSyncRes = await h.client.post('/api/wealth/sync', {
+        headers: { 'X-CSRF-Token': csrf },
+        json: { async: true },
+      });
+      assert.equal(asyncSyncRes.status, 202);
+      const { job_id: jobId } = await asyncSyncRes.json<{ job_id: string }>();
+      assert.ok(jobId);
+
+      const statusRes = await h.client.get(
+        `/api/wealth/sync/status?job_id=${encodeURIComponent(jobId)}`,
+      );
+      assert.equal(statusRes.status, 200);
+      const statusJson = await statusRes.json<{ job: { job_id: string } | null }>();
+      assert.equal(statusJson.job?.job_id, jobId);
+
+      const badStatusRes = await h.client.get('/api/wealth/sync/status?job_id=not-a-uuid');
+      assert.equal(badStatusRes.status, 400);
+
+      // 5. SPA route /wealth/projection returns 200 HTML
+      const spaRes = await h.client.get('/wealth/projection');
+      assert.equal(spaRes.status, 200);
+    } finally {
+      await h.cleanup();
+    }
+  });
 });

@@ -35,14 +35,20 @@ import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import type { OwnerRole, WealthConnectionRecord, WealthConnectionsResponse } from '@w2fu/shared';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  OwnerRole,
+  WealthConnectionRecord,
+  WealthConnectionsResponse,
+  WealthSyncResult,
+} from '@w2fu/shared';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   claimSimpleFinConnection,
   createSnapTradePortalUrl,
   deleteWealthConnection,
   getErrorMessage,
   getWealthConnections,
+  getWealthSyncStatus,
   type OwnerLabels,
   registerSnapTradeConnection,
   triggerWealthSync,
@@ -123,6 +129,34 @@ export default function IntegrationsSection({
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
   const [allowForceLocalDelete, setAllowForceLocalDelete] = useState(false);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const pollSyncJobToCompletion = useCallback(async (jobId: string): Promise<WealthSyncResult> => {
+    const maxPolls = 120;
+    for (let attempt = 0; attempt < maxPolls; attempt += 1) {
+      if (!mountedRef.current) {
+        throw new Error('Sync polling cancelled');
+      }
+      const { job } = await getWealthSyncStatus(jobId);
+      if (job && job.status !== 'running') {
+        if (job.result) {
+          return job.result;
+        }
+        throw new Error(job.error || 'Background sync failed.');
+      }
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 2000);
+      });
+    }
+    throw new Error('Sync is still running in the background; check Recent Sync Runs shortly.');
+  }, []);
 
   const reportSummary = useCallback(
     (payload: WealthConnectionsResponse) => {
@@ -241,14 +275,26 @@ export default function IntegrationsSection({
         label,
         default_owner: sfOwner,
         setup_token: token,
+        async: true,
       });
       setSfLabel('');
+      let syncResult: WealthSyncResult;
+      if ('sync_job' in res) {
+        setBanner({
+          type: 'info',
+          text: `Connected "${res.connection.label}". Initial sync running in background...`,
+        });
+        syncResult = await pollSyncJobToCompletion(res.sync_job.job_id);
+      } else {
+        syncResult = res.sync_result;
+      }
+      if (!mountedRef.current) return;
       await refreshConnections();
       await onAccountsChanged?.();
-      const warnCount = res.sync_result.warnings.length;
+      const warnCount = syncResult.warnings.length;
       setBanner({
         type: warnCount > 0 ? 'warning' : 'success',
-        text: `Connected "${res.connection.label}" and synced ${res.sync_result.accounts_synced} account(s)${
+        text: `Connected "${res.connection.label}" and synced ${syncResult.accounts_synced} account(s)${
           warnCount > 0 ? ` (${warnCount} warning(s))` : ''
         }. Review or configure accounts in Settings → Accounts.`,
       });
@@ -327,7 +373,18 @@ export default function IntegrationsSection({
     setSyncingConnId(conn.id);
     setBanner(null);
     try {
-      const res = await triggerWealthSync({ connection_id: conn.id });
+      const rawRes = await triggerWealthSync({ connection_id: conn.id, async: true });
+      let res: WealthSyncResult;
+      if ('job_id' in rawRes) {
+        setBanner({
+          type: 'info',
+          text: `Syncing "${conn.label}" in background...`,
+        });
+        res = await pollSyncJobToCompletion(rawRes.job_id);
+      } else {
+        res = rawRes;
+      }
+      if (!mountedRef.current) return;
       await refreshConnections();
       await onAccountsChanged?.();
       const warningSuffix = res.warnings.length > 0 ? ` (${res.warnings.length} warning(s))` : '';

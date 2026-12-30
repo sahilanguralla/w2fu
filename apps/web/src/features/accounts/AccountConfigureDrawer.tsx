@@ -33,6 +33,7 @@ import type {
   AccountSubtype,
   OwnerRole,
   PrimaryDataSource,
+  RsuBalanceMode,
   TaxWrapper,
   WealthProviderAccountWithAccount,
 } from '@w2fu/shared';
@@ -46,6 +47,8 @@ import {
 import {
   ACCOUNT_SUBTYPE_OPTIONS,
   formatNativeOrUsd,
+  isEquityPlanLikeAccount,
+  RSU_BALANCE_MODE_OPTIONS,
   TAX_WRAPPER_OPTIONS,
 } from '../wealth/wealth-helpers';
 import {
@@ -103,6 +106,7 @@ export default function AccountConfigureDrawer({
   const [notes, setNotes] = useState('');
   const [accountKind, setAccountKind] = useState<AccountKind>('asset');
   const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>('general');
+  const [rsuBalanceMode, setRsuBalanceMode] = useState<RsuBalanceMode>('full_balance');
   const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
   const [initialPrimarySource, setInitialPrimarySource] = useState<PrimaryDataSource>('manual');
   const [selectedPrimarySource, setSelectedPrimarySource] = useState<PrimaryDataSource>('manual');
@@ -129,6 +133,7 @@ export default function AccountConfigureDrawer({
       setNotes(getAccountNotes(account));
       setAccountKind(account.account_kind ?? 'asset');
       setAccountSubtype(account.account_subtype ?? 'general');
+      setRsuBalanceMode(account.rsu_balance_mode ?? 'full_balance');
       setIncludeInNetWorth(account.include_in_net_worth !== false);
       const initSource = summary?.primary_source ?? 'manual';
       setInitialPrimarySource(initSource);
@@ -195,6 +200,7 @@ export default function AccountConfigureDrawer({
         assumptions_json: updatedAssumptions,
         account_kind: accountKind,
         account_subtype: accountSubtype,
+        rsu_balance_mode: rsuBalanceMode,
         include_in_net_worth: includeInNetWorth,
         ...(nextPriority ? { primary_source_priority: nextPriority } : {}),
       });
@@ -432,7 +438,14 @@ export default function AccountConfigureDrawer({
                         id="drawer-acct-subtype"
                         label="Subtype"
                         value={accountSubtype}
-                        onChange={(e) => setAccountSubtype(e.target.value)}
+                        onChange={(e) => {
+                          const nextSubtype = e.target.value;
+                          setAccountSubtype(nextSubtype);
+                          if (nextSubtype === 'rsu_vesting') {
+                            setRsuBalanceMode('exclude_unvested');
+                            setIncludeInNetWorth(false);
+                          }
+                        }}
                       >
                         {ACCOUNT_SUBTYPE_OPTIONS.map((opt) => (
                           <MenuItem key={opt.value} value={opt.value}>
@@ -442,6 +455,37 @@ export default function AccountConfigureDrawer({
                       </Select>
                     </FormControl>
                   </Stack>
+
+                  {isEquityPlanLikeAccount({
+                    institution: account.institution,
+                    account_subtype: accountSubtype,
+                  }) || rsuBalanceMode !== 'full_balance' ? (
+                    <FormControl fullWidth disabled={saving}>
+                      <InputLabel id="drawer-acct-rsu-mode-label">RSU Balance Mode</InputLabel>
+                      <Select<RsuBalanceMode>
+                        labelId="drawer-acct-rsu-mode-label"
+                        id="drawer-acct-rsu-mode"
+                        label="RSU Balance Mode"
+                        value={rsuBalanceMode}
+                        onChange={(e) => {
+                          const nextMode = e.target.value;
+                          setRsuBalanceMode(nextMode);
+                          if (nextMode === 'exclude_unvested') {
+                            setIncludeInNetWorth(false);
+                          }
+                        }}
+                      >
+                        {RSU_BALANCE_MODE_OPTIONS.map((opt) => (
+                          <MenuItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                      <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                        {RSU_BALANCE_MODE_OPTIONS.find((o) => o.value === rsuBalanceMode)?.helper}
+                      </Typography>
+                    </FormControl>
+                  ) : null}
 
                   <FormControlLabel
                     control={

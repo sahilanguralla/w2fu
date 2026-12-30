@@ -1749,4 +1749,285 @@ describe('WealthAnalyticsService', () => {
     );
     assert.equal(overview1m.delta_cents, sumAccountDeltas);
   });
+
+  it('resolves rsu_balance_mode=available_only at read time across historical snapshots without cliffs and warns on RSU double-count', async () => {
+    const db = new FakeDatabase();
+    const swAcct = await db.upsertAccount({
+      institution: 'Shareworks by Morgan Stanley',
+      account_label: 'Shareworks Equity Plan',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'equity_plan',
+      rsu_balance_mode: 'available_only',
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:sw-bundled',
+    });
+    const unvestedAcct = await db.upsertAccount({
+      institution: 'Shareworks by Morgan Stanley',
+      account_label: 'Shareworks Unvested RSUs',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'rsu_vesting',
+      rsu_balance_mode: 'exclude_unvested',
+      include_in_net_worth: false,
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:sw-unv',
+    });
+
+    // Historical snapshots store raw total balance ($240k -> $250k) and available/vested ($60k -> $65k)
+    await db.upsertWealthBalanceSnapshot({
+      account_id: swAcct.id,
+      snapshot_date: '2026-12-01',
+      balance_cents: 24_000_000,
+      available_balance_cents: 6_000_000,
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: swAcct.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 25_000_000,
+      available_balance_cents: 6_500_000,
+      source: 'simplefin',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: unvestedAcct.id,
+      snapshot_date: '2026-12-28',
+      balance_cents: 17_500_000,
+      available_balance_cents: 0,
+      source: 'simplefin',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 0,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    const ov = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+    // Read-time resolution: $60k -> $65k (+$5k delta, NO bogus -$175k crash cliff!)
+    assert.equal(ov.net_worth_cents, 6_500_000);
+    assert.equal(ov.delta_cents, 500_000);
+    assert.equal(ov.rsu_double_count_warning, null);
+
+    const swItem = ov.accounts.find((a) => a.account.id === swAcct.id);
+    assert.equal(swItem?.balance_cents, 6_500_000);
+    assert.equal(swItem?.raw_balance_cents, 25_000_000);
+    assert.equal(swItem?.unvested_excluded_cents, 18_500_000);
+
+    const unvItem = ov.accounts.find((a) => a.account.id === unvestedAcct.id);
+    assert.equal(unvItem?.unvested_excluded_cents, 17_500_000);
+
+    // Switching mode to full_balance immediately reflects full $240k -> $250k reversibly
+    await db.updateAccount(swAcct.id, { rsu_balance_mode: 'full_balance' });
+    const ovFull = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(ovFull.net_worth_cents, 25_000_000);
+    assert.equal(ovFull.delta_cents, 1_000_000);
+
+    // Force-including an rsu_vesting account while includeRsu=true raises double-count warning
+    await db.updateAccount(unvestedAcct.id, { include_in_net_worth: true });
+    const ovWarn = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      includeRsu: true,
+      asOfDate: '2026-12-28',
+    });
+    assert.match(ovWarn.rsu_double_count_warning ?? '', /double-count/i);
+  });
+
+  it('computes exact additive wealth_buckets (Accessible + Retirement === Total) and filters overview & holdings by wealthScope', async () => {
+    const db = new FakeDatabase();
+    const checking = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Checking',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:chk',
+    });
+    const brokerage = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Taxable Brokerage',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'brokerage',
+      source_kind: 'snaptrade',
+      disambiguator: 'st:brk',
+    });
+    const card = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Sapphire Card',
+      owner: 'user',
+      tax_wrapper: 'credit_card',
+      account_kind: 'liability',
+      account_subtype: 'credit_card',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:cc',
+    });
+    const k401 = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: '401(k)',
+      owner: 'user',
+      tax_wrapper: 'tax_deferred_401k_ira',
+      account_subtype: 'retirement',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:401k',
+    });
+    const home = await db.upsertAccount({
+      institution: 'Manual',
+      account_label: 'Primary Home',
+      owner: 'user',
+      tax_wrapper: 'real_estate',
+      account_subtype: 'real_estate',
+      source_kind: 'manual',
+      disambiguator: 'manual:home',
+    });
+    const mortgage = await db.upsertAccount({
+      institution: 'Manual',
+      account_label: 'Mortgage',
+      owner: 'user',
+      tax_wrapper: 'loan_mortgage',
+      account_kind: 'liability',
+      account_subtype: 'mortgage',
+      source_kind: 'manual',
+      disambiguator: 'manual:mtg',
+    });
+
+    for (const [acct, bal] of [
+      [checking, 10_000_000], // $100k
+      [brokerage, 25_000_000], // $250k
+      [card, -1_000_000], // -$10k
+      [k401, 40_000_000], // $400k
+      [home, 80_000_000], // $800k
+      [mortgage, -60_000_000], // -$600k
+    ] as const) {
+      await db.upsertWealthBalanceSnapshot({
+        account_id: acct.id,
+        snapshot_date: '2026-12-28',
+        balance_cents: bal,
+        source: acct.source_kind === 'manual' ? 'manual' : 'simplefin',
+      });
+    }
+
+    await db.upsertWealthHolding({
+      account_id: brokerage.id,
+      source: 'snaptrade',
+      external_holding_key: 'brk-vti',
+      symbol: 'VTI',
+      shares: '100',
+      market_value_cents: 25_000_000,
+    });
+    await db.upsertWealthHolding({
+      account_id: k401.id,
+      source: 'simplefin',
+      external_holding_key: '401k-fxaix',
+      symbol: 'FXAIX',
+      shares: '200',
+      market_value_cents: 40_000_000,
+    });
+
+    const grant = await db.upsertRsuGrant({
+      grant_label: 'G1',
+      ticker: 'ACME',
+      owner: 'user',
+      assumed_share_price_cents: 10_000,
+    });
+    await db.upsertRsuVest({
+      grant_id: grant.id,
+      vest_date: '2027-06-15',
+      shares: '1000',
+      status: 'projected',
+    });
+
+    const service = new WealthAnalyticsService({
+      db,
+      stockPriceService: createStubStockService({ enabled: false }),
+      taxSummaryService: createStubTaxSummaryService({
+        annualAccruedTaxCents: 2_000_000,
+        withheldYtdCents: 0,
+        directPaymentsCents: 0,
+        userSharePct: '100.00',
+        spouseSharePct: '0.00',
+      }),
+    });
+
+    // Default: deduct_cards_from_accessible = true
+    const ovTotal = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      asOfDate: '2026-12-28',
+    });
+    assert.ok(ovTotal.wealth_buckets);
+    assert.equal(ovTotal.wealth_buckets.accessible.cash_cents, 10_000_000);
+    assert.equal(ovTotal.wealth_buckets.accessible.taxable_investments_cents, 25_000_000);
+    assert.equal(ovTotal.wealth_buckets.accessible.short_term_debt_cents, -1_000_000);
+    assert.equal(ovTotal.wealth_buckets.accessible.net_worth_cents, 34_000_000);
+    assert.equal(ovTotal.wealth_buckets.retirement_long_term.net_worth_cents, 60_000_000);
+    assert.equal(
+      ovTotal.wealth_buckets.accessible.net_worth_cents +
+        ovTotal.wealth_buckets.retirement_long_term.net_worth_cents,
+      ovTotal.wealth_buckets.total.net_worth_cents,
+    );
+
+    // deduct_cards_from_accessible = false still preserves exact additive invariant
+    const ovNoCards = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      deductCardsFromAccessible: false,
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(ovNoCards.wealth_buckets?.accessible.net_worth_cents, 35_000_000);
+    assert.equal(ovNoCards.wealth_buckets?.retirement_long_term.net_worth_cents, 59_000_000);
+    assert.equal(
+      (ovNoCards.wealth_buckets?.accessible.net_worth_cents ?? 0) +
+        (ovNoCards.wealth_buckets?.retirement_long_term.net_worth_cents ?? 0),
+      ovNoCards.wealth_buckets?.total.net_worth_cents,
+    );
+
+    // Accessible scope suppresses includeRsu overlay, applies includeTax overlay, and filters holdings
+    const ovAcc = await service.getOverview({
+      owner: 'overall',
+      period: '1M',
+      wealthScope: 'accessible',
+      includeRsu: true,
+      includeTax: true,
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(ovAcc.wealth_scope, 'accessible');
+    assert.equal(ovAcc.include_rsu, false);
+    assert.equal(ovAcc.include_tax, true);
+    assert.equal(ovAcc.net_worth_cents, 34_000_000 - 2_000_000);
+
+    const accHoldings = await service.getHoldings({
+      owner: 'overall',
+      period: '1M',
+      wealthScope: 'accessible',
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(accHoldings.holdings.length, 1);
+    assert.equal(accHoldings.holdings[0]?.symbol, 'VTI');
+
+    const retHoldings = await service.getHoldings({
+      owner: 'overall',
+      period: '1M',
+      wealthScope: 'retirement',
+      asOfDate: '2026-12-28',
+    });
+    assert.equal(retHoldings.holdings.length, 1);
+    assert.equal(retHoldings.holdings[0]?.symbol, 'FXAIX');
+  });
 });

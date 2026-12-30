@@ -4,6 +4,7 @@ import {
   type HistoryCoverage,
   type LinkedWealthProvider,
   type OwnerRole,
+  type RsuBalanceMode,
   type SourcePriority,
   type StockHistoricalPoint,
   type StockHistoricalSeriesRecord,
@@ -12,9 +13,13 @@ import {
   type StockQuoteRecord,
   type TaxSummaryResponse,
   type TaxWrapper,
+  type WealthAccessibleBucketSummary,
   type WealthAccountTreeItem,
   type WealthAnalyticsServicePort,
   type WealthBalanceSnapshotRecord,
+  type WealthBucketScope,
+  type WealthBucketsBreakdown,
+  type WealthBucketSummary,
   type WealthDataSource,
   type WealthHoldingDetail,
   type WealthHoldingRecord,
@@ -28,6 +33,7 @@ import {
   type WealthOverviewResponse,
   type WealthOwnerScope,
   type WealthPeriod,
+  type WealthRetirementBucketSummary,
   type WealthRsuOverlaySummary,
   type WealthTaxOverlaySummary,
   type WealthTransactionItem,
@@ -129,6 +135,68 @@ function normalizeOwnerScope(raw: unknown): WealthOwnerScope {
   return 'overall';
 }
 
+function normalizeWealthBucketScope(raw: unknown): WealthBucketScope {
+  if (raw === 'total' || raw === 'accessible' || raw === 'retirement') return raw;
+  return 'total';
+}
+
+export function isCreditCardAccount(
+  account: Pick<AccountRecord, 'tax_wrapper' | 'account_subtype'>,
+): boolean {
+  return account.tax_wrapper === 'credit_card' || account.account_subtype === 'credit_card';
+}
+
+/**
+ * Classify an active Net-Worth account into either 'accessible' (readily accessible cash,
+ * taxable brokerage/vested equity plans, and optionally credit cards) or 'retirement'
+ * (401k/IRA/Roth/HSA/529, real estate, other assets, mortgages/loans, and credit cards
+ * when not deducted from accessible). Guarantees Accessible + Retirement === Total exactly.
+ */
+export function classifyAccountWealthBucket(
+  account: Pick<AccountRecord, 'account_kind' | 'tax_wrapper' | 'account_subtype'>,
+  deductCardsFromAccessible = true,
+): 'accessible' | 'retirement' {
+  if (isCreditCardAccount(account)) {
+    return deductCardsFromAccessible ? 'accessible' : 'retirement';
+  }
+  if (
+    account.account_kind !== 'liability' &&
+    account.tax_wrapper === 'taxable' &&
+    account.account_subtype !== 'rsu_vesting'
+  ) {
+    return 'accessible';
+  }
+  return 'retirement';
+}
+
+/**
+ * Resolve a balance snapshot's effective balance at read time based on the account's
+ * rsu_balance_mode so switching between full_balance / available_only / exclude_unvested
+ * is instant, reversible, and never creates a bogus historical crash cliff.
+ */
+export function resolveEffectiveSnapshotBalanceCents(
+  snap: {
+    balance_cents: number;
+    available_balance_cents: number | null;
+    source: WealthDataSource;
+  },
+  account?: Pick<AccountRecord, 'account_kind' | 'rsu_balance_mode'>,
+): number {
+  if (account?.rsu_balance_mode === 'available_only') {
+    if (snap.source === 'manual') {
+      return snap.balance_cents;
+    }
+    if (snap.available_balance_cents !== null && snap.available_balance_cents !== undefined) {
+      const raw = Math.trunc(snap.available_balance_cents);
+      const isLiab = account.account_kind === 'liability';
+      const signed = isLiab && raw > 0 ? -raw : raw;
+      return signed === 0 ? 0 : signed;
+    }
+    return 0;
+  }
+  return snap.balance_cents;
+}
+
 function roundPct2(diff: number, base: number): number {
   return Number(
     new Decimal(diff).div(base).times(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
@@ -196,6 +264,7 @@ function findLatestPointOnOrBefore(
 interface NormalizedSnapshot {
   date: string;
   balance_cents: number;
+  raw_balance_cents: number;
   available_balance_cents: number | null;
   source: WealthDataSource;
 }
@@ -469,18 +538,30 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
 
   private groupSnapshotsByAccount(
     snapshots: readonly WealthBalanceSnapshotRecord[],
+    accountsById?: ReadonlyMap<number, AccountRecord>,
   ): Map<number, NormalizedSnapshot[]> {
     const map = new Map<number, NormalizedSnapshot[]>();
     for (const snap of snapshots) {
       const date = toIsoDate(snap.snapshot_date);
       if (!date) continue;
+      const rawBalanceCents = Number(snap.balance_cents);
+      const availableBalanceCents =
+        snap.available_balance_cents !== null && snap.available_balance_cents !== undefined
+          ? Number(snap.available_balance_cents)
+          : null;
+      const effectiveBalanceCents = resolveEffectiveSnapshotBalanceCents(
+        {
+          balance_cents: rawBalanceCents,
+          available_balance_cents: availableBalanceCents,
+          source: snap.source,
+        },
+        accountsById?.get(snap.account_id),
+      );
       const entry: NormalizedSnapshot = {
         date,
-        balance_cents: Number(snap.balance_cents),
-        available_balance_cents:
-          snap.available_balance_cents !== null && snap.available_balance_cents !== undefined
-            ? Number(snap.available_balance_cents)
-            : null,
+        balance_cents: effectiveBalanceCents,
+        raw_balance_cents: rawBalanceCents,
+        available_balance_cents: availableBalanceCents,
         source: snap.source,
       };
       const list = map.get(snap.account_id);
@@ -692,8 +773,14 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     const accountId =
       query?.accountId !== undefined && query.accountId !== null ? Number(query.accountId) : null;
     const isAccountScoped = accountId !== null && Number.isFinite(accountId);
-    const includeRsu = Boolean(query?.includeRsu) && !isAccountScoped;
-    const includeTax = Boolean(query?.includeTax) && !isAccountScoped;
+    const wealthScope: WealthBucketScope = isAccountScoped
+      ? 'total'
+      : normalizeWealthBucketScope(query?.wealthScope);
+    const deductCardsFromAccessible = query?.deductCardsFromAccessible ?? true;
+    const rawIncludeRsu = Boolean(query?.includeRsu) && !isAccountScoped;
+    const rawIncludeTax = Boolean(query?.includeTax) && !isAccountScoped;
+    const includeRsu = rawIncludeRsu && wealthScope === 'total';
+    const includeTax = rawIncludeTax && wealthScope !== 'retirement';
     const asOfDate = this.resolveAsOfDate(query?.asOfDate);
     const taxYear =
       query?.taxYear !== undefined && Number.isInteger(query.taxYear)
@@ -732,11 +819,12 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     ]);
 
     const accountIds = allActiveAccounts.map((a) => a.id);
+    const accountsById = new Map(allActiveAccounts.map((a) => [a.id, a]));
     const allSnapshots =
       accountIds.length > 0
         ? await this.db.listWealthBalanceSnapshots({ accountIds, toDate: asOfDate })
         : [];
-    const snapsByAccount = this.groupSnapshotsByAccount(allSnapshots);
+    const snapsByAccount = this.groupSnapshotsByAccount(allSnapshots, accountsById);
     const winningHoldingsByAccount = this.resolveWinningHoldingsByAccount(
       allActiveAccounts,
       allHoldings,
@@ -816,10 +904,26 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       const hasWealthData = snaps.length > 0 || holdingsCount > 0;
       const primarySource = resolvePrimaryDataSource(acct, linkedProviders, { hasWealthData });
 
+      const rsuMode: RsuBalanceMode = acct.rsu_balance_mode ?? 'full_balance';
+      let unvestedExcludedCents: number | null = null;
+      if (latestSnap) {
+        if (rsuMode === 'available_only') {
+          unvestedExcludedCents = Math.max(
+            0,
+            latestSnap.raw_balance_cents - latestSnap.balance_cents,
+          );
+        } else if (acct.account_subtype === 'rsu_vesting' && acct.include_in_net_worth === false) {
+          unvestedExcludedCents = Math.max(0, latestSnap.raw_balance_cents);
+        }
+      }
+
       accountTreeItems.push({
         account: acct,
         balance_cents: latestSnap?.balance_cents ?? 0,
         available_balance_cents: latestSnap?.available_balance_cents ?? null,
+        raw_balance_cents: latestSnap?.raw_balance_cents ?? null,
+        rsu_balance_mode: rsuMode,
+        unvested_excluded_cents: unvestedExcludedCents,
         delta_cents: acctSeries.deltaCents,
         delta_pct: acctSeries.deltaPct,
         coverage: acctSeries.coverage,
@@ -836,18 +940,144 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       (a) => a.include_in_net_worth !== false && normalizeCurrency(a.currency) === 'USD',
     );
 
+    const ownerWeightedRefs: WeightedAccountRef[] = usdNetWorthAccounts
+      .map((account) => ({
+        account,
+        weight: getOwnershipMultiplier(account.owner, owner, includeHalfJoint),
+      }))
+      .filter((r) => r.weight > 0);
+
+    const accessibleOwnerRefs = ownerWeightedRefs.filter(
+      (r) => classifyAccountWealthBucket(r.account, deductCardsFromAccessible) === 'accessible',
+    );
+    const retirementOwnerRefs = ownerWeightedRefs.filter(
+      (r) => classifyAccountWealthBucket(r.account, deductCardsFromAccessible) === 'retirement',
+    );
+
+    const totalBucketSeries = buildBalanceSeries(
+      ownerWeightedRefs,
+      snapsByAccount,
+      windowStartDate,
+      asOfDate,
+    );
+    const accessibleBucketSeries = buildBalanceSeries(
+      accessibleOwnerRefs,
+      snapsByAccount,
+      windowStartDate,
+      asOfDate,
+    );
+    const retirementBucketSeries = buildBalanceSeries(
+      retirementOwnerRefs,
+      snapsByAccount,
+      windowStartDate,
+      asOfDate,
+    );
+
+    // Sub-breakdowns for Readily Accessible & Retirement/Long-Term cards
+    let accessibleCashCents = 0;
+    let accessibleTaxableInvCents = 0;
+    let accessibleShortTermDebtCents = 0;
+    for (const ref of accessibleOwnerRefs) {
+      const latest = snapsByAccount.get(ref.account.id)?.at(-1);
+      if (!latest) continue;
+      const weighted = applyWeight(latest.balance_cents, ref.weight);
+      if (isCreditCardAccount(ref.account) || weighted < 0) {
+        accessibleShortTermDebtCents += weighted;
+      } else if (LIQUID_CASH_SUBTYPES.has(ref.account.account_subtype ?? 'general')) {
+        accessibleCashCents += weighted;
+      } else {
+        accessibleTaxableInvCents += weighted;
+      }
+    }
+
+    let retHsa529Cents = 0;
+    let retRealEstateOtherCents = 0;
+    let retLongTermDebtCents = 0;
+    for (const ref of retirementOwnerRefs) {
+      const latest = snapsByAccount.get(ref.account.id)?.at(-1);
+      if (!latest) continue;
+      const weighted = applyWeight(latest.balance_cents, ref.weight);
+      if (
+        ref.account.account_kind === 'liability' ||
+        ref.account.tax_wrapper === 'loan_mortgage' ||
+        ref.account.tax_wrapper === 'other_liability' ||
+        isCreditCardAccount(ref.account) ||
+        weighted < 0
+      ) {
+        retLongTermDebtCents += weighted;
+      } else if (
+        ref.account.tax_wrapper === 'tax_deferred_401k_ira' ||
+        ref.account.tax_wrapper === 'roth' ||
+        ref.account.tax_wrapper === 'hsa' ||
+        ref.account.tax_wrapper === '529'
+      ) {
+        retHsa529Cents += weighted;
+      } else {
+        retRealEstateOtherCents += weighted;
+      }
+    }
+
+    const toBucketSummary = (s: SeriesSummary): WealthBucketSummary => ({
+      net_worth_cents: s.netWorthCents,
+      assets_cents: s.assetsCents,
+      liabilities_cents: s.liabilitiesCents,
+      delta_cents: s.deltaCents,
+      delta_pct: s.deltaPct,
+      coverage: s.coverage,
+      baseline_date: s.baselineDate,
+    });
+
+    const wealthBuckets: WealthBucketsBreakdown = {
+      total: toBucketSummary(totalBucketSeries),
+      accessible: {
+        ...toBucketSummary(accessibleBucketSeries),
+        cash_cents: accessibleCashCents,
+        taxable_investments_cents: accessibleTaxableInvCents,
+        short_term_debt_cents: accessibleShortTermDebtCents,
+        deduct_cards: deductCardsFromAccessible,
+      } satisfies WealthAccessibleBucketSummary,
+      retirement_long_term: {
+        ...toBucketSummary(retirementBucketSeries),
+        retirement_hsa_529_cents: retHsa529Cents,
+        real_estate_other_cents: retRealEstateOtherCents,
+        long_term_debt_cents: retLongTermDebtCents,
+      } satisfies WealthRetirementBucketSummary,
+    };
+
+    const scopedUsdNetWorthAccounts =
+      wealthScope === 'total'
+        ? usdNetWorthAccounts
+        : usdNetWorthAccounts.filter(
+            (a) => classifyAccountWealthBucket(a, deductCardsFromAccessible) === wealthScope,
+          );
+
     const heroRefs: WeightedAccountRef[] = isAccountScoped
       ? wealthAccounts.filter((a) => a.id === accountId).map((account) => ({ account, weight: 1 }))
-      : usdNetWorthAccounts
-          .map((account) => ({
-            account,
-            weight: getOwnershipMultiplier(account.owner, owner, includeHalfJoint),
-          }))
-          .filter((r) => r.weight > 0);
+      : wealthScope === 'accessible'
+        ? accessibleOwnerRefs
+        : wealthScope === 'retirement'
+          ? retirementOwnerRefs
+          : ownerWeightedRefs;
 
-    const heroSeries = buildBalanceSeries(heroRefs, snapsByAccount, windowStartDate, asOfDate);
+    const heroSeries = isAccountScoped
+      ? buildBalanceSeries(heroRefs, snapsByAccount, windowStartDate, asOfDate)
+      : wealthScope === 'accessible'
+        ? accessibleBucketSeries
+        : wealthScope === 'retirement'
+          ? retirementBucketSeries
+          : totalBucketSeries;
 
-    // Individual breakdown cards (always household USD scope)
+    // Anti-double-counting warning when user manually forces include_in_net_worth=true on an rsu_vesting
+    // account while also toggling the + Unvested RSUs overlay.
+    const includedRsuVestingAccounts = ownerWeightedRefs.filter(
+      (r) => r.account.account_subtype === 'rsu_vesting',
+    );
+    const rsuDoubleCountWarning =
+      includeRsu && includedRsuVestingAccounts.length > 0
+        ? `Possible RSU double-count: ${includedRsuVestingAccounts.map((r) => r.account.account_label).join(', ')} is marked RSU Vesting and included in Net Worth while "+ Unvested RSUs" is also enabled.`
+        : null;
+
+    // Individual breakdown cards (always household USD scope, filtered by active wealthScope)
     const displayNames: Record<OwnerRole, string> = {
       user: householdSettings.owners?.user?.display_name?.trim() || 'Primary',
       spouse: householdSettings.owners?.spouse?.display_name?.trim() || 'Spouse',
@@ -856,7 +1086,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
 
     const individuals = {} as Record<OwnerRole, WealthIndividualBreakdown>;
     for (const role of ['user', 'spouse', 'joint'] as const) {
-      const roleRefs = usdNetWorthAccounts
+      const roleRefs = scopedUsdNetWorthAccounts
         .filter((a) => a.owner === role)
         .map((account) => ({ account, weight: 1 }));
       const roleSeries = buildBalanceSeries(roleRefs, snapsByAccount, windowStartDate, asOfDate);
@@ -1000,10 +1230,10 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       finalDeltaPct = d.deltaPct;
     }
 
-    // Liquid Cash vs. Unpaid Tax summary (always computed for USD taxable accounts in scope)
+    // Liquid Cash vs. Unpaid Tax summary (always computed for all USD taxable accounts in owner scope)
     const cashRefs = isAccountScoped
       ? heroRefs.filter((r) => normalizeCurrency(r.account.currency) === 'USD')
-      : heroRefs;
+      : ownerWeightedRefs;
     let checkingSavingsMmCents = 0;
     let brokerageCashSweepCents = 0;
     for (const ref of cashRefs) {
@@ -1015,7 +1245,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
         if (latest) {
           checkingSavingsMmCents += applyWeight(latest.balance_cents, ref.weight);
         }
-      } else if (subtype === 'brokerage') {
+      } else if (subtype === 'brokerage' || subtype === 'equity_plan') {
         const holdings = winningHoldingsByAccount.get(ref.account.id) ?? [];
         for (const h of holdings) {
           if (normalizeCurrency(h.currency) !== 'USD') continue;
@@ -1102,6 +1332,8 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       owner,
       include_half_joint: includeHalfJoint,
       period,
+      wealth_scope: wealthScope,
+      deduct_cards_from_accessible: deductCardsFromAccessible,
       include_rsu: includeRsu,
       include_tax: includeTax,
       tax_year: taxYear,
@@ -1116,7 +1348,9 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       baseline_date: heroSeries.baselineDate,
       trend,
       individuals,
+      wealth_buckets: wealthBuckets,
       rsu_overlay: rsuOverlay,
+      rsu_double_count_warning: rsuDoubleCountWarning,
       tax_overlay: taxOverlay,
       liquid_cash_vs_tax: liquidCashVsTax,
       wrapper_allocation: wrapperAllocation,
@@ -1141,6 +1375,10 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     const accountId =
       query?.accountId !== undefined && query.accountId !== null ? Number(query.accountId) : null;
     const isAccountScoped = accountId !== null && Number.isFinite(accountId);
+    const wealthScope: WealthBucketScope = isAccountScoped
+      ? 'total'
+      : normalizeWealthBucketScope(query?.wealthScope);
+    const deductCardsFromAccessible = query?.deductCardsFromAccessible ?? true;
     const sortMode = query?.sort ?? 'value';
     const asOfDate = this.resolveAsOfDate(query?.asOfDate);
     const windowStartDate = shiftIsoDate(asOfDate, -PERIOD_DAYS[period]);
@@ -1150,6 +1388,13 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     for (const acct of allActiveAccounts) {
       if (isAccountScoped && acct.id !== accountId) continue;
       if (!isAccountScoped && acct.include_in_net_worth === false) continue;
+      if (
+        !isAccountScoped &&
+        wealthScope !== 'total' &&
+        classifyAccountWealthBucket(acct, deductCardsFromAccessible) !== wealthScope
+      ) {
+        continue;
+      }
       const weight = isAccountScoped
         ? 1
         : getOwnershipMultiplier(acct.owner, owner, includeHalfJoint);
@@ -1164,6 +1409,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
         owner,
         include_half_joint: includeHalfJoint,
         period,
+        wealth_scope: wealthScope,
         account_id: isAccountScoped ? accountId : null,
         total_market_value_cents: 0,
         total_cost_basis_cents: null,
@@ -1389,6 +1635,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
       owner,
       include_half_joint: includeHalfJoint,
       period,
+      wealth_scope: wealthScope,
       account_id: isAccountScoped ? accountId : null,
       total_market_value_cents: totalMarketValueCents,
       total_cost_basis_cents: hasAnyCostBasis ? totalCostBasisCents : null,

@@ -22,6 +22,7 @@ import type {
   AccountRecord,
   AccountSubtype,
   OwnerRole,
+  RsuBalanceMode,
   TaxWrapper,
 } from '@w2fu/shared';
 import React, { useState } from 'react';
@@ -36,6 +37,8 @@ import {
   ACCOUNT_SUBTYPE_OPTIONS,
   buildDefaultSubtypeForWrapper,
   inferAccountKindForWrapper,
+  isEquityPlanLikeAccount,
+  RSU_BALANCE_MODE_OPTIONS,
   TAX_WRAPPER_OPTIONS,
   todayIsoDate,
 } from '../wealth/wealth-helpers';
@@ -68,6 +71,7 @@ export default function AddAccountModal({
   const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>(() =>
     buildDefaultSubtypeForWrapper(defaultTaxWrapper),
   );
+  const [rsuBalanceMode, setRsuBalanceMode] = useState<RsuBalanceMode>('full_balance');
   const [currency, setCurrency] = useState('USD');
   const [initialBalance, setInitialBalance] = useState('');
   const [balanceDate, setBalanceDate] = useState(() => todayIsoDate());
@@ -85,6 +89,7 @@ export default function AddAccountModal({
     setTaxWrapper(defaultTaxWrapper);
     setAccountKind(inferAccountKindForWrapper(defaultTaxWrapper));
     setAccountSubtype(buildDefaultSubtypeForWrapper(defaultTaxWrapper));
+    setRsuBalanceMode('full_balance');
     setCurrency('USD');
     setInitialBalance('');
     setBalanceDate(todayIsoDate());
@@ -104,6 +109,19 @@ export default function AddAccountModal({
     setTaxWrapper(nextWrapper);
     setAccountKind(inferAccountKindForWrapper(nextWrapper));
     setAccountSubtype(buildDefaultSubtypeForWrapper(nextWrapper));
+    setRsuBalanceMode('full_balance');
+  };
+
+  const handleSubtypeChange = (nextSubtype: AccountSubtype) => {
+    setAccountSubtype(nextSubtype);
+    if (nextSubtype === 'rsu_vesting') {
+      setRsuBalanceMode('exclude_unvested');
+      setIncludeInNetWorth(false);
+    } else if (nextSubtype === 'equity_plan') {
+      setRsuBalanceMode('available_only');
+    } else {
+      setRsuBalanceMode('full_balance');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -155,6 +173,7 @@ export default function AddAccountModal({
         source_kind: 'manual',
         account_kind: accountKind,
         account_subtype: accountSubtype,
+        rsu_balance_mode: rsuBalanceMode,
         currency: trimmedCurrency,
         include_in_net_worth: includeInNetWorth,
         initial_balance_cents: balanceCents,
@@ -262,7 +281,7 @@ export default function AddAccountModal({
                   id="add-acct-subtype"
                   label="Subtype"
                   value={accountSubtype}
-                  onChange={(e) => setAccountSubtype(e.target.value)}
+                  onChange={(e) => handleSubtypeChange(e.target.value)}
                 >
                   {ACCOUNT_SUBTYPE_OPTIONS.map((opt) => (
                     <MenuItem key={opt.value} value={opt.value}>
@@ -272,6 +291,33 @@ export default function AddAccountModal({
                 </Select>
               </FormControl>
             </Stack>
+
+            {isEquityPlanLikeAccount({
+              institution,
+              account_subtype: accountSubtype,
+            }) ? (
+              <FormControl fullWidth>
+                <InputLabel id="manual-acct-rsu-mode-label">RSU Balance Mode</InputLabel>
+                <Select<RsuBalanceMode>
+                  labelId="manual-acct-rsu-mode-label"
+                  label="RSU Balance Mode"
+                  value={rsuBalanceMode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setRsuBalanceMode(next);
+                    if (next === 'exclude_unvested') {
+                      setIncludeInNetWorth(false);
+                    }
+                  }}
+                >
+                  {RSU_BALANCE_MODE_OPTIONS.map((opt) => (
+                    <MenuItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            ) : null}
 
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField

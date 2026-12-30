@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { decryptSecret, parseEncryptionKey } from '../src/crypto-secrets.js';
 import {
+  SimpleFinTimeoutError,
   SimpleFinUpstreamError,
   SimpleFinValidationError,
   type SimpleFinAccountPayload,
@@ -20,6 +21,7 @@ import {
   WealthSyncError,
   WealthSyncService,
   inferAccountClassification,
+  inferAccountClassificationWithRsu,
   normalizeInstitutionKey,
   normalizeSimpleFinCostBasis,
   type SimpleFinClientLike,
@@ -41,10 +43,18 @@ class FakeSimpleFinClient implements SimpleFinClientLike {
 
   claimCalls: string[] = [];
 
-  fetchCalls: { accessUrl: string; opts?: { startDateUnix?: number; includePending?: boolean } }[] =
-    [];
+  fetchCalls: {
+    accessUrl: string;
+    opts?: { startDateUnix?: number; includePending?: boolean; balancesOnly?: boolean };
+  }[] = [];
 
-  onFetch: (() => Promise<void>) | null = null;
+  onFetch:
+    | ((opts?: {
+        startDateUnix?: number;
+        includePending?: boolean;
+        balancesOnly?: boolean;
+      }) => Promise<SimpleFinFetchResult | void>)
+    | null = null;
 
   async claimSetupToken(setupToken: string): Promise<string> {
     this.claimCalls.push(setupToken);
@@ -54,10 +64,13 @@ class FakeSimpleFinClient implements SimpleFinClientLike {
 
   async fetchAccounts(
     accessUrl: string,
-    opts?: { startDateUnix?: number; includePending?: boolean },
+    opts?: { startDateUnix?: number; includePending?: boolean; balancesOnly?: boolean },
   ): Promise<SimpleFinFetchResult> {
     this.fetchCalls.push({ accessUrl, opts });
-    if (this.onFetch) await this.onFetch();
+    if (this.onFetch) {
+      const override = await this.onFetch(opts);
+      if (override) return override;
+    }
     if (this.fetchError) throw this.fetchError;
     return this.fetchResult;
   }
@@ -223,6 +236,7 @@ function makeService(
     wealthSyncEnabled?: boolean;
     now?: () => Date;
     simplefinSyncIntervalSeconds?: number;
+    simplefinTimeoutMs?: number;
     snaptradeSyncIntervalSeconds?: number;
   } = {},
 ) {
@@ -237,6 +251,7 @@ function makeService(
     wealthSyncEnabled: opts.wealthSyncEnabled ?? true,
     now: opts.now,
     simplefinSyncIntervalSeconds: opts.simplefinSyncIntervalSeconds,
+    simplefinTimeoutMs: opts.simplefinTimeoutMs,
     snaptradeSyncIntervalSeconds: opts.snaptradeSyncIntervalSeconds,
   });
   return { db, simpleFin, snapTrade, service };
@@ -2323,5 +2338,292 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.equal(afterResync?.cost_basis_total_cents, null);
     assert.equal(afterResync?.cost_basis_per_share_cents, null);
     assert.equal(afterResync?.cost_basis_needs_review, false);
+  });
+
+  it('falls back to balances-only=1 on SimpleFIN timeout and preserves existing SimpleFIN holdings when omitted', async () => {
+    let nowDate = new Date('2026-12-28T10:00:00Z');
+    const { db, simpleFin, service } = makeService({
+      now: () => nowDate,
+      simplefinTimeoutMs: 90_000,
+    });
+
+    // 1. Initial successful sync stores account + holding
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-big-1',
+          name: 'Fidelity Brokerage (1234)',
+          accountNumberLast4: '1234',
+          balanceCents: 10_000_000,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-28T09:00:00Z') / 1000),
+          holdings: [
+            {
+              id: 'h-vti',
+              symbol: 'VTI',
+              description: 'Vanguard Total Stock',
+              currency: 'USD',
+              shares: '100',
+              marketValueCents: 10_000_000,
+              costBasisCents: 8_000_000,
+              purchasePriceCents: null,
+              createdUnix: null,
+            },
+          ],
+          transactions: [],
+        }),
+      ],
+    };
+    const claimed = await service.claimSimplefinToken({
+      label: 'Big SimpleFIN',
+      defaultOwner: 'user',
+      setupToken: 'tok-big',
+    });
+    assert.equal((await db.listWealthHoldings()).length, 1);
+
+    // 2. Next sync times out on full fetch; fallback balancesOnly=true succeeds with updated balance & empty holdings
+    nowDate = new Date('2026-12-28T12:00:00Z');
+    simpleFin.onFetch = async (opts) => {
+      if (!opts?.balancesOnly) {
+        throw new SimpleFinTimeoutError('SimpleFIN request timed out');
+      }
+      return {
+        errors: [],
+        accounts: [
+          makeSimpleFinAccount({
+            id: 'sf-big-1',
+            name: 'Fidelity Brokerage (1234)',
+            accountNumberLast4: '1234',
+            balanceCents: 10_250_000,
+            balanceDateUnix: Math.floor(Date.parse('2026-12-28T11:30:00Z') / 1000),
+            holdings: [],
+            transactions: [],
+          }),
+        ],
+      };
+    };
+
+    const res = await service.syncConnection(claimed.connection.id, 'manual');
+    assert.equal(res.status, 'partial');
+    assert.ok(res.warnings.some((w) => /balances-only fallback/i.test(w)));
+    assert.equal(simpleFin.fetchCalls.at(-1)?.opts?.balancesOnly, true);
+
+    // Balance snapshot updated to $102,500 AND prior SimpleFIN holding preserved intact!
+    const accts = await db.listAccounts({ activeOnly: true });
+    const snaps = await db.listWealthBalanceSnapshots({ accountIds: [accts[0]!.id] });
+    assert.equal(snaps.at(-1)?.balance_cents, 10_250_000);
+    const holdings = await db.listWealthHoldings({ accountIds: [accts[0]!.id] });
+    assert.equal(holdings.length, 1);
+    assert.equal(holdings[0]?.symbol, 'VTI');
+
+    // Quota incremented for both full attempt and fallback (1 + 2 = 3 total today)
+    const connAfter = await db.getWealthConnection(claimed.connection.id);
+    assert.equal(connAfter?.requests_today_count, 3);
+  });
+
+  it('does not exceed SimpleFIN daily quota during timeout fallback when at limit', async () => {
+    const nowDate = new Date('2026-12-28T12:00:00Z');
+    const { db, simpleFin, service } = makeService({ now: () => nowDate });
+    const claimed = await service.claimSimplefinToken({
+      label: 'Quota Edge',
+      defaultOwner: 'user',
+      setupToken: 'tok-q',
+    });
+
+    // Set requests_today_count to 19 (1 remaining -> full sync hits 20 -> no fallback call allowed)
+    await db.updateWealthConnectionSyncState(claimed.connection.id, {
+      requests_today_count: SIMPLEFIN_DAILY_REQUEST_LIMIT - 1,
+      requests_today_date: '2026-12-28',
+      last_synced_at: '2026-12-28T10:00:00Z',
+    });
+    const callsBefore = simpleFin.fetchCalls.length;
+    simpleFin.onFetch = async () => {
+      throw new SimpleFinTimeoutError('SimpleFIN request timed out');
+    };
+
+    const res = await service.syncConnection(claimed.connection.id, 'manual');
+    assert.equal(res.status, 'error');
+    assert.equal(simpleFin.fetchCalls.length, callsBefore + 1);
+    assert.match(res.errors[0]?.error ?? '', /quota/i);
+  });
+
+  it('runs async sync jobs non-blockingly, deduplicates concurrent runs, and allows global sync when only SimpleFIN is in cooldown', async () => {
+    const nowDate = new Date('2026-12-28T12:00:00Z');
+    const { snapTrade, simpleFin, service } = makeService({ now: () => nowDate });
+
+    // Claim SimpleFIN async -> returns running job immediately
+    let releaseSf!: () => void;
+    const sfGate = new Promise<void>((r) => {
+      releaseSf = r;
+    });
+    simpleFin.onFetch = async () => {
+      await sfGate;
+    };
+    const claimedAsync = await service.claimSimplefinTokenAsync({
+      label: 'SF Async',
+      defaultOwner: 'user',
+      setupToken: 'tok-async',
+    });
+    assert.equal(claimedAsync.syncJob.status, 'running');
+    assert.equal(service.getActiveSyncJobCount(), 1);
+
+    // Duplicate startAsyncSync for same connection returns the same running job_id
+    const dupJob = await service.startAsyncSync({ connectionId: claimedAsync.connection.id });
+    assert.equal(dupJob.job_id, claimedAsync.syncJob.job_id);
+
+    releaseSf();
+    // Wait for async job completion
+    for (let i = 0; i < 40; i += 1) {
+      const st = service.getSyncJobStatus(claimedAsync.syncJob.job_id);
+      if (st && st.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const doneJob = service.getSyncJobStatus(claimedAsync.syncJob.job_id);
+    assert.equal(doneJob?.status, 'success');
+    assert.equal(service.getActiveSyncJobCount(), 0);
+
+    // SimpleFIN is now in 15-min cooldown: connection-specific async sync throws 429
+    await assert.rejects(
+      () => service.startAsyncSync({ connectionId: claimedAsync.connection.id }),
+      (err: unknown) => err instanceof WealthSyncError && err.statusCode === 429,
+    );
+
+    // Add an active SnapTrade connection -> global startAsyncSync() should succeed (not 429!)
+    await service.registerSnaptradeUser({ label: 'ST Active', defaultOwner: 'user' });
+    snapTrade.accounts = [];
+    const globalJob = await service.startAsyncSync();
+    assert.equal(globalJob.connection_id, null);
+    for (let i = 0; i < 40; i += 1) {
+      const st = service.getSyncJobStatus(globalJob.job_id);
+      if (st && st.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const globalDone = service.getSyncJobStatus(globalJob.job_id);
+    assert.ok(globalDone && globalDone.status !== 'running');
+  });
+
+  it('categorizes Shareworks / Morgan Stanley at Work equity plans and unvested RSU accounts accurately without breaking SnapTrade/retail brokerages', async () => {
+    assert.equal(normalizeInstitutionKey('Shareworks by Morgan Stanley'), 'shareworks');
+    assert.equal(normalizeInstitutionKey('Morgan Stanley at Work'), 'shareworks');
+    assert.equal(normalizeInstitutionKey('Solium Shareworks'), 'shareworks');
+    assert.equal(
+      normalizeInstitutionKey('Morgan Stanley', { orgDomain: 'atwork.morganstanley.com' }),
+      'shareworks',
+    );
+    // Retail Morgan Stanley stays distinct
+    assert.equal(normalizeInstitutionKey('Morgan Stanley'), 'morgan stanley');
+
+    // 1. Pure unvested RSU account -> rsu_vesting, excluded from Net Worth by default
+    const unvestedClass = inferAccountClassificationWithRsu(
+      'Shareworks by Morgan Stanley',
+      'Unvested RSUs (5610)',
+      'investment',
+      17_500_000,
+      { availableBalanceCents: 0, provider: 'simplefin' },
+    );
+    assert.equal(unvestedClass.accountSubtype, 'rsu_vesting');
+    assert.equal(unvestedClass.includeInNetWorth, false);
+    assert.equal(unvestedClass.rsuBalanceMode, 'exclude_unvested');
+
+    // 2. Bundled SimpleFIN Shareworks account (balance > available > 0) -> equity_plan + available_only
+    const bundledClass = inferAccountClassificationWithRsu(
+      'Morgan Stanley at Work',
+      'Equity Awards (5610)',
+      'investment',
+      24_000_000,
+      { availableBalanceCents: 6_500_000, provider: 'simplefin' },
+    );
+    assert.equal(bundledClass.accountSubtype, 'equity_plan');
+    assert.equal(bundledClass.includeInNetWorth, true);
+    assert.equal(bundledClass.rsuBalanceMode, 'available_only');
+
+    // 3. SnapTrade ESPP / Stock Plan account with cash < total must NEVER auto-select available_only
+    const snapClass = inferAccountClassificationWithRsu(
+      'Fidelity',
+      'Employee Stock Plan',
+      'brokerage',
+      24_000_000,
+      { availableBalanceCents: 500_000, provider: 'snaptrade' },
+    );
+    assert.equal(snapClass.accountSubtype, 'equity_plan');
+    assert.equal(snapClass.rsuBalanceMode, 'full_balance');
+
+    // 4. Self-healing on re-sync updates previously miscategorized Shareworks account while respecting user edits
+    const nowDate = new Date('2026-12-28T16:00:00Z');
+    const { db, simpleFin, service } = makeService({ now: () => nowDate });
+    const conn = (
+      await service.claimSimplefinToken({
+        label: 'SF Shareworks',
+        defaultOwner: 'user',
+        setupToken: 'tok-sw',
+      })
+    ).connection;
+
+    // Seed a legacy miscategorized Shareworks account (subtype='general', include_in_net_worth=true)
+    const legacyAcc = await db.upsertAccount({
+      institution: 'Shareworks by Morgan Stanley',
+      account_label: 'Unvested RSUs (5610)',
+      account_last4: '5610',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'general',
+      rsu_balance_mode: 'full_balance',
+      include_in_net_worth: true,
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:sw-unvested-1',
+    });
+    await db.upsertWealthProviderAccount({
+      connection_id: conn.id,
+      provider: 'simplefin',
+      external_account_id: 'sw-unvested-1',
+      institution_name: 'Shareworks by Morgan Stanley',
+      account_name: 'Unvested RSUs (5610)',
+      account_number_last4: '5610',
+      canonical_account_id: legacyAcc.id,
+      sync_status: 'linked',
+    });
+
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sw-unvested-1',
+          name: 'Unvested RSUs (5610)',
+          accountNumberLast4: '5610',
+          org: {
+            id: 'shareworks.solium.com',
+            name: 'Shareworks by Morgan Stanley',
+            domain: 'shareworks.solium.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 17_500_000,
+          availableBalanceCents: 0,
+        }),
+      ],
+    };
+
+    await service.syncConnection(conn.id, 'scheduled');
+    const healed = await db.getAccount(legacyAcc.id);
+    assert.equal(healed?.account_subtype, 'rsu_vesting');
+    assert.equal(healed?.rsu_balance_mode, 'exclude_unvested');
+    assert.equal(healed?.include_in_net_worth, false);
+
+    // If user manually switches it back and stamps classification_user_edited, next sync preserves their choice
+    await db.updateAccount(legacyAcc.id, {
+      account_subtype: 'equity_plan',
+      rsu_balance_mode: 'full_balance',
+      include_in_net_worth: true,
+    });
+    const pa = (await db.listWealthProviderAccounts({ canonicalAccountId: legacyAcc.id }))[0]!;
+    await db.upsertWealthProviderAccount({
+      ...pa,
+      metadata_json: { ...(pa.metadata_json ?? {}), classification_user_edited: true },
+    });
+    await service.syncConnection(conn.id, 'scheduled');
+    const preserved = await db.getAccount(legacyAcc.id);
+    assert.equal(preserved?.account_subtype, 'equity_plan');
+    assert.equal(preserved?.rsu_balance_mode, 'full_balance');
+    assert.equal(preserved?.include_in_net_worth, true);
   });
 });

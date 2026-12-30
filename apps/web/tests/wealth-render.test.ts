@@ -10,6 +10,7 @@ import type {
   AccountRecord,
   WealthHoldingsResponse,
   WealthOverviewResponse,
+  WealthProjectionResponse,
   WealthTransactionsResponse,
 } from '@w2fu/shared';
 import { buildHtmlCspHeader, generateCspNonce } from '../../api/src/security.js';
@@ -300,6 +301,12 @@ function buildPopulatedOverview(reqUrl: URL): WealthOverviewResponse {
   const baseNetWorth = accountId === 1 ? 45_000_000 : 120_000_000;
   const rsuAdd = includeRsu ? 15_000_000 : 0;
   const taxSub = includeTax ? 2_000_000 : 0;
+  const deductCards = reqUrl.searchParams.get('deduct_cards_from_accessible') !== '0';
+  const wealthScope = (reqUrl.searchParams.get('wealth_scope') || 'all') as NonNullable<
+    WealthOverviewResponse['wealth_scope']
+  >;
+  const accessibleCents = deductCards ? 60_000_000 : 60_300_000;
+  const retirementLongTermCents = deductCards ? 60_000_000 : 59_700_000;
 
   return {
     owner,
@@ -309,6 +316,7 @@ function buildPopulatedOverview(reqUrl: URL): WealthOverviewResponse {
     include_tax: includeTax,
     tax_year: 2026,
     account_id: accountId,
+    wealth_scope: wealthScope,
     as_of_date: '2026-12-28',
     net_worth_cents: baseNetWorth + rsuAdd - taxSub,
     assets_cents: accountId === 1 ? 45_000_000 : 120_300_000,
@@ -317,6 +325,43 @@ function buildPopulatedOverview(reqUrl: URL): WealthOverviewResponse {
     delta_pct: 3.0,
     coverage: period === '1Y' ? 'partial' : 'full',
     baseline_date: period === '1Y' ? '2026-12-18' : '2026-11-28',
+    wealth_buckets: {
+      total: {
+        net_worth_cents: 120_000_000,
+        assets_cents: 120_300_000,
+        liabilities_cents: -300_000,
+        delta_cents: 3_500_000,
+        delta_pct: 3.0,
+        coverage: 'full',
+        baseline_date: '2026-11-28',
+      },
+      accessible: {
+        net_worth_cents: accessibleCents,
+        assets_cents: 60_300_000,
+        liabilities_cents: deductCards ? -300_000 : 0,
+        delta_cents: 1_500_000,
+        delta_pct: 2.56,
+        coverage: 'full',
+        baseline_date: '2026-11-28',
+        cash_cents: 15_300_000,
+        taxable_investments_cents: 45_000_000,
+        short_term_debt_cents: deductCards ? -300_000 : 0,
+        deduct_cards: deductCards,
+      },
+      retirement_long_term: {
+        net_worth_cents: retirementLongTermCents,
+        assets_cents: 60_000_000,
+        liabilities_cents: deductCards ? 0 : -300_000,
+        delta_cents: 2_000_000,
+        delta_pct: 3.45,
+        coverage: 'full',
+        baseline_date: '2026-11-28',
+        retirement_hsa_529_cents: 60_000_000,
+        real_estate_other_cents: 0,
+        long_term_debt_cents: deductCards ? 0 : -300_000,
+      },
+    },
+    rsu_double_count_warning: null,
     trend: [
       {
         date: '2026-12-18',
@@ -664,6 +709,179 @@ const TRANSACTIONS_STUB: WealthTransactionsResponse = {
   ],
 };
 
+const PROJECTION_STUB: WealthProjectionResponse = {
+  owner: 'overall',
+  include_half_joint: false,
+  deduct_cards_from_accessible: true,
+  as_of_date: '2026-12-28',
+  horizon_years: 4,
+  starting: {
+    accessible_cents: 60_000_000,
+    retirement_investable_cents: 60_000_000,
+    real_estate_other_net_cents: 0,
+    retirement_long_term_cents: 60_000_000,
+    total_cents: 120_000_000,
+    unvested_rsu_after_tax_cents: 15_000_000,
+  },
+  assumptions: {
+    horizon_years: 4,
+    annual_net_paycheck_cents: 18_000_000,
+    annual_retirement_contrib_cents: 3_000_000,
+    rsu_price_multiplier_pct: 100,
+    expected_annual_return_pct: 6,
+    salary_growth_pct: 3,
+    expense_mode: 'off',
+    monthly_expense_cents: 800_000,
+  },
+  paycheck_provenance: {
+    source_tax_year: 2026,
+    payslip_count: 24,
+    earners_included: ['user'],
+    has_data: true,
+    auto_annual_net_paycheck_cents: 18_000_000,
+    auto_annual_retirement_contrib_cents: 3_000_000,
+  },
+  expense_provenance: {
+    has_history: true,
+    observed_days: 180,
+    transaction_count: 142,
+    window_start: '2026-07-01',
+    window_end: '2026-12-28',
+    estimated_monthly_expense_cents: 800_000,
+    confidence: 'high',
+  },
+  rsu_schedule_base: [
+    {
+      year_index: 1,
+      label: 'Year 1 (2027)',
+      period_start: '2026-12-29',
+      period_end: '2027-12-28',
+      gross_cents: 10_000_000,
+      estimated_tax_cents: 4_000_000,
+      after_tax_cents: 6_000_000,
+      shares_count: '100',
+    },
+    {
+      year_index: 2,
+      label: 'Year 2 (2028)',
+      period_start: '2027-12-29',
+      period_end: '2028-12-28',
+      gross_cents: 10_000_000,
+      estimated_tax_cents: 4_000_000,
+      after_tax_cents: 6_000_000,
+      shares_count: '100',
+    },
+    {
+      year_index: 3,
+      label: 'Year 3 (2029)',
+      period_start: '2028-12-29',
+      period_end: '2029-12-28',
+      gross_cents: 5_000_000,
+      estimated_tax_cents: 2_000_000,
+      after_tax_cents: 3_000_000,
+      shares_count: '50',
+    },
+    {
+      year_index: 4,
+      label: 'Year 4 (2030)',
+      period_start: '2029-12-29',
+      period_end: '2030-12-28',
+      gross_cents: 0,
+      estimated_tax_cents: 0,
+      after_tax_cents: 0,
+      shares_count: '0',
+    },
+  ],
+  rsu_beyond_horizon_after_tax_cents: 0,
+  points: [
+    {
+      year_index: 1,
+      label: 'Year 1 (2027)',
+      period_start: '2026-12-29',
+      period_end: '2027-12-28',
+      net_paycheck_cents: 18_000_000,
+      retirement_contrib_cents: 3_000_000,
+      vested_rsu_gross_cents: 10_000_000,
+      vested_rsu_tax_cents: 4_000_000,
+      vested_rsu_after_tax_cents: 6_000_000,
+      expenses_cents: 0,
+      accessible_growth_cents: 3_600_000,
+      retirement_growth_cents: 3_600_000,
+      total_growth_cents: 7_200_000,
+      accessible_end_cents: 87_600_000,
+      retirement_investable_end_cents: 66_600_000,
+      real_estate_other_end_cents: 0,
+      retirement_long_term_end_cents: 66_600_000,
+      total_end_cents: 154_200_000,
+      remaining_unvested_rsu_after_tax_cents: 9_000_000,
+    },
+    {
+      year_index: 2,
+      label: 'Year 2 (2028)',
+      period_start: '2027-12-29',
+      period_end: '2028-12-28',
+      net_paycheck_cents: 18_540_000,
+      retirement_contrib_cents: 3_000_000,
+      vested_rsu_gross_cents: 10_000_000,
+      vested_rsu_tax_cents: 4_000_000,
+      vested_rsu_after_tax_cents: 6_000_000,
+      expenses_cents: 0,
+      accessible_growth_cents: 5_256_000,
+      retirement_growth_cents: 3_996_000,
+      total_growth_cents: 9_252_000,
+      accessible_end_cents: 117_396_000,
+      retirement_investable_end_cents: 73_596_000,
+      real_estate_other_end_cents: 0,
+      retirement_long_term_end_cents: 73_596_000,
+      total_end_cents: 190_992_000,
+      remaining_unvested_rsu_after_tax_cents: 3_000_000,
+    },
+    {
+      year_index: 3,
+      label: 'Year 3 (2029)',
+      period_start: '2028-12-29',
+      period_end: '2029-12-28',
+      net_paycheck_cents: 19_096_200,
+      retirement_contrib_cents: 3_000_000,
+      vested_rsu_gross_cents: 5_000_000,
+      vested_rsu_tax_cents: 2_000_000,
+      vested_rsu_after_tax_cents: 3_000_000,
+      expenses_cents: 0,
+      accessible_growth_cents: 7_043_760,
+      retirement_growth_cents: 4_415_760,
+      total_growth_cents: 11_459_520,
+      accessible_end_cents: 146_535_960,
+      retirement_investable_end_cents: 81_011_760,
+      real_estate_other_end_cents: 0,
+      retirement_long_term_end_cents: 81_011_760,
+      total_end_cents: 227_547_720,
+      remaining_unvested_rsu_after_tax_cents: 0,
+    },
+    {
+      year_index: 4,
+      label: 'Year 4 (2030)',
+      period_start: '2029-12-29',
+      period_end: '2030-12-28',
+      net_paycheck_cents: 19_669_086,
+      retirement_contrib_cents: 3_000_000,
+      vested_rsu_gross_cents: 0,
+      vested_rsu_tax_cents: 0,
+      vested_rsu_after_tax_cents: 0,
+      expenses_cents: 0,
+      accessible_growth_cents: 8_792_158,
+      retirement_growth_cents: 4_860_706,
+      total_growth_cents: 13_652_864,
+      accessible_end_cents: 174_997_204,
+      retirement_investable_end_cents: 88_872_466,
+      real_estate_other_end_cents: 0,
+      retirement_long_term_end_cents: 88_872_466,
+      total_end_cents: 263_869_670,
+      remaining_unvested_rsu_after_tax_cents: 0,
+    },
+  ],
+  has_cash_flow_deficit: false,
+};
+
 async function startWealthTestServer(
   opts: { empty?: boolean; includeCadBrokerage?: boolean } = {},
 ): Promise<{
@@ -883,6 +1101,28 @@ async function startWealthTestServer(
             total_count: filtered.length,
           };
         }
+      } else if (reqPath === '/api/wealth/projection') {
+        body = PROJECTION_STUB;
+      } else if (reqPath === '/api/wealth/sync/status') {
+        body = {
+          job_id: 'job-1',
+          status: 'succeeded',
+          connection_id: null,
+          started_at: '2026-12-28T20:00:00Z',
+          completed_at: '2026-12-28T20:00:02Z',
+          result: {
+            runs: [],
+            status: 'success',
+            accounts_synced: 5,
+            snapshots_written: 5,
+            holdings_synced: 2,
+            transactions_synced: 2,
+            pending_review_count: 1,
+            warnings: [],
+            errors: [],
+          },
+          error: null,
+        };
       } else if (reqPath === '/api/wealth/connections') {
         body = {
           wealth_sync_enabled: true,
@@ -1292,5 +1532,102 @@ test('Wealth non-USD Account Detail renders Holdings summary and Cash Flow KPIs 
   );
 
   assert.deepEqual(val.csp, []);
+  assert.deepEqual(uncaughtErrors, []);
+});
+
+test('Wealth 3-KPI Accessible Strip and 4-Year Projection sub-tab render cleanly without CSP violations', async (t) => {
+  const { server, port, recordedCalls } = await startWealthTestServer();
+  t.after(() => closeServer(server));
+  const { debugOrigin } = await launchChrome(t, 'w2fu-wealth-proj-');
+  const cdp = await openPage(debugOrigin, 'about:blank');
+  t.after(() => cdp.close());
+
+  const uncaughtErrors: string[] = [];
+  cdp.on('Runtime.exceptionThrown', (params) => {
+    uncaughtErrors.push(JSON.stringify(params));
+  });
+
+  await cdp.call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    screenWidth: 1440,
+    screenHeight: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.call('Page.navigate', { url: `http://127.0.0.1:${port}/wealth` });
+
+  let ready = false;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const res = await cdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="wealth-3kpi-strip"]'))`,
+      returnByValue: true,
+    });
+    if ((res.result as { value?: boolean })?.value) {
+      ready = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(ready, true, '3-KPI strip did not render in time');
+
+  const kpiSnap = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      totalText: document.querySelector('[data-testid="wealth-kpi-total"]')?.textContent || '',
+      accessibleText: document.querySelector('[data-testid="wealth-kpi-accessible"]')?.textContent || '',
+      retirementText: document.querySelector('[data-testid="wealth-kpi-retirement"]')?.textContent || '',
+    }))()`,
+    returnByValue: true,
+  });
+  const kpis = (kpiSnap.result as { value?: Record<string, string> })?.value ?? {};
+  assert.match(kpis.totalText ?? '', /\$1,200,000\.00/);
+  assert.match(kpis.accessibleText ?? '', /\$600,000\.00/);
+  assert.match(kpis.retirementText ?? '', /\$600,000\.00/);
+
+  // Click Readily Accessible KPI -> triggers wealth_scope=accessible fetch
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="wealth-kpi-accessible"] button')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.ok(
+    recordedCalls.some(
+      (c) => c.includes('/api/wealth/overview') && c.includes('wealth_scope=accessible'),
+    ),
+    `Expected wealth_scope=accessible request, saw: ${recordedCalls.join(', ')}`,
+  );
+
+  // Switch to 4-Year Projection sub-tab
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="wealth-subtab-projection"]')?.click()`,
+  });
+  let projReady = false;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const res = await cdp.call('Runtime.evaluate', {
+      expression: `Boolean(document.querySelector('[data-testid="wealth-projection-view"]') && document.querySelector('[data-testid="wealth-projection-chart"] svg'))`,
+      returnByValue: true,
+    });
+    if ((res.result as { value?: boolean })?.value) {
+      projReady = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(projReady, true, '4-Year Projection view & SVG chart did not render in time');
+
+  const projSnap = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      pathname: window.location.pathname,
+      text: document.querySelector('[data-testid="wealth-projection-view"]')?.textContent || '',
+      csp: window.__cspViolations || [],
+    }))()`,
+    returnByValue: true,
+  });
+  const projVal = (projSnap.result as { value?: { pathname: string; text: string; csp: string[] } })
+    ?.value ?? { pathname: '', text: '', csp: [] };
+  assert.equal(projVal.pathname, '/wealth/projection');
+  assert.match(projVal.text, /Projection Inputs/);
+  assert.match(projVal.text, /Year 1/);
+  assert.match(projVal.text, /Year 4/);
+  assert.deepEqual(projVal.csp, []);
   assert.deepEqual(uncaughtErrors, []);
 });

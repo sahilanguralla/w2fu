@@ -8,6 +8,7 @@ import type {
   StockPriceServicePort,
   SyncServicePort,
   WealthAnalyticsServicePort,
+  WealthProjectionServicePort,
   WealthSyncServicePort,
 } from '@w2fu/shared';
 import type { ActiveSessionRecord, DatabasePort } from '../types/db.js';
@@ -31,6 +32,7 @@ export interface AppContext {
   stockPriceService: StockPriceServicePort;
   wealthSyncService: WealthSyncServicePort;
   wealthAnalyticsService: WealthAnalyticsServicePort;
+  wealthProjectionService?: WealthProjectionServicePort;
   pdfCache: SafePdfCachePort;
   nextcloudClient: NextcloudClientPort;
   staticRoot: string;

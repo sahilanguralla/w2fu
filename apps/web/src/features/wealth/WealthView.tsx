@@ -20,15 +20,20 @@ import Divider from '@mui/material/Divider';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
+import Tab from '@mui/material/Tab';
+import Tabs from '@mui/material/Tabs';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import type {
   OwnerRole,
+  WealthBucketScope,
   WealthHoldingsResponse,
   WealthOverviewResponse,
   WealthOwnerScope,
   WealthPeriod,
+  WealthSyncResult,
   WealthTransactionsResponse,
 } from '@w2fu/shared';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -36,12 +41,14 @@ import {
   getErrorMessage,
   getWealthHoldings,
   getWealthOverview,
+  getWealthSyncStatus,
   getWealthTransactions,
   isUnauthorizedError,
   type OwnerLabels,
   triggerWealthSync,
   type WealthHoldingsSort,
 } from '../../api/client';
+import type { WealthSubTab } from '../../app/router';
 import { formatCurrency, formatTimestamp } from '../../shared/formatters';
 import AddAccountModal from '../accounts/AddAccountModal';
 import AccountBalanceHistoryModal, { type AccountModalTab } from './AccountBalanceHistoryModal';
@@ -49,11 +56,14 @@ import AccountsTreeRail from './AccountsTreeRail';
 import HoldingsTableCard from './HoldingsTableCard';
 import NetWorthTrendChart from './NetWorthTrendChart';
 import TransactionsCashFlowCard from './TransactionsCashFlowCard';
+import WealthProjectionView from './WealthProjectionView';
 import {
   formatAccountSubtypeLabel,
+  formatCompactCurrency,
   formatDeltaPercent,
   formatNativeOrUsd,
   formatPeriodDeltaLabel,
+  formatRsuBalanceModeLabel,
   formatSourceBadge,
   formatTaxWrapperLabel,
   isInvestmentAccount,
@@ -62,6 +72,8 @@ import {
 } from './wealth-helpers';
 
 export interface WealthViewProps {
+  subTab?: WealthSubTab;
+  onSubTabChange?: (next: WealthSubTab) => void;
   selectedAccountId: number | null;
   onSelectAccount: (id: number | null) => void;
   ownerLabels: OwnerLabels;
@@ -95,6 +107,8 @@ function getDeltaColor(cents: number | null | undefined): string {
 }
 
 export default function WealthView({
+  subTab: controlledSubTab,
+  onSubTabChange,
   selectedAccountId,
   onSelectAccount,
   ownerLabels,
@@ -102,9 +116,18 @@ export default function WealthView({
   onNavigateIntegrations,
   onUnauthorized,
 }: WealthViewProps) {
+  const [internalSubTab, setInternalSubTab] = useState<WealthSubTab>('overview');
+  const activeSubTab: WealthSubTab = controlledSubTab ?? internalSubTab;
+  const handleSubTabChange = (next: WealthSubTab) => {
+    setInternalSubTab(next);
+    onSubTabChange?.(next);
+  };
+
   const [owner, setOwner] = useState<WealthOwnerScope>('overall');
   const [includeHalfJoint, setIncludeHalfJoint] = useState(false);
   const [period, setPeriod] = useState<WealthPeriod>('1M');
+  const [wealthScope, setWealthScope] = useState<WealthBucketScope>('total');
+  const [deductCardsFromAccessible, setDeductCardsFromAccessible] = useState(true);
   const [includeRsu, setIncludeRsu] = useState(false);
   const [includeTax, setIncludeTax] = useState(false);
 
@@ -132,6 +155,14 @@ export default function WealthView({
   const overviewReqRef = useRef(0);
   const holdingsReqRef = useRef(0);
   const txReqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadOverview = useCallback(async () => {
     const reqId = ++overviewReqRef.current;
@@ -142,6 +173,8 @@ export default function WealthView({
         owner,
         include_half_joint: includeHalfJoint,
         period,
+        wealth_scope: wealthScope,
+        deduct_cards_from_accessible: deductCardsFromAccessible,
         include_rsu: includeRsu,
         include_tax: includeTax,
         account_id: selectedAccountId,
@@ -160,7 +193,17 @@ export default function WealthView({
         setLoadingOverview(false);
       }
     }
-  }, [includeHalfJoint, includeRsu, includeTax, onUnauthorized, owner, period, selectedAccountId]);
+  }, [
+    deductCardsFromAccessible,
+    includeHalfJoint,
+    includeRsu,
+    includeTax,
+    onUnauthorized,
+    owner,
+    period,
+    selectedAccountId,
+    wealthScope,
+  ]);
 
   const loadHoldings = useCallback(async () => {
     const reqId = ++holdingsReqRef.current;
@@ -171,6 +214,8 @@ export default function WealthView({
         owner,
         include_half_joint: includeHalfJoint,
         period,
+        wealth_scope: wealthScope,
+        deduct_cards_from_accessible: deductCardsFromAccessible,
         account_id: selectedAccountId,
         sort: holdingsSort,
       });
@@ -188,7 +233,16 @@ export default function WealthView({
         setLoadingHoldings(false);
       }
     }
-  }, [holdingsSort, includeHalfJoint, onUnauthorized, owner, period, selectedAccountId]);
+  }, [
+    deductCardsFromAccessible,
+    holdingsSort,
+    includeHalfJoint,
+    onUnauthorized,
+    owner,
+    period,
+    selectedAccountId,
+    wealthScope,
+  ]);
 
   const loadTransactions = useCallback(async () => {
     const reqId = ++txReqRef.current;
@@ -275,7 +329,36 @@ export default function WealthView({
     setSyncing(true);
     setBanner(null);
     try {
-      const result = await triggerWealthSync();
+      const raw = await triggerWealthSync({ async: true });
+      let result: WealthSyncResult;
+      if ('job_id' in raw) {
+        setBanner({
+          type: 'info',
+          text: 'Wealth sync running in background...',
+        });
+        let finished: WealthSyncResult | null = null;
+        for (let attempt = 0; attempt < 120; attempt += 1) {
+          if (!mountedRef.current) return;
+          const { job } = await getWealthSyncStatus(raw.job_id);
+          if (job && job.status !== 'running') {
+            if (job.result) {
+              finished = job.result;
+              break;
+            }
+            throw new Error(job.error || 'Background wealth sync failed.');
+          }
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 2000);
+          });
+        }
+        if (!finished) {
+          throw new Error('Wealth sync is still running in the background; refresh shortly.');
+        }
+        result = finished;
+      } else {
+        result = raw;
+      }
+      if (!mountedRef.current) return;
       const warnSuffix =
         result.warnings.length > 0 ? ` (${result.warnings.length} warning(s))` : '';
       setBanner({
@@ -285,13 +368,16 @@ export default function WealthView({
       });
       await refreshAll();
     } catch (err: unknown) {
+      if (!mountedRef.current) return;
       if (isUnauthorizedError(err)) {
         onUnauthorized?.();
         return;
       }
       setBanner({ type: 'error', text: getErrorMessage(err, 'Wealth sync failed.') });
     } finally {
-      setSyncing(false);
+      if (mountedRef.current) {
+        setSyncing(false);
+      }
     }
   };
 
@@ -365,6 +451,22 @@ export default function WealthView({
 
   return (
     <Stack spacing={2} sx={{ minWidth: 0 }}>
+      {/* Wealth Workspace Sub-Tabs: Overview | 4-Year Projection */}
+      <Paper sx={{ px: 1.5, pt: 0.5, minWidth: 0 }}>
+        <Tabs
+          value={activeSubTab}
+          onChange={(_e, next: WealthSubTab) => handleSubTabChange(next)}
+          aria-label="Wealth workspace views"
+        >
+          <Tab value="overview" label="Overview" data-testid="wealth-subtab-overview" />
+          <Tab
+            value="projection"
+            label="4-Year Projection"
+            data-testid="wealth-subtab-projection"
+          />
+        </Tabs>
+      </Paper>
+
       {/* Top Control Bar */}
       <Paper data-testid="wealth-control-bar" sx={{ p: 1.5, minWidth: 0 }}>
         <Stack
@@ -417,45 +519,61 @@ export default function WealthView({
               />
             ) : null}
 
-            <ToggleButtonGroup
-              size="small"
-              exclusive
-              value={period}
-              onChange={(_e, next: WealthPeriod | null) => {
-                if (next) {
-                  setPeriod(next);
-                  setTxPage(0);
-                }
-              }}
-              aria-label="Timeframe"
-            >
-              {PERIOD_OPTIONS.map((p) => (
-                <ToggleButton key={p} value={p} data-testid={`wealth-period-${p}`}>
-                  {p}
-                </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
+            {activeSubTab === 'overview' ? (
+              <>
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={period}
+                  onChange={(_e, next: WealthPeriod | null) => {
+                    if (next) {
+                      setPeriod(next);
+                      setTxPage(0);
+                    }
+                  }}
+                  aria-label="Timeframe"
+                >
+                  {PERIOD_OPTIONS.map((p) => (
+                    <ToggleButton key={p} value={p} data-testid={`wealth-period-${p}`}>
+                      {p}
+                    </ToggleButton>
+                  ))}
+                </ToggleButtonGroup>
 
-            <Chip
-              label="+ Unvested RSUs"
-              clickable
-              color={includeRsu ? 'primary' : 'default'}
-              variant={includeRsu ? 'filled' : 'outlined'}
-              onClick={() => setIncludeRsu((prev) => !prev)}
-              aria-pressed={includeRsu}
-              data-testid="wealth-overlay-rsu"
-              sx={{ fontWeight: 600 }}
-            />
-            <Chip
-              label="− Est. Unpaid Tax"
-              clickable
-              color={includeTax ? 'warning' : 'default'}
-              variant={includeTax ? 'filled' : 'outlined'}
-              onClick={() => setIncludeTax((prev) => !prev)}
-              aria-pressed={includeTax}
-              data-testid="wealth-overlay-tax"
-              sx={{ fontWeight: 600 }}
-            />
+                <Tooltip
+                  title={
+                    wealthScope === 'accessible'
+                      ? 'Unvested RSUs are excluded from Readily Accessible Wealth. Switch to Total Net Worth to overlay them.'
+                      : ''
+                  }
+                >
+                  <span>
+                    <Chip
+                      label="+ Unvested RSUs"
+                      clickable={wealthScope === 'total'}
+                      disabled={wealthScope !== 'total'}
+                      color={includeRsu && wealthScope === 'total' ? 'primary' : 'default'}
+                      variant={includeRsu && wealthScope === 'total' ? 'filled' : 'outlined'}
+                      onClick={() => setIncludeRsu((prev) => !prev)}
+                      aria-pressed={includeRsu && wealthScope === 'total'}
+                      data-testid="wealth-overlay-rsu"
+                      sx={{ fontWeight: 600 }}
+                    />
+                  </span>
+                </Tooltip>
+                <Chip
+                  label="− Est. Unpaid Tax"
+                  clickable={wealthScope !== 'retirement'}
+                  disabled={wealthScope === 'retirement'}
+                  color={includeTax && wealthScope !== 'retirement' ? 'warning' : 'default'}
+                  variant={includeTax && wealthScope !== 'retirement' ? 'filled' : 'outlined'}
+                  onClick={() => setIncludeTax((prev) => !prev)}
+                  aria-pressed={includeTax && wealthScope !== 'retirement'}
+                  data-testid="wealth-overlay-tax"
+                  sx={{ fontWeight: 600 }}
+                />
+              </>
+            ) : null}
           </Stack>
 
           <Stack
@@ -534,11 +652,25 @@ export default function WealthView({
         </Alert>
       ) : null}
 
+      {overview?.rsu_double_count_warning ? (
+        <Alert severity="warning" data-testid="wealth-rsu-double-count-warning">
+          {overview.rsu_double_count_warning}
+        </Alert>
+      ) : null}
+
       {syncFresh && syncFresh.warnings.length > 0 ? (
         <Alert severity="warning">Sync warnings: {syncFresh.warnings.join(' · ')}</Alert>
       ) : null}
 
-      {loadingOverview && !overview ? (
+      {activeSubTab === 'projection' ? (
+        <WealthProjectionView
+          owner={owner}
+          includeHalfJoint={includeHalfJoint}
+          deductCardsFromAccessible={deductCardsFromAccessible}
+          ownerLabels={ownerLabels}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : loadingOverview && !overview ? (
         <Paper sx={{ p: 4, textAlign: 'center' }}>
           <CircularProgress size={28} />
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
@@ -639,6 +771,8 @@ export default function WealthView({
           <AccountsTreeRail
             ownerScope={owner}
             includeHalfJoint={includeHalfJoint}
+            wealthScope={wealthScope}
+            deductCardsFromAccessible={deductCardsFromAccessible}
             ownerLabels={ownerLabels}
             period={period}
             coverage={allAccountsSummary?.coverage ?? overview.coverage}
@@ -746,6 +880,16 @@ export default function WealthView({
                             ) : null}
                             {selectedAccountItem.account.include_in_net_worth === false ? (
                               <Chip label="Excluded from Net Worth" variant="outlined" />
+                            ) : null}
+                            {selectedAccountItem.rsu_balance_mode &&
+                            selectedAccountItem.rsu_balance_mode !== 'full_balance' ? (
+                              <Chip
+                                label={formatRsuBalanceModeLabel(
+                                  selectedAccountItem.rsu_balance_mode,
+                                )}
+                                color="info"
+                                variant="outlined"
+                              />
                             ) : null}
                           </Stack>
                         </Box>
@@ -940,6 +1084,256 @@ export default function WealthView({
             ) : (
               /* --- Unified Command Center (All Accounts) --- */
               <>
+                {/* Always-Visible 3-KPI Side-by-Side Strip (Option 2B) */}
+                {overview.wealth_buckets ? (
+                  <Box
+                    data-testid="wealth-3kpi-strip"
+                    sx={{
+                      display: 'grid',
+                      gridTemplateColumns: {
+                        xs: 'minmax(0, 1fr)',
+                        md: 'repeat(3, minmax(0, 1fr))',
+                      },
+                      gap: 1.5,
+                    }}
+                  >
+                    {(() => {
+                      const buckets = overview.wealth_buckets;
+                      const rsuAdd = includeRsu
+                        ? overview.rsu_overlay.after_tax_rsu_value_cents
+                        : 0;
+                      const taxSub = includeTax ? overview.tax_overlay.unpaid_tax_cents : 0;
+                      const totalCardVal = buckets.total.net_worth_cents + rsuAdd - taxSub;
+                      const accessibleCardVal = buckets.accessible.net_worth_cents - taxSub;
+                      const retirementCardVal = buckets.retirement_long_term.net_worth_cents;
+
+                      const totalSubParts: string[] = [];
+                      if (includeRsu || includeTax) {
+                        totalSubParts.push(
+                          `Base ${formatCompactCurrency(buckets.total.net_worth_cents)}`,
+                        );
+                        if (includeRsu) {
+                          totalSubParts.push(`+${formatCompactCurrency(rsuAdd)} RSUs`);
+                        }
+                        if (includeTax) {
+                          totalSubParts.push(`−${formatCompactCurrency(taxSub)} Tax`);
+                        }
+                      } else {
+                        totalSubParts.push(
+                          `Assets ${formatCompactCurrency(buckets.total.assets_cents)} · Debt ${formatCompactCurrency(buckets.total.liabilities_cents)}`,
+                        );
+                      }
+
+                      return (
+                        <>
+                          <Card
+                            data-testid="wealth-kpi-total"
+                            sx={{
+                              borderColor: wealthScope === 'total' ? 'primary.main' : 'divider',
+                              borderWidth: wealthScope === 'total' ? 2 : 1,
+                            }}
+                          >
+                            <CardActionArea onClick={() => setWealthScope('total')}>
+                              <CardContent sx={{ p: 1.75, '&:last-child': { pb: 1.75 } }}>
+                                <Stack
+                                  direction="row"
+                                  spacing={1}
+                                  sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}
+                                >
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ fontWeight: 700, textTransform: 'uppercase' }}
+                                  >
+                                    Total Net Worth
+                                  </Typography>
+                                  <Typography
+                                    variant="caption"
+                                    className="mono-value"
+                                    sx={{
+                                      fontWeight: 700,
+                                      color: getDeltaColor(buckets.total.delta_cents),
+                                    }}
+                                  >
+                                    {buckets.total.delta_cents !== null
+                                      ? formatCurrency(buckets.total.delta_cents, {
+                                          showSign: true,
+                                        })
+                                      : '—'}
+                                  </Typography>
+                                </Stack>
+                                <Typography
+                                  variant="h5"
+                                  className="mono-value"
+                                  sx={{ fontWeight: 700, mt: 0.25 }}
+                                >
+                                  {formatCurrency(totalCardVal)}
+                                </Typography>
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                  className="mono-value"
+                                  sx={{ display: 'block', mt: 0.25 }}
+                                >
+                                  {totalSubParts.join(' · ')}
+                                </Typography>
+                              </CardContent>
+                            </CardActionArea>
+                          </Card>
+
+                          <Card
+                            data-testid="wealth-kpi-accessible"
+                            sx={{
+                              borderColor:
+                                wealthScope === 'accessible' ? 'primary.main' : 'divider',
+                              borderWidth: wealthScope === 'accessible' ? 2 : 1,
+                            }}
+                          >
+                            <CardActionArea onClick={() => setWealthScope('accessible')}>
+                              <CardContent sx={{ p: 1.75, pb: 1 }}>
+                                <Stack
+                                  direction="row"
+                                  spacing={1}
+                                  sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}
+                                >
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ fontWeight: 700, textTransform: 'uppercase' }}
+                                  >
+                                    Readily Accessible
+                                  </Typography>
+                                  <Typography
+                                    variant="caption"
+                                    className="mono-value"
+                                    sx={{
+                                      fontWeight: 700,
+                                      color: getDeltaColor(buckets.accessible.delta_cents),
+                                    }}
+                                  >
+                                    {buckets.accessible.delta_cents !== null
+                                      ? formatCurrency(buckets.accessible.delta_cents, {
+                                          showSign: true,
+                                        })
+                                      : '—'}
+                                  </Typography>
+                                </Stack>
+                                <Typography
+                                  variant="h5"
+                                  className="mono-value"
+                                  sx={{ fontWeight: 700, mt: 0.25 }}
+                                >
+                                  {formatCurrency(accessibleCardVal)}
+                                </Typography>
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                  className="mono-value"
+                                  sx={{ display: 'block', mt: 0.25 }}
+                                >
+                                  Cash {formatCompactCurrency(buckets.accessible.cash_cents)} ·
+                                  Taxable{' '}
+                                  {formatCompactCurrency(
+                                    buckets.accessible.taxable_investments_cents,
+                                  )}
+                                  {deductCardsFromAccessible
+                                    ? ` · Cards ${formatCompactCurrency(buckets.accessible.short_term_debt_cents)}`
+                                    : ''}
+                                  {includeTax ? ` · −${formatCompactCurrency(taxSub)} Tax` : ''}
+                                </Typography>
+                              </CardContent>
+                            </CardActionArea>
+                            <Box sx={{ px: 1.75, pb: 1 }}>
+                              <FormControlLabel
+                                control={
+                                  <Checkbox
+                                    size="small"
+                                    checked={deductCardsFromAccessible}
+                                    onChange={(e) => setDeductCardsFromAccessible(e.target.checked)}
+                                    data-testid="wealth-accessible-deduct-cards"
+                                  />
+                                }
+                                label={
+                                  <Typography variant="caption" color="text.secondary">
+                                    Subtract credit cards
+                                  </Typography>
+                                }
+                                sx={{ m: 0 }}
+                              />
+                            </Box>
+                          </Card>
+
+                          <Card
+                            data-testid="wealth-kpi-retirement"
+                            sx={{
+                              borderColor:
+                                wealthScope === 'retirement' ? 'primary.main' : 'divider',
+                              borderWidth: wealthScope === 'retirement' ? 2 : 1,
+                            }}
+                          >
+                            <CardActionArea onClick={() => setWealthScope('retirement')}>
+                              <CardContent sx={{ p: 1.75, '&:last-child': { pb: 1.75 } }}>
+                                <Stack
+                                  direction="row"
+                                  spacing={1}
+                                  sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}
+                                >
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ fontWeight: 700, textTransform: 'uppercase' }}
+                                  >
+                                    Retirement &amp; Long-Term
+                                  </Typography>
+                                  <Typography
+                                    variant="caption"
+                                    className="mono-value"
+                                    sx={{
+                                      fontWeight: 700,
+                                      color: getDeltaColor(
+                                        buckets.retirement_long_term.delta_cents,
+                                      ),
+                                    }}
+                                  >
+                                    {buckets.retirement_long_term.delta_cents !== null
+                                      ? formatCurrency(buckets.retirement_long_term.delta_cents, {
+                                          showSign: true,
+                                        })
+                                      : '—'}
+                                  </Typography>
+                                </Stack>
+                                <Typography
+                                  variant="h5"
+                                  className="mono-value"
+                                  sx={{ fontWeight: 700, mt: 0.25 }}
+                                >
+                                  {formatCurrency(retirementCardVal)}
+                                </Typography>
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                  className="mono-value"
+                                  sx={{ display: 'block', mt: 0.25 }}
+                                >
+                                  401(k)/IRA/HSA{' '}
+                                  {formatCompactCurrency(
+                                    buckets.retirement_long_term.retirement_hsa_529_cents,
+                                  )}{' '}
+                                  · Real Estate/Debt{' '}
+                                  {formatCompactCurrency(
+                                    buckets.retirement_long_term.real_estate_other_cents +
+                                      buckets.retirement_long_term.long_term_debt_cents,
+                                  )}
+                                </Typography>
+                              </CardContent>
+                            </CardActionArea>
+                          </Card>
+                        </>
+                      );
+                    })()}
+                  </Box>
+                ) : null}
+
                 {/* Row 1: Net Worth Hero + Chart (8 cols) | Individuals + Liquid Cash vs Unpaid Tax (4 cols) */}
                 <Box
                   sx={{
@@ -973,7 +1367,11 @@ export default function WealthView({
                                 letterSpacing: '0.05em',
                               }}
                             >
-                              Net Worth
+                              {wealthScope === 'accessible'
+                                ? 'Readily Accessible Wealth'
+                                : wealthScope === 'retirement'
+                                  ? 'Retirement & Long-Term Wealth'
+                                  : 'Net Worth'}
                               {owner !== 'overall'
                                 ? ` · ${ownerLabels[owner]}${includeHalfJoint ? ` + 50% ${ownerLabels.joint}` : ''}`
                                 : ' · Overall'}
