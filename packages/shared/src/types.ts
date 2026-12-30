@@ -28,6 +28,7 @@ export type AccountSubtype =
   | 'real_estate'
   | 'general';
 export type AccountSourceKind = 'document' | 'simplefin' | 'snaptrade' | 'manual';
+export type PrimaryDataSource = 'snaptrade' | 'simplefin' | 'manual' | 'document';
 export type SourcePriority = 'snaptrade_first' | 'simplefin_first' | 'manual_only';
 export type FilingStatus = 'mfj' | 'single' | 'mfs' | 'hoh';
 export type DocumentSource = 'nextcloud' | 'ui_upload';
@@ -485,6 +486,32 @@ export interface AccountRecord {
   transactions_source_priority?: SourcePriority;
   created_at: string;
   updated_at: string;
+}
+
+export interface AccountManagementSummary {
+  primary_source: PrimaryDataSource;
+  latest_balance_cents: number | null;
+  latest_snapshot_date: string | null;
+  linked_provider_count: number;
+  linked_providers: ('simplefin' | 'snaptrade')[];
+  linked_document_count: number;
+  has_wealth_data: boolean;
+}
+
+export interface AccountsListResponse {
+  accounts: AccountRecord[];
+  summaries_by_id?: Record<number, AccountManagementSummary>;
+}
+
+export interface ArchiveAccountResponse {
+  account: AccountRecord;
+  ignored_provider_account_ids: number[];
+  linked_document_count: number;
+}
+
+export interface RestoreAccountResponse {
+  account: AccountRecord;
+  relinked_provider_account_ids: number[];
 }
 
 export interface LabelMappingRecord {
@@ -1516,6 +1543,7 @@ export interface WealthAccountTreeItem {
   baseline_date: string | null;
   last_snapshot_date: string | null;
   sources: WealthDataSource[];
+  primary_source?: PrimaryDataSource;
   holdings_count: number;
 }
 
