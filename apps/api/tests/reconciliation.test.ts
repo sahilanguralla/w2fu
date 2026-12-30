@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AccountRecord, DocumentRecord, LineItemRecord } from '@w2fu/shared';
-import { AccountRegistry } from '../src/account-registry.js';
+import { AccountRegistry, inferOwnerFromText } from '../src/account-registry.js';
 import { parseDollarsToCents, parseUsDate } from '../src/parsers/base.js';
 import { reconcileTaxYear } from '../src/reconciliation.js';
 import { FakeDatabase } from './helpers/fake-db.js';
@@ -149,6 +149,43 @@ describe('ParserBaseAndReconciliationTests', () => {
         .length,
       1,
     );
+  });
+
+  it('inferOwnerFromText matches display_name tokens when keywords are empty while ignoring shared surnames and generic labels', () => {
+    const settings = {
+      owners: {
+        user: { display_name: 'Sahil Anguralla', keywords: [] },
+        spouse: { display_name: 'Monali Samaddar', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    };
+    assert.equal(inferOwnerFromText('American Express (Monali)', settings), 'spouse');
+    assert.equal(inferOwnerFromText('Chase Bank (Sahil)', settings), 'user');
+    assert.equal(inferOwnerFromText("Sahil's Individual Fidelity Go (5162)", settings), 'user');
+    assert.equal(inferOwnerFromText('Joint Checking (9999)', settings), 'joint');
+    assert.equal(inferOwnerFromText('Fidelity Individual Brokerage', settings), null);
+
+    // Shared surname ("Smith") must NOT trigger a false individual match, while first names do
+    const sharedSurname = {
+      owners: {
+        user: { display_name: 'Alex Smith', keywords: [] },
+        spouse: { display_name: 'Taylor Smith', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    };
+    assert.equal(inferOwnerFromText('Smith Brokerage Account', sharedSurname), null);
+    assert.equal(inferOwnerFromText('Alex Brokerage Account', sharedSurname), 'user');
+    assert.equal(inferOwnerFromText('Taylor Brokerage Account', sharedSurname), 'spouse');
+
+    // Default generic labels ("Primary", "Spouse") must NOT falsely match generic text
+    const defaultGeneric = {
+      owners: {
+        user: { display_name: 'Primary', keywords: [] },
+        spouse: { display_name: 'Spouse', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    };
+    assert.equal(inferOwnerFromText('Primary Checking Account', defaultGeneric), null);
   });
 
   it('test_workday_ytd_supersedes_older_ytd_and_period_rows_without_double_counting', () => {

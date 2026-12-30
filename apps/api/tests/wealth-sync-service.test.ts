@@ -1420,6 +1420,139 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.deepEqual(links.map((l) => l.provider).sort(), ['simplefin', 'snaptrade']);
   });
 
+  it('detects per-account individual owner from accountName/institutionName on a shared SimpleFIN/SnapTrade connection and respects manual overrides', async () => {
+    const { db, simpleFin, snapTrade, service } = makeService();
+    const baseSettings = await db.getHouseholdSettings();
+    await db.saveHouseholdSettings({
+      ...baseSettings,
+      owners: {
+        user: { display_name: 'Sahil Anguralla', keywords: [] },
+        spouse: { display_name: 'Monali Samaddar', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    });
+
+    // Shared household SimpleFIN connection with default_owner = 'joint' containing both individuals
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-monali-amex',
+          name: 'Platinum Card® (1008)',
+          accountNumberLast4: '1008',
+          org: {
+            id: 'www.americanexpress.com',
+            name: 'American Express (Monali)',
+            domain: 'www.americanexpress.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -746954,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-sahil-amex',
+          name: 'Classic Green Card (3008)',
+          accountNumberLast4: '3008',
+          org: {
+            id: 'www.americanexpress.com',
+            name: 'American Express (Sahil)',
+            domain: 'www.americanexpress.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -3564,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-joint-checking',
+          name: 'Joint Checking (4444)',
+          accountNumberLast4: '4444',
+          org: {
+            id: 'www.chase.com',
+            name: 'Chase Bank (Sahil)',
+            domain: 'www.chase.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 500_000,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-ambiguous-savings',
+          name: 'High Yield Savings (5555)',
+          accountNumberLast4: '5555',
+          org: {
+            id: 'www.ally.com',
+            name: 'Ally Bank',
+            domain: 'www.ally.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 1_000_000,
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+
+    const sfClaim = await service.claimSimplefinToken({
+      label: 'Household SimpleFIN',
+      defaultOwner: 'joint',
+      setupToken: 'valid-token',
+    });
+    assert.equal(sfClaim.syncResult.status, 'success');
+
+    const acctsAfterSf = await db.listAccounts({ activeOnly: true });
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '1008')?.owner, 'spouse');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '3008')?.owner, 'user');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '4444')?.owner, 'joint');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '5555')?.owner, 'joint');
+
+    // SnapTrade connection with default_owner = 'joint' containing named individual accounts
+    const stConn = await service.registerSnaptradeUser({
+      label: 'Household SnapTrade',
+      defaultOwner: 'joint',
+    });
+    snapTrade.accounts = [
+      makeSnapTradeAccount({
+        id: 'st-monali-ira',
+        institutionName: 'Fidelity',
+        name: "Monali's Roth IRA",
+        accountNumberLast4: '8888',
+        balanceCents: 4_000_000,
+      }),
+    ];
+    snapTrade.balancesByAccount.set('st-monali-ira', [
+      { currency: 'USD', cashCents: 0, buyingPowerCents: 0, totalCents: 4_000_000 },
+    ]);
+    await service.syncConnection(stConn.id, 'manual');
+
+    const monaliIra = (await db.listAccounts({ activeOnly: true })).find(
+      (a) => a.account_last4 === '8888',
+    );
+    assert.equal(monaliIra?.owner, 'spouse');
+
+    // Re-syncing a pre-existing account that had default_owner='joint' auto-updates owner unless owner_user_edited=true
+    const sahilAmex = acctsAfterSf.find((a) => a.account_last4 === '3008')!;
+    await db.updateAccount(sahilAmex.id, { owner: 'joint' });
+    await service.syncConnection(sfClaim.connection.id, 'scheduled');
+    assert.equal((await db.getAccount(sahilAmex.id))?.owner, 'user');
+
+    // If user manually edited owner (marked owner_user_edited: true), re-sync preserves manual owner
+    const sahilPa = (await db.listWealthProviderAccounts({ canonicalAccountId: sahilAmex.id }))[0]!;
+    await db.updateAccount(sahilAmex.id, { owner: 'joint' });
+    await db.upsertWealthProviderAccount({
+      ...sahilPa,
+      metadata_json: { ...(sahilPa.metadata_json ?? {}), owner_user_edited: true },
+    });
+    await service.syncConnection(sfClaim.connection.id, 'scheduled');
+    assert.equal((await db.getAccount(sahilAmex.id))?.owner, 'joint');
+  });
+
   it('auto-detects opposite-sign equal transfers within ±2 days across accounts while respecting user_edited', async () => {
     const { db, simpleFin, service } = makeService({
       now: () => new Date('2026-12-28T16:00:00Z'),

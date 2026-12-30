@@ -1477,6 +1477,7 @@ export default function WealthView({
         initialTab={accountModalTab ?? 'balance'}
         account={selectedAccountItem?.account ?? null}
         currentBalanceCents={selectedAccountItem?.balance_cents ?? 0}
+        ownerLabels={ownerLabels}
         onClose={() => setAccountModalTab(null)}
         onSaved={async (msg) => {
           setAccountModalTab(null);

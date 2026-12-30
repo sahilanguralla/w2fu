@@ -64,8 +64,38 @@ const VALID_WRAPPERS = new Set<TaxWrapper>([
   'other_liability',
 ]);
 
+const GENERIC_OWNER_LABELS = new Set([
+  'primary',
+  'spouse',
+  'user',
+  'partner',
+  'joint',
+  'self',
+  'me',
+  'owner',
+  'household',
+  'individual',
+  'account',
+]);
+
+function extractDisplayNameTokens(rawDisplayName: unknown): { full: string; parts: string[] } {
+  if (typeof rawDisplayName !== 'string') {
+    return { full: '', parts: [] };
+  }
+  const full = rawDisplayName.trim().toLowerCase();
+  if (!full || GENERIC_OWNER_LABELS.has(full)) {
+    return { full: '', parts: [] };
+  }
+  const parts = full
+    .split(/[^a-z0-9]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 3 && !GENERIC_OWNER_LABELS.has(p));
+  return { full, parts };
+}
+
 /**
- * Infer household owner ('user', 'spouse', or 'joint') from configured keywords.
+ * Infer household owner ('user', 'spouse', or 'joint') from configured keywords
+ * and unambiguous display-name tokens.
  */
 export function inferOwnerFromText(
   text: string,
@@ -88,6 +118,20 @@ export function inferOwnerFromText(
     ownersCfg = DEFAULT_HOUSEHOLD_SETTINGS.owners;
   }
 
+  const getRoleEntry = (role: OwnerRole): Record<string, unknown> | null => {
+    const entry = ownersCfg[role];
+    return entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? (entry as Record<string, unknown>)
+      : null;
+  };
+
+  // Precompute display_name tokens for user & spouse so shared surnames (e.g. "Smith")
+  // are never treated as unambiguous single-individual identifiers.
+  const userNameInfo = extractDisplayNameTokens(getRoleEntry('user')?.display_name);
+  const spouseNameInfo = extractDisplayNameTokens(getRoleEntry('spouse')?.display_name);
+  const userPartSet = new Set(userNameInfo.parts);
+  const spousePartSet = new Set(spouseNameInfo.parts);
+
   const matchesKeyword = (kw: string): boolean => {
     const clean = kw.trim().toLowerCase();
     if (!clean) return false;
@@ -98,15 +142,35 @@ export function inferOwnerFromText(
   };
 
   const matches = (role: OwnerRole): boolean => {
-    const entry = ownersCfg[role];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    const entry = getRoleEntry(role);
+    if (!entry) {
       return false;
     }
-    const { keywords } = entry as Record<string, unknown>;
-    if (!Array.isArray(keywords)) {
-      return false;
+    const candidates: string[] = [];
+    const { keywords } = entry;
+    if (Array.isArray(keywords)) {
+      for (const kw of keywords) {
+        if (typeof kw === 'string' && kw.trim()) {
+          candidates.push(kw);
+        }
+      }
     }
-    return keywords.some((kw) => typeof kw === 'string' && matchesKeyword(kw));
+    if (role === 'user') {
+      if (userNameInfo.full) candidates.push(userNameInfo.full);
+      for (const part of userNameInfo.parts) {
+        if (!spousePartSet.has(part)) {
+          candidates.push(part);
+        }
+      }
+    } else if (role === 'spouse') {
+      if (spouseNameInfo.full) candidates.push(spouseNameInfo.full);
+      for (const part of spouseNameInfo.parts) {
+        if (!userPartSet.has(part)) {
+          candidates.push(part);
+        }
+      }
+    }
+    return candidates.some((kw) => matchesKeyword(kw));
   };
 
   const hasUser = matches('user');

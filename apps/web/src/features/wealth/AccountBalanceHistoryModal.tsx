@@ -17,12 +17,19 @@ import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import type { AccountKind, AccountRecord, AccountSubtype, SourcePriority } from '@w2fu/shared';
+import type {
+  AccountKind,
+  AccountRecord,
+  AccountSubtype,
+  OwnerRole,
+  SourcePriority,
+} from '@w2fu/shared';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   getErrorMessage,
   importWealthAccountHistory,
   isUnauthorizedError,
+  type OwnerLabels,
   recordWealthAccountBalance,
   updateWealthAccountSettings,
 } from '../../api/client';
@@ -42,6 +49,7 @@ export interface AccountBalanceHistoryModalProps {
   initialTab: AccountModalTab;
   account: AccountRecord | null;
   currentBalanceCents: number;
+  ownerLabels?: OwnerLabels;
   onClose: () => void;
   onSaved: (message: string) => void | Promise<void>;
   onUnauthorized?: () => void;
@@ -52,6 +60,7 @@ export default function AccountBalanceHistoryModal({
   initialTab,
   account,
   currentBalanceCents,
+  ownerLabels,
   onClose,
   onSaved,
   onUnauthorized,
@@ -62,6 +71,7 @@ export default function AccountBalanceHistoryModal({
   const [snapshotDate, setSnapshotDate] = useState(() => todayIsoDate());
   const [csvText, setCsvText] = useState('');
 
+  const [owner, setOwner] = useState<OwnerRole>('joint');
   const [accountKind, setAccountKind] = useState<AccountKind>('asset');
   const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>('general');
   const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
@@ -81,6 +91,7 @@ export default function AccountBalanceHistoryModal({
       setBalanceInput(formatDollarsInput(currentBalanceCents));
       setSnapshotDate(todayIsoDate());
       setCsvText('');
+      setOwner(account.owner ?? 'joint');
       setAccountKind(account.account_kind ?? 'asset');
       setAccountSubtype(account.account_subtype ?? 'general');
       setIncludeInNetWorth(account.include_in_net_worth !== false);
@@ -194,6 +205,7 @@ export default function AccountBalanceHistoryModal({
     setSubmitting(true);
     try {
       await updateWealthAccountSettings(account.id, {
+        owner,
         account_kind: accountKind,
         account_subtype: accountSubtype,
         include_in_net_worth: includeInNetWorth,
@@ -368,6 +380,20 @@ export default function AccountBalanceHistoryModal({
               </>
             ) : (
               <>
+                <FormControl fullWidth>
+                  <InputLabel id="acct-settings-owner-label">Account Owner</InputLabel>
+                  <Select<OwnerRole>
+                    labelId="acct-settings-owner-label"
+                    label="Account Owner"
+                    value={owner}
+                    onChange={(e) => setOwner(e.target.value)}
+                  >
+                    <MenuItem value="user">{ownerLabels?.user || 'Primary'}</MenuItem>
+                    <MenuItem value="spouse">{ownerLabels?.spouse || 'Spouse'}</MenuItem>
+                    <MenuItem value="joint">{ownerLabels?.joint || 'Joint'}</MenuItem>
+                  </Select>
+                </FormControl>
+
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                   <FormControl fullWidth>
                     <InputLabel id="acct-settings-kind-label">Account Kind</InputLabel>
