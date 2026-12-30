@@ -935,6 +935,7 @@ export async function importWealthAccountHistory(
 }
 
 export interface UpdateWealthAccountSettingsPayload {
+  owner?: OwnerRole;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
   include_in_net_worth?: boolean;

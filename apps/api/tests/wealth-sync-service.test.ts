@@ -1420,6 +1420,345 @@ describe('WealthSyncService normalization, overrides, quota, delete & transfer d
     assert.deepEqual(links.map((l) => l.provider).sort(), ['simplefin', 'snaptrade']);
   });
 
+  it('detects per-account individual owner from accountName/institutionName on a shared SimpleFIN/SnapTrade connection and respects manual overrides', async () => {
+    const { db, simpleFin, snapTrade, service } = makeService();
+    const baseSettings = await db.getHouseholdSettings();
+    await db.saveHouseholdSettings({
+      ...baseSettings,
+      owners: {
+        user: { display_name: 'Sahil Anguralla', keywords: [] },
+        spouse: { display_name: 'Monali Samaddar', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    });
+
+    // Shared household SimpleFIN connection with default_owner = 'joint' containing both individuals
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'sf-monali-amex',
+          name: 'Platinum Card® (1008)',
+          accountNumberLast4: '1008',
+          org: {
+            id: 'www.americanexpress.com',
+            name: 'American Express (Monali)',
+            domain: 'www.americanexpress.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -746954,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-sahil-amex',
+          name: 'Classic Green Card (3008)',
+          accountNumberLast4: '3008',
+          org: {
+            id: 'www.americanexpress.com',
+            name: 'American Express (Sahil)',
+            domain: 'www.americanexpress.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -3564,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-joint-checking',
+          name: 'Joint Checking (4444)',
+          accountNumberLast4: '4444',
+          org: {
+            id: 'www.chase.com',
+            name: 'Chase Bank (Sahil)',
+            domain: 'www.chase.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 500_000,
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'sf-ambiguous-savings',
+          name: 'High Yield Savings (5555)',
+          accountNumberLast4: '5555',
+          org: {
+            id: 'www.ally.com',
+            name: 'Ally Bank',
+            domain: 'www.ally.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 1_000_000,
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+
+    const sfClaim = await service.claimSimplefinToken({
+      label: 'Household SimpleFIN',
+      defaultOwner: 'joint',
+      setupToken: 'valid-token',
+    });
+    assert.equal(sfClaim.syncResult.status, 'success');
+
+    const acctsAfterSf = await db.listAccounts({ activeOnly: true });
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '1008')?.owner, 'spouse');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '3008')?.owner, 'user');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '4444')?.owner, 'joint');
+    assert.equal(acctsAfterSf.find((a) => a.account_last4 === '5555')?.owner, 'joint');
+
+    // SnapTrade connection with default_owner = 'joint' containing named individual accounts
+    const stConn = await service.registerSnaptradeUser({
+      label: 'Household SnapTrade',
+      defaultOwner: 'joint',
+    });
+    snapTrade.accounts = [
+      makeSnapTradeAccount({
+        id: 'st-monali-ira',
+        institutionName: 'Fidelity',
+        name: "Monali's Roth IRA",
+        accountNumberLast4: '8888',
+        balanceCents: 4_000_000,
+      }),
+    ];
+    snapTrade.balancesByAccount.set('st-monali-ira', [
+      { currency: 'USD', cashCents: 0, buyingPowerCents: 0, totalCents: 4_000_000 },
+    ]);
+    await service.syncConnection(stConn.id, 'manual');
+
+    const monaliIra = (await db.listAccounts({ activeOnly: true })).find(
+      (a) => a.account_last4 === '8888',
+    );
+    assert.equal(monaliIra?.owner, 'spouse');
+
+    // Re-syncing a pre-existing account that had default_owner='joint' auto-updates owner unless owner_user_edited=true
+    const sahilAmex = acctsAfterSf.find((a) => a.account_last4 === '3008')!;
+    await db.updateAccount(sahilAmex.id, { owner: 'joint' });
+    await service.syncConnection(sfClaim.connection.id, 'scheduled');
+    assert.equal((await db.getAccount(sahilAmex.id))?.owner, 'user');
+
+    // If user manually edited owner (marked owner_user_edited: true), re-sync preserves manual owner
+    const sahilPa = (await db.listWealthProviderAccounts({ canonicalAccountId: sahilAmex.id }))[0]!;
+    await db.updateAccount(sahilAmex.id, { owner: 'joint' });
+    await db.upsertWealthProviderAccount({
+      ...sahilPa,
+      metadata_json: { ...(sahilPa.metadata_json ?? {}), owner_user_edited: true },
+    });
+    await service.syncConnection(sfClaim.connection.id, 'scheduled');
+    assert.equal((await db.getAccount(sahilAmex.id))?.owner, 'joint');
+  });
+
+  it('reuses canonical accounts on disconnect/reconnect by external_account_id and cleans up orphaned or duplicate accounts on re-sync', async () => {
+    const nowDate = new Date('2026-12-28T16:00:00Z');
+    const { db, simpleFin, service } = makeService({ now: () => nowDate });
+    const baseSettings = await db.getHouseholdSettings();
+    await db.saveHouseholdSettings({
+      ...baseSettings,
+      owners: {
+        user: { display_name: 'Sahil Anguralla', keywords: [] },
+        spouse: { display_name: 'Monali Samaddar', keywords: [] },
+        joint: { display_name: 'Joint', keywords: ['joint'] },
+      },
+    });
+
+    // 1. Initial SimpleFIN connection creates Apple Card (no last4) and Chase Checking (9156)
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'ACT-apple-1',
+          name: 'Sahil',
+          accountNumberLast4: '',
+          org: {
+            id: 'card.apple.com',
+            name: 'Apple Card (Updated Monthly)',
+            domain: 'card.apple.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -78415,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-26T00:00:00Z') / 1000),
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'ACT-chase-1',
+          name: 'TOTAL CHECKING (9156)',
+          accountNumberLast4: '9156',
+          org: {
+            id: 'www.chase.com',
+            name: 'Chase Bank Sahil',
+            domain: 'www.chase.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 738579,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-26T00:00:00Z') / 1000),
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+    const conn1 = (
+      await service.claimSimplefinToken({
+        label: 'SimpleFIN Old',
+        defaultOwner: 'user',
+        setupToken: 'tok-1',
+      })
+    ).connection;
+    const initialAccts = await db.listAccounts({ activeOnly: true });
+    assert.equal(initialAccts.length, 2);
+    const origApple = initialAccts.find((a) => a.institution.includes('Apple Card'))!;
+    const origChase = initialAccts.find((a) => a.account_last4 === '9156')!;
+
+    // 2. Disconnect conn1 (cascades wealth_provider_accounts, preserves canonical accounts + snapshots)
+    await service.deleteConnection(conn1.id);
+    assert.equal((await db.listWealthProviderAccounts()).length, 0);
+
+    // 3. Reconnect SimpleFIN as conn2 with default_owner='joint' -> must reuse origApple & origChase!
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        makeSimpleFinAccount({
+          id: 'ACT-apple-1',
+          name: 'Sahil',
+          accountNumberLast4: '',
+          org: {
+            id: 'card.apple.com',
+            name: 'Apple Card (Updated Monthly)',
+            domain: 'card.apple.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: -80000,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-28T00:00:00Z') / 1000),
+          holdings: [],
+          transactions: [],
+        }),
+        makeSimpleFinAccount({
+          id: 'ACT-chase-1',
+          name: 'TOTAL CHECKING (9156)',
+          accountNumberLast4: '9156',
+          org: {
+            id: 'www.chase.com',
+            name: 'Chase Bank Sahil',
+            domain: 'www.chase.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 750000,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-28T00:00:00Z') / 1000),
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+    const conn2 = (
+      await service.claimSimplefinToken({
+        label: 'SimpleFIN Reconnected',
+        defaultOwner: 'joint',
+        setupToken: 'tok-2',
+      })
+    ).connection;
+
+    const afterReconnect = await db.listAccounts({ activeOnly: true });
+    assert.equal(
+      afterReconnect.length,
+      2,
+      'Reconnect must reuse existing accounts without duplicating',
+    );
+    assert.deepEqual(
+      afterReconnect.map((a) => a.id).sort((a, b) => a - b),
+      [origApple.id, origChase.id].sort((a, b) => a - b),
+    );
+    // Both historical (Dec 26) and new (Dec 28) snapshots preserved on origApple
+    assert.equal((await db.listWealthBalanceSnapshots({ accountIds: [origApple.id] })).length, 2);
+
+    // 4. Simulate pre-existing orphaned + duplicate accounts (like a reconnect before this fix):
+    //    - orphanApple (0 links, same disambiguator as origApple, has Dec 20 snapshot)
+    //    - dupChase (linked to a second SimpleFIN external_account_id "ACT-chase-dup", same Chase + 9156)
+    const orphanApple = await db.upsertAccount({
+      institution: 'Apple Card (Updated Monthly)',
+      account_label: 'Sahil',
+      account_last4: '',
+      owner: 'joint',
+      tax_wrapper: 'credit_card',
+      account_kind: 'liability',
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:ACT-apple-1',
+    });
+    await db.upsertWealthBalanceSnapshot({
+      account_id: orphanApple.id,
+      snapshot_date: '2026-12-20',
+      balance_cents: -50000,
+      source: 'simplefin',
+    });
+
+    const dupChase = await db.upsertAccount({
+      institution: 'Chase Bank (Sahil)',
+      account_label: 'TOTAL CHECKING (9156)',
+      account_last4: '9156',
+      owner: 'joint',
+      tax_wrapper: 'taxable',
+      account_kind: 'asset',
+      source_kind: 'simplefin',
+      disambiguator: 'simplefin:ACT-chase-dup',
+    });
+    await db.upsertWealthProviderAccount({
+      connection_id: conn2.id,
+      provider: 'simplefin',
+      external_account_id: 'ACT-chase-dup',
+      institution_name: 'Chase Bank (Sahil)',
+      account_name: 'TOTAL CHECKING (9156)',
+      account_number_last4: '9156',
+      canonical_account_id: dupChase.id,
+      sync_status: 'linked',
+      raw_balance_cents: 750000,
+    });
+
+    // Re-sync conn2 with all three provider accounts -> orphanApple merges into origApple, dupChase merges into origChase
+    simpleFin.fetchResult = {
+      errors: [],
+      accounts: [
+        ...simpleFin.fetchResult.accounts,
+        makeSimpleFinAccount({
+          id: 'ACT-chase-dup',
+          name: 'TOTAL CHECKING (9156)',
+          accountNumberLast4: '9156',
+          org: {
+            id: 'www.chase.com',
+            name: 'Chase Bank (Sahil)',
+            domain: 'www.chase.com',
+            url: '',
+            sfinUrl: '',
+          },
+          balanceCents: 750000,
+          balanceDateUnix: Math.floor(Date.parse('2026-12-28T00:00:00Z') / 1000),
+          holdings: [],
+          transactions: [],
+        }),
+      ],
+    };
+    await service.syncConnection(conn2.id, 'scheduled');
+
+    const finalActive = await db.listAccounts({ activeOnly: true });
+    assert.equal(
+      finalActive.length,
+      2,
+      'Expected orphaned and duplicate accounts to merge into 2 canonical accounts',
+    );
+    assert.equal((await db.getAccount(orphanApple.id))?.is_active, false);
+    assert.equal((await db.getAccount(dupChase.id))?.is_active, false);
+    // Dec 20 snapshot from orphanApple was preserved onto origApple!
+    const appleSnaps = await db.listWealthBalanceSnapshots({ accountIds: [origApple.id] });
+    assert.ok(appleSnaps.some((s) => s.snapshot_date === '2026-12-20'));
+  });
+
   it('auto-detects opposite-sign equal transfers within ±2 days across accounts while respecting user_edited', async () => {
     const { db, simpleFin, service } = makeService({
       now: () => new Date('2026-12-28T16:00:00Z'),

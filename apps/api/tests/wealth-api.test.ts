@@ -531,6 +531,7 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
         {
           headers: { 'X-CSRF-Token': csrf },
           json: {
+            owner: 'spouse',
             balance_source_priority: 'simplefin_first',
             holdings_source_priority: 'simplefin_first',
             transactions_source_priority: 'simplefin_first',
@@ -538,6 +539,10 @@ describe('Wealth HTTP API routes, SPA routes & webapp wiring', () => {
         },
       );
       assert.equal(switchResp.status, 200);
+      const switchBody = await switchResp.json<{ account: { owner: string } }>();
+      assert.equal(switchBody.account.owner, 'spouse');
+      const dualLinks = await h.db.listWealthProviderAccounts({ canonicalAccountId: dualAcct.id });
+      assert.ok(dualLinks.every((l) => l.metadata_json?.owner_user_edited === true));
       const dualSnaps = await h.db.listWealthBalanceSnapshots({ accountIds: [dualAcct.id] });
       assert.equal(dualSnaps.at(-1)?.source, 'simplefin');
       assert.equal(dualSnaps.at(-1)?.balance_cents, 10_500_000);

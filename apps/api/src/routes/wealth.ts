@@ -1481,6 +1481,7 @@ export function createWealthRouter(ctx: AppContext): Router {
         return;
       }
 
+      let owner: OwnerRole | null = null;
       let accountKind: AccountKind | null = null;
       let accountSubtype: AccountSubtype | null = null;
       let includeInNetWorth: boolean | null = null;
@@ -1489,6 +1490,11 @@ export function createWealthRouter(ctx: AppContext): Router {
       let transactionsPriority: SourcePriority | null = null;
 
       try {
+        if ('owner' in payload && payload.owner !== null) {
+          owner = parseEnum(payload.owner, ALLOWED_OWNERS, 'owner', {
+            message: 'owner must be user, spouse, or joint',
+          });
+        }
         if ('account_kind' in payload && payload.account_kind !== null) {
           accountKind = parseEnum(payload.account_kind, ALLOWED_ACCOUNT_KINDS, 'account_kind', {
             message: 'account_kind must be asset or liability',
@@ -1540,17 +1546,61 @@ export function createWealthRouter(ctx: AppContext): Router {
         return;
       }
 
-      const updated = await ctx.db.updateAccount(accountId, {
-        account_kind: accountKind,
-        account_subtype: accountSubtype,
-        include_in_net_worth: includeInNetWorth,
-        balance_source_priority: balancePriority,
-        holdings_source_priority: holdingsPriority,
-        transactions_source_priority: transactionsPriority,
-      });
+      let updated: AccountRecord | null;
+      try {
+        updated = await ctx.db.updateAccount(accountId, {
+          owner,
+          account_kind: accountKind,
+          account_subtype: accountSubtype,
+          include_in_net_worth: includeInNetWorth,
+          balance_source_priority: balancePriority,
+          holdings_source_priority: holdingsPriority,
+          transactions_source_priority: transactionsPriority,
+        });
+      } catch (err) {
+        const pgCode = (err as { code?: string } | null)?.code;
+        if (pgCode === '23505') {
+          sendJson(
+            res,
+            { error: 'An account with that institution, last-4, and owner already exists' },
+            409,
+          );
+          return;
+        }
+        throw err;
+      }
       if (!updated) {
         sendJson(res, { error: 'Account not found' }, 404);
         return;
+      }
+
+      // Preserve explicit manual owner edits across future provider re-syncs.
+      if (owner !== null && owner !== existing.owner) {
+        const linkedForOwner = await ctx.db.listWealthProviderAccounts({
+          canonicalAccountId: updated.id,
+        });
+        for (const pa of linkedForOwner) {
+          await ctx.db.upsertWealthProviderAccount({
+            connection_id: pa.connection_id,
+            provider: pa.provider,
+            external_account_id: pa.external_account_id,
+            institution_name: pa.institution_name,
+            account_name: pa.account_name,
+            account_number_last4: pa.account_number_last4,
+            account_type_raw: pa.account_type_raw,
+            currency: pa.currency,
+            canonical_account_id: pa.canonical_account_id,
+            sync_status: pa.sync_status,
+            raw_balance_cents: pa.raw_balance_cents,
+            available_balance_cents: pa.available_balance_cents,
+            balance_as_of: pa.balance_as_of,
+            last_synced_at: pa.last_synced_at,
+            metadata_json: {
+              ...(pa.metadata_json ?? {}),
+              owner_user_edited: true,
+            },
+          });
+        }
       }
 
       // Immediately apply the newly preferred provider's latest raw balance snapshot
