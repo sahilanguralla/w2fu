@@ -707,6 +707,43 @@ function isFuzzyBalanceMatch(candidateBalanceCents: number, remoteBalanceCents: 
   return diff <= tolerance;
 }
 
+function extractLast4FromAccountLabel(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return '';
+  const parenMatch = /\((\d{4})\)\s*$/.exec(trimmed);
+  if (parenMatch?.[1]) return parenMatch[1];
+  const maskedMatch = /(?:\*{2,}|x{2,}|•{2,})(\d{4})\b/i.exec(trimmed);
+  if (maskedMatch?.[1]) return maskedMatch[1];
+  const dashMatch = /-(\d{4})\s*$/.exec(trimmed);
+  if (dashMatch?.[1]) return dashMatch[1];
+  return '';
+}
+
+function getEffectiveAccountLast4(acc: AccountRecord): string {
+  return acc.account_last4 || extractLast4FromAccountLabel(acc.account_label);
+}
+
+/**
+ * Strict deterministic total order for choosing the surviving canonical account when
+ * auto-merging duplicates: document/snaptrade > more active links > non-empty last4 > lower id.
+ */
+function compareCanonicalAccountRank(
+  a: AccountRecord,
+  b: AccountRecord,
+  linkedProviderCountByAcct: ReadonlyMap<number, number>,
+): number {
+  const aDocOrSnap = a.source_kind === 'document' || a.source_kind === 'snaptrade' ? 0 : 1;
+  const bDocOrSnap = b.source_kind === 'document' || b.source_kind === 'snaptrade' ? 0 : 1;
+  if (aDocOrSnap !== bDocOrSnap) return aDocOrSnap - bDocOrSnap;
+  const aLinks = linkedProviderCountByAcct.get(a.id) ?? 0;
+  const bLinks = linkedProviderCountByAcct.get(b.id) ?? 0;
+  if (aLinks !== bLinks) return bLinks - aLinks;
+  const aHasLast4 = a.account_last4 ? 0 : 1;
+  const bHasLast4 = b.account_last4 ? 0 : 1;
+  if (aHasLast4 !== bHasLast4) return aHasLast4 - bHasLast4;
+  return a.id - b.id;
+}
+
 function buildEmptySyncResult(): WealthSyncResult {
   return {
     runs: [],
@@ -1422,6 +1459,7 @@ export class WealthSyncService implements WealthSyncServicePort {
       typeof desc.metadataJson.org_domain === 'string' ? desc.metadataJson.org_domain : null;
     const normInst = normalizeInstitutionKey(desc.institutionName, { orgDomain, ownerKeywords });
     const remoteCurrency = desc.currency.toUpperCase();
+    const expectedDisambiguator = `${connection.provider}:${desc.externalAccountId}`;
 
     if (existing) {
       const preservedUserDetached = existing.metadata_json?.user_detached === true;
@@ -1458,22 +1496,14 @@ export class WealthSyncService implements WealthSyncServicePort {
         };
       }
 
-      // Self-heal previously duplicated canonical accounts (e.g. SimpleFIN created a separate
-      // account before last4/org_domain extraction existed, while SnapTrade or PDF holds the
-      // canonical account with matching institution + last4 + owner + currency).
-      if (!preservedUserDetached && normInst && desc.accountNumberLast4) {
+      // Self-heal orphaned accounts from prior disconnect/reconnect and duplicate canonical accounts.
+      if (!preservedUserDetached) {
         const currentCanonical = await this.db.getAccount(updated.canonical_account_id);
-        const currentLinks = await this.db.listWealthProviderAccounts({
-          canonicalAccountId: updated.canonical_account_id,
-        });
-        const activeCurrentLinks = currentLinks.filter((l) => l.sync_status === 'linked');
-        if (
-          currentCanonical &&
-          currentCanonical.source_kind === connection.provider &&
-          activeCurrentLinks.length === 1
-        ) {
-          const allActive = await this.db.listAccounts({ activeOnly: true });
-          const allLinks = await this.db.listWealthProviderAccounts();
+        if (currentCanonical) {
+          const [allActive, allLinks] = await Promise.all([
+            this.db.listAccounts({ activeOnly: true }),
+            this.db.listWealthProviderAccounts(),
+          ]);
           const linkedProviderCountByAcct = new Map<number, number>();
           for (const link of allLinks) {
             if (link.sync_status === 'linked' && link.canonical_account_id !== null) {
@@ -1483,42 +1513,65 @@ export class WealthSyncService implements WealthSyncServicePort {
               );
             }
           }
-          const dupTargets = allActive.filter((acc) => {
+
+          // A. Merge any orphaned (0 active provider links) accounts from the same provider
+          //    that match this account by exact disambiguator or (institution + last4 + currency).
+          const orphanedDuplicates = allActive.filter((acc) => {
             if (acc.id === currentCanonical.id) return false;
-            if (normalizeInstitutionKey(acc.institution, { ownerKeywords }) !== normInst) {
-              return false;
-            }
-            if (acc.account_last4 !== desc.accountNumberLast4) return false;
+            if ((linkedProviderCountByAcct.get(acc.id) ?? 0) > 0) return false;
+            if (acc.source_kind !== connection.provider) return false;
             if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
+            if (acc.disambiguator === expectedDisambiguator) return true;
+            if (!normInst || !desc.accountNumberLast4) return false;
             return (
-              acc.owner === detectedOwner || acc.owner === 'joint' || detectedOwner === 'joint'
+              normalizeInstitutionKey(acc.institution, { ownerKeywords }) === normInst &&
+              getEffectiveAccountLast4(acc) === desc.accountNumberLast4
             );
           });
-          dupTargets.sort((a, b) => {
-            const aDocOrSnap =
-              a.source_kind === 'document' || a.source_kind === 'snaptrade' ? 0 : 1;
-            const bDocOrSnap =
-              b.source_kind === 'document' || b.source_kind === 'snaptrade' ? 0 : 1;
-            if (aDocOrSnap !== bDocOrSnap) return aDocOrSnap - bDocOrSnap;
-            const aLinks = linkedProviderCountByAcct.get(a.id) ?? 0;
-            const bLinks = linkedProviderCountByAcct.get(b.id) ?? 0;
-            if (aLinks !== bLinks) return bLinks - aLinks;
-            return a.id - b.id;
-          });
+          for (const orphan of orphanedDuplicates) {
+            await this.db.mergeCanonicalAccounts(orphan.id, currentCanonical.id);
+          }
 
-          const mergeTarget = dupTargets[0];
-          if (mergeTarget) {
-            await this.db.mergeCanonicalAccounts(currentCanonical.id, mergeTarget.id);
-            const refreshedPa = await this.db.getWealthProviderAccount(updated.id);
-            if (refreshedPa) {
-              updated = refreshedPa;
+          // B. Merge this provider-owned canonical account into a strictly higher-ranked active
+          //    canonical account matching (institution + last4 + compatible owner + currency).
+          const activeCurrentLinkCount = linkedProviderCountByAcct.get(currentCanonical.id) ?? 0;
+          if (
+            normInst &&
+            desc.accountNumberLast4 &&
+            currentCanonical.source_kind === connection.provider &&
+            activeCurrentLinkCount === 1
+          ) {
+            const orphanIdSet = new Set(orphanedDuplicates.map((o) => o.id));
+            const dupTargets = allActive.filter((acc) => {
+              if (acc.id === currentCanonical.id || orphanIdSet.has(acc.id)) return false;
+              if (normalizeInstitutionKey(acc.institution, { ownerKeywords }) !== normInst) {
+                return false;
+              }
+              if (getEffectiveAccountLast4(acc) !== desc.accountNumberLast4) return false;
+              if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
+              const ownerCompatible =
+                acc.owner === detectedOwner || acc.owner === 'joint' || detectedOwner === 'joint';
+              if (!ownerCompatible) return false;
+              return (
+                compareCanonicalAccountRank(acc, currentCanonical, linkedProviderCountByAcct) < 0
+              );
+            });
+            dupTargets.sort((a, b) => compareCanonicalAccountRank(a, b, linkedProviderCountByAcct));
+
+            const mergeTarget = dupTargets[0];
+            if (mergeTarget) {
+              await this.db.mergeCanonicalAccounts(currentCanonical.id, mergeTarget.id);
+              const refreshedPa = await this.db.getWealthProviderAccount(updated.id);
+              if (refreshedPa) {
+                updated = refreshedPa;
+              }
+              const freshTarget = (await this.db.getAccount(mergeTarget.id)) ?? mergeTarget;
+              return {
+                providerAccount: updated,
+                canonicalAccount: freshTarget,
+                isPendingReview: false,
+              };
             }
-            const freshTarget = (await this.db.getAccount(mergeTarget.id)) ?? mergeTarget;
-            return {
-              providerAccount: updated,
-              canonicalAccount: freshTarget,
-              isPendingReview: false,
-            };
           }
         }
       }
@@ -1551,7 +1604,20 @@ export class WealthSyncService implements WealthSyncServicePort {
       };
     }
 
-    const activeAccounts = await this.db.listAccounts({ activeOnly: true });
+    const [activeAccounts, allProviderLinks] = await Promise.all([
+      this.db.listAccounts({ activeOnly: true }),
+      this.db.listWealthProviderAccounts(),
+    ]);
+    const linkedProviderCountByAcct = new Map<number, number>();
+    for (const link of allProviderLinks) {
+      if (link.sync_status === 'linked' && link.canonical_account_id !== null) {
+        linkedProviderCountByAcct.set(
+          link.canonical_account_id,
+          (linkedProviderCountByAcct.get(link.canonical_account_id) ?? 0) + 1,
+        );
+      }
+    }
+
     const classification = inferAccountClassification(
       desc.institutionName,
       desc.accountName,
@@ -1563,11 +1629,47 @@ export class WealthSyncService implements WealthSyncServicePort {
         ? normalizeSignedCents(desc.rawBalanceCents, classification.accountKind === 'liability')
         : null;
 
+    // 0. Exact reconnect match: same provider external_account_id (disambiguator) + currency.
+    //    Reuses the existing canonical account after disconnect/reconnect even when last4 is absent.
+    const reconnectCandidates = activeAccounts.filter(
+      (acc) =>
+        acc.disambiguator === expectedDisambiguator &&
+        (acc.currency ?? 'USD').toUpperCase() === remoteCurrency,
+    );
+    reconnectCandidates.sort((a, b) => {
+      // Prefer orphaned (0 active links) accounts first, then lower id
+      const aOrphan = (linkedProviderCountByAcct.get(a.id) ?? 0) === 0 ? 0 : 1;
+      const bOrphan = (linkedProviderCountByAcct.get(b.id) ?? 0) === 0 ? 0 : 1;
+      if (aOrphan !== bOrphan) return aOrphan - bOrphan;
+      return a.id - b.id;
+    });
+    const reconnectMatch = reconnectCandidates[0];
+    if (reconnectMatch) {
+      const linked = await this.db.upsertWealthProviderAccount({
+        connection_id: connection.id,
+        provider: connection.provider,
+        external_account_id: desc.externalAccountId,
+        institution_name: desc.institutionName,
+        account_name: desc.accountName,
+        account_number_last4: desc.accountNumberLast4,
+        account_type_raw: desc.accountTypeRaw,
+        currency: remoteCurrency,
+        canonical_account_id: reconnectMatch.id,
+        sync_status: 'linked',
+        raw_balance_cents: desc.rawBalanceCents,
+        available_balance_cents: desc.availableBalanceCents,
+        balance_as_of: desc.balanceAsOfIso,
+        last_synced_at: syncedAtIso,
+        metadata_json: desc.metadataJson,
+      });
+      return { providerAccount: linked, canonicalAccount: reconnectMatch, isPendingReview: false };
+    }
+
     // 1. Exact auto-link: normalized institution + non-empty last4 + compatible owner + currency
     if (normInst && desc.accountNumberLast4) {
       const exactCandidates = activeAccounts.filter((acc) => {
         if (normalizeInstitutionKey(acc.institution, { ownerKeywords }) !== normInst) return false;
-        if (acc.account_last4 !== desc.accountNumberLast4) return false;
+        if (getEffectiveAccountLast4(acc) !== desc.accountNumberLast4) return false;
         if ((acc.currency ?? 'USD').toUpperCase() !== remoteCurrency) return false;
         return acc.owner === detectedOwner || acc.owner === 'joint' || detectedOwner === 'joint';
       });
@@ -1576,7 +1678,7 @@ export class WealthSyncService implements WealthSyncServicePort {
         const aExactOwner = a.owner === detectedOwner ? 0 : 1;
         const bExactOwner = b.owner === detectedOwner ? 0 : 1;
         if (aExactOwner !== bExactOwner) return aExactOwner - bExactOwner;
-        return a.id - b.id;
+        return compareCanonicalAccountRank(a, b, linkedProviderCountByAcct);
       });
 
       const exactMatch = exactCandidates[0];
