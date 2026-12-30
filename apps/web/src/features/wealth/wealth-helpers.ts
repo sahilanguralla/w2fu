@@ -56,6 +56,8 @@ export const ACCOUNT_SUBTYPE_OPTIONS: { value: AccountSubtype; label: string }[]
   { value: 'savings', label: 'Savings' },
   { value: 'money_market', label: 'Money Market' },
   { value: 'brokerage', label: 'Brokerage' },
+  { value: 'equity_plan', label: 'Equity Plan (Stock Plan / Vested)' },
+  { value: 'rsu_vesting', label: 'RSU Vesting (Unvested)' },
   { value: 'retirement', label: 'Retirement' },
   { value: 'hsa', label: 'HSA' },
   { value: '529', label: '529 Plan' },
@@ -74,6 +76,8 @@ export const SOURCE_PRIORITY_OPTIONS: { value: SourcePriority; label: string }[]
 
 export const INVESTMENT_SUBTYPES = new Set<AccountSubtype>([
   'brokerage',
+  'equity_plan',
+  'rsu_vesting',
   'retirement',
   'hsa',
   '529',
@@ -104,6 +108,8 @@ const ACCOUNT_SUBTYPE_LABELS: Record<AccountSubtype, string> = {
   savings: 'Savings',
   money_market: 'Money Market',
   brokerage: 'Brokerage',
+  equity_plan: 'Equity Plan',
+  rsu_vesting: 'RSU Vesting',
   retirement: 'Retirement',
   hsa: 'HSA',
   '529': '529 Plan',

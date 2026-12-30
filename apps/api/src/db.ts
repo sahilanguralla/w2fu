@@ -853,6 +853,7 @@ export class PostgresDatabase implements DatabasePort {
     const isActive = input.is_active ?? true;
     const accountKind = input.account_kind ?? defaultAccountKindForWrapper(taxWrapper);
     const accountSubtype = input.account_subtype ?? defaultAccountSubtypeForWrapper(taxWrapper);
+    const rsuBalanceMode = input.rsu_balance_mode ?? 'full_balance';
     const sourceKind = input.source_kind ?? 'document';
     const includeInNetWorth = input.include_in_net_worth ?? true;
     const currency = stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD';
@@ -882,16 +883,16 @@ export class PostgresDatabase implements DatabasePort {
         INSERT INTO accounts (
             institution, account_label, account_last4, owner,
             tax_wrapper, plan_number, disambiguator, assumptions_json, is_active,
-            account_kind, account_subtype, source_kind, include_in_net_worth,
+            account_kind, account_subtype, rsu_balance_mode, source_kind, include_in_net_worth,
             currency, balance_source_priority, holdings_source_priority,
             transactions_source_priority
         )
         VALUES (
             $1, $2, $3, $4,
             $5, $6, $7, $8::jsonb, $9,
-            $10, $11, $12, $13,
-            $14, $15, $16,
-            $17
+            $10, $11, $12, $13, $14,
+            $15, $16, $17,
+            $18
         )
         RETURNING *
         `,
@@ -907,6 +908,7 @@ export class PostgresDatabase implements DatabasePort {
           Boolean(isActive),
           accountKind,
           accountSubtype,
+          rsuBalanceMode,
           sourceKind,
           Boolean(includeInNetWorth),
           currency,
@@ -963,6 +965,10 @@ export class PostgresDatabase implements DatabasePort {
         input.account_subtype !== undefined && input.account_subtype !== null
           ? input.account_subtype
           : (existing.account_subtype ?? 'general');
+      const nextRsuBalanceMode =
+        input.rsu_balance_mode !== undefined && input.rsu_balance_mode !== null
+          ? input.rsu_balance_mode
+          : (existing.rsu_balance_mode ?? 'full_balance');
       const nextDisambiguator =
         input.disambiguator !== undefined && input.disambiguator !== null
           ? stripNul(input.disambiguator.trim())
@@ -1004,15 +1010,16 @@ export class PostgresDatabase implements DatabasePort {
             is_active = $6,
             account_kind = $7,
             account_subtype = $8,
-            disambiguator = $9,
-            source_kind = $10,
-            include_in_net_worth = $11,
-            currency = $12,
-            balance_source_priority = $13,
-            holdings_source_priority = $14,
-            transactions_source_priority = $15,
+            rsu_balance_mode = $9,
+            disambiguator = $10,
+            source_kind = $11,
+            include_in_net_worth = $12,
+            currency = $13,
+            balance_source_priority = $14,
+            holdings_source_priority = $15,
+            transactions_source_priority = $16,
             updated_at = NOW()
-        WHERE id = $16
+        WHERE id = $17
         RETURNING *
         `,
         [
@@ -1024,6 +1031,7 @@ export class PostgresDatabase implements DatabasePort {
           nextActive,
           nextKind,
           nextSubtype,
+          nextRsuBalanceMode,
           nextDisambiguator,
           nextSourceKind,
           nextIncludeInNetWorth,

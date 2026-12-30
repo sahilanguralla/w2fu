@@ -249,6 +249,24 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     'SIMPLEFIN_SYNC_INTERVAL_SECONDS',
     { minValue: 3600, maxValue: 86400 },
   );
+  const simplefinTimeoutMs = parseIntStrict(
+    env.SIMPLEFIN_TIMEOUT_MS,
+    90000,
+    'SIMPLEFIN_TIMEOUT_MS',
+    { minValue: 5000, maxValue: 300000 },
+  );
+  const simplefinInitialLookbackDays = parseIntStrict(
+    env.SIMPLEFIN_INITIAL_LOOKBACK_DAYS,
+    60,
+    'SIMPLEFIN_INITIAL_LOOKBACK_DAYS',
+    { minValue: 7, maxValue: 180 },
+  );
+  const simplefinIncrementalLookbackDays = parseIntStrict(
+    env.SIMPLEFIN_INCREMENTAL_LOOKBACK_DAYS,
+    14,
+    'SIMPLEFIN_INCREMENTAL_LOOKBACK_DAYS',
+    { minValue: 1, maxValue: 90 },
+  );
   const snaptradeClientId = (env.SNAPTRADE_CLIENT_ID ?? '').trim() || null;
   const snaptradeConsumerKey = (env.SNAPTRADE_CONSUMER_KEY ?? '').trim() || null;
   const snaptradeSyncIntervalSeconds = parseIntStrict(
@@ -308,6 +326,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     wealthEncryptionKey,
     simplefinAllowedHosts,
     simplefinSyncIntervalSeconds,
+    simplefinTimeoutMs,
+    simplefinInitialLookbackDays,
+    simplefinIncrementalLookbackDays,
     snaptradeClientId,
     snaptradeConsumerKey,
     snaptradeSyncIntervalSeconds,

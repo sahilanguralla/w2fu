@@ -19,6 +19,8 @@ export type AccountSubtype =
   | 'savings'
   | 'money_market'
   | 'brokerage'
+  | 'equity_plan'
+  | 'rsu_vesting'
   | 'retirement'
   | 'hsa'
   | '529'
@@ -27,6 +29,7 @@ export type AccountSubtype =
   | 'loan'
   | 'real_estate'
   | 'general';
+export type RsuBalanceMode = 'full_balance' | 'available_only' | 'exclude_unvested';
 export type AccountSourceKind = 'document' | 'simplefin' | 'snaptrade' | 'manual';
 export type PrimaryDataSource = 'snaptrade' | 'simplefin' | 'manual' | 'document';
 export type SourcePriority = 'snaptrade_first' | 'simplefin_first' | 'manual_only';
@@ -477,6 +480,7 @@ export interface AccountRecord {
   assumptions_json: Record<string, unknown>;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   disambiguator?: string;
   source_kind?: AccountSourceKind;
   include_in_net_worth?: boolean;
@@ -1324,6 +1328,9 @@ export type WealthProvider = 'simplefin' | 'snaptrade';
 export type WealthDataSource = 'simplefin' | 'snaptrade' | 'manual';
 export type WealthPeriod = '1D' | '1W' | '1M' | '1Y';
 export type WealthOwnerScope = 'overall' | 'user' | 'spouse' | 'joint';
+export type WealthBucketScope = 'total' | 'accessible' | 'retirement';
+export type WealthExpenseMode = 'off' | 'history' | 'custom';
+export type WealthExpenseConfidence = 'high' | 'medium' | 'low' | 'none';
 export type HistoryCoverage = 'full' | 'partial' | 'none';
 export type CostBasisMode = 'auto' | 'per_share' | 'total' | 'manual' | 'unavailable';
 export type WealthTxType =
@@ -1537,6 +1544,9 @@ export interface WealthAccountTreeItem {
   account: AccountRecord;
   balance_cents: number;
   available_balance_cents: number | null;
+  raw_balance_cents?: number | null;
+  rsu_balance_mode?: RsuBalanceMode;
+  unvested_excluded_cents?: number | null;
   delta_cents: number | null;
   delta_pct: number | null;
   coverage: HistoryCoverage;
@@ -1545,6 +1555,35 @@ export interface WealthAccountTreeItem {
   sources: WealthDataSource[];
   primary_source?: PrimaryDataSource;
   holdings_count: number;
+}
+
+export interface WealthBucketSummary {
+  net_worth_cents: number;
+  assets_cents: number;
+  liabilities_cents: number;
+  delta_cents: number | null;
+  delta_pct: number | null;
+  coverage: HistoryCoverage;
+  baseline_date: string | null;
+}
+
+export interface WealthAccessibleBucketSummary extends WealthBucketSummary {
+  cash_cents: number;
+  taxable_investments_cents: number;
+  short_term_debt_cents: number;
+  deduct_cards: boolean;
+}
+
+export interface WealthRetirementBucketSummary extends WealthBucketSummary {
+  retirement_hsa_529_cents: number;
+  real_estate_other_cents: number;
+  long_term_debt_cents: number;
+}
+
+export interface WealthBucketsBreakdown {
+  total: WealthBucketSummary;
+  accessible: WealthAccessibleBucketSummary;
+  retirement_long_term: WealthRetirementBucketSummary;
 }
 
 export interface WealthNonUsdAccountSummary {
@@ -1565,6 +1604,8 @@ export interface WealthOverviewResponse {
   owner: WealthOwnerScope;
   include_half_joint: boolean;
   period: WealthPeriod;
+  wealth_scope?: WealthBucketScope;
+  deduct_cards_from_accessible?: boolean;
   include_rsu: boolean;
   include_tax: boolean;
   tax_year: number;
@@ -1579,7 +1620,9 @@ export interface WealthOverviewResponse {
   baseline_date: string | null;
   trend: WealthTrendPoint[];
   individuals: Record<OwnerRole, WealthIndividualBreakdown>;
+  wealth_buckets?: WealthBucketsBreakdown;
   rsu_overlay: WealthRsuOverlaySummary;
+  rsu_double_count_warning?: string | null;
   tax_overlay: WealthTaxOverlaySummary;
   liquid_cash_vs_tax: WealthLiquidCashSummary;
   wrapper_allocation: WealthWrapperAllocationItem[];
@@ -1608,6 +1651,7 @@ export interface WealthHoldingsResponse {
   owner: WealthOwnerScope;
   include_half_joint: boolean;
   period: WealthPeriod;
+  wealth_scope?: WealthBucketScope;
   account_id: number | null;
   total_market_value_cents: number;
   total_cost_basis_cents: number | null;
@@ -1666,4 +1710,119 @@ export interface WealthSyncResult {
   pending_review_count: number;
   warnings: string[];
   errors: { connection_id: number; provider: WealthProvider; error: string }[];
+}
+
+export interface WealthSyncJobRecord {
+  job_id: string;
+  connection_id: number | null;
+  status: WealthSyncStatus;
+  started_at: string;
+  finished_at: string | null;
+  result: WealthSyncResult | null;
+  error: string | null;
+}
+
+export interface WealthSyncStatusResponse {
+  job: WealthSyncJobRecord | null;
+  active_job_count: number;
+  recent_sync_runs: WealthSyncRunRecord[];
+}
+
+export interface WealthSyncAsyncAcceptedResponse {
+  job_id: string;
+  status: WealthSyncStatus;
+  connection_id: number | null;
+  started_at: string;
+}
+
+export interface SimpleFinClaimAsyncAcceptedResponse {
+  connection: WealthConnectionRecord;
+  sync_job: WealthSyncAsyncAcceptedResponse;
+}
+
+// --- 4-Year Wealth Projection ---
+export interface WealthProjectionRsuYearInput {
+  year_index: number;
+  label: string;
+  period_start: string;
+  period_end: string;
+  gross_cents: number;
+  estimated_tax_cents: number;
+  after_tax_cents: number;
+  shares_count: string;
+}
+
+export interface WealthProjectionYearPoint {
+  year_index: number;
+  label: string;
+  period_start: string;
+  period_end: string;
+  net_paycheck_cents: number;
+  retirement_contrib_cents: number;
+  vested_rsu_gross_cents: number;
+  vested_rsu_tax_cents: number;
+  vested_rsu_after_tax_cents: number;
+  expenses_cents: number;
+  accessible_growth_cents: number;
+  retirement_growth_cents: number;
+  total_growth_cents: number;
+  accessible_end_cents: number;
+  retirement_investable_end_cents: number;
+  real_estate_other_end_cents: number;
+  retirement_long_term_end_cents: number;
+  total_end_cents: number;
+  remaining_unvested_rsu_after_tax_cents: number;
+}
+
+export interface WealthProjectionPaycheckProvenance {
+  source_tax_year: number | null;
+  payslip_count: number;
+  earners_included: GrantOwnerRole[];
+  has_data: boolean;
+  auto_annual_net_paycheck_cents: number;
+  auto_annual_retirement_contrib_cents: number;
+}
+
+export interface WealthProjectionExpenseProvenance {
+  has_history: boolean;
+  observed_days: number;
+  transaction_count: number;
+  window_start: string | null;
+  window_end: string | null;
+  estimated_monthly_expense_cents: number;
+  confidence: WealthExpenseConfidence;
+}
+
+export interface WealthProjectionAssumptions {
+  horizon_years: number;
+  annual_net_paycheck_cents: number;
+  annual_retirement_contrib_cents: number;
+  rsu_price_multiplier_pct: number;
+  expected_annual_return_pct: number;
+  salary_growth_pct: number;
+  expense_mode: WealthExpenseMode;
+  monthly_expense_cents: number;
+}
+
+export interface WealthProjectionResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  deduct_cards_from_accessible: boolean;
+  as_of_date: string;
+  horizon_years: number;
+  starting: {
+    accessible_cents: number;
+    retirement_investable_cents: number;
+    real_estate_other_net_cents: number;
+    retirement_long_term_cents: number;
+    total_cents: number;
+    unvested_rsu_after_tax_cents: number;
+  };
+  assumptions: WealthProjectionAssumptions;
+  paycheck_provenance: WealthProjectionPaycheckProvenance;
+  expense_provenance: WealthProjectionExpenseProvenance;
+  rsu_schedule_base: WealthProjectionRsuYearInput[];
+  rsu_beyond_horizon_after_tax_cents: number;
+  points: WealthProjectionYearPoint[];
+  has_cash_flow_deficit: boolean;
 }
