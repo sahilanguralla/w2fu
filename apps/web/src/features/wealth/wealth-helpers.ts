@@ -8,9 +8,11 @@ import {
   type HistoryCoverage,
   type LinkedWealthProvider,
   type PrimaryDataSource,
+  type RsuBalanceMode,
   type SourcePriority,
   type TaxWrapper,
   type WealthAccountTreeItem,
+  type WealthBucketScope,
   type WealthDataSource,
   type WealthOverviewResponse,
   type WealthPeriod,
@@ -20,7 +22,7 @@ import { formatCurrency } from '../../shared/formatters';
 import { formatPrimarySourceBadge } from '../accounts/account-helpers';
 
 export type WealthTreeGroupKey =
-  'cash_taxable' | 'retirement_hsa' | 'real_estate_other' | 'credit_debt';
+  'cash_taxable' | 'retirement_hsa' | 'real_estate_other' | 'equity_comp' | 'credit_debt';
 
 export interface WealthTreeGroup {
   key: WealthTreeGroupKey;
@@ -35,8 +37,75 @@ const TREE_GROUP_DEFS: { key: WealthTreeGroupKey; label: string }[] = [
   { key: 'cash_taxable', label: 'Cash & Taxable' },
   { key: 'retirement_hsa', label: 'Retirement & HSA' },
   { key: 'real_estate_other', label: 'Real Estate & Other Assets' },
+  { key: 'equity_comp', label: 'Equity Comp & Unvested' },
   { key: 'credit_debt', label: 'Credit Cards & Debt' },
 ];
+
+export const RSU_BALANCE_MODE_OPTIONS: { value: RsuBalanceMode; label: string; helper: string }[] =
+  [
+    {
+      value: 'full_balance',
+      label: 'Full Balance',
+      helper: 'Count the full provider balance toward Net Worth.',
+    },
+    {
+      value: 'available_only',
+      label: 'Vested / Available Balance Only',
+      helper: 'Use SimpleFIN available-balance for vested shares and exclude the unvested portion.',
+    },
+    {
+      value: 'exclude_unvested',
+      label: 'Exclude Unvested Account',
+      helper: 'Keep account visible for tracking without counting it toward baseline Net Worth.',
+    },
+  ];
+
+export function formatRsuBalanceModeLabel(
+  mode: RsuBalanceMode | string | null | undefined,
+): string {
+  switch (mode) {
+    case 'available_only':
+      return 'Vested Only';
+    case 'exclude_unvested':
+      return 'Unvested Excluded';
+    default:
+      return 'Full Balance';
+  }
+}
+
+export function isEquityPlanLikeAccount(
+  account: Pick<AccountRecord, 'institution' | 'account_subtype'>,
+): boolean {
+  if (account.account_subtype === 'equity_plan' || account.account_subtype === 'rsu_vesting') {
+    return true;
+  }
+  return /\b(shareworks|solium|morgan stanley at work|stockplan connect|carta|pulley)\b/i.test(
+    account.institution || '',
+  );
+}
+
+export function isAccountInWealthScope(
+  account: Pick<
+    AccountRecord,
+    'account_kind' | 'tax_wrapper' | 'account_subtype' | 'include_in_net_worth'
+  >,
+  scope: WealthBucketScope,
+  deductCardsFromAccessible = true,
+): boolean {
+  if (scope === 'total') return true;
+  if (account.include_in_net_worth === false) return false;
+  const isCard = account.tax_wrapper === 'credit_card' || account.account_subtype === 'credit_card';
+  const bucket: 'accessible' | 'retirement' = isCard
+    ? deductCardsFromAccessible
+      ? 'accessible'
+      : 'retirement'
+    : account.account_kind !== 'liability' &&
+        account.tax_wrapper === 'taxable' &&
+        account.account_subtype !== 'rsu_vesting'
+      ? 'accessible'
+      : 'retirement';
+  return bucket === scope;
+}
 
 export const TAX_WRAPPER_OPTIONS: { value: TaxWrapper; label: string }[] = [
   { value: 'taxable', label: 'Taxable' },
@@ -56,6 +125,8 @@ export const ACCOUNT_SUBTYPE_OPTIONS: { value: AccountSubtype; label: string }[]
   { value: 'savings', label: 'Savings' },
   { value: 'money_market', label: 'Money Market' },
   { value: 'brokerage', label: 'Brokerage' },
+  { value: 'equity_plan', label: 'Equity Plan (Stock Plan / Vested)' },
+  { value: 'rsu_vesting', label: 'RSU Vesting (Unvested)' },
   { value: 'retirement', label: 'Retirement' },
   { value: 'hsa', label: 'HSA' },
   { value: '529', label: '529 Plan' },
@@ -74,6 +145,8 @@ export const SOURCE_PRIORITY_OPTIONS: { value: SourcePriority; label: string }[]
 
 export const INVESTMENT_SUBTYPES = new Set<AccountSubtype>([
   'brokerage',
+  'equity_plan',
+  'rsu_vesting',
   'retirement',
   'hsa',
   '529',
@@ -104,6 +177,8 @@ const ACCOUNT_SUBTYPE_LABELS: Record<AccountSubtype, string> = {
   savings: 'Savings',
   money_market: 'Money Market',
   brokerage: 'Brokerage',
+  equity_plan: 'Equity Plan',
+  rsu_vesting: 'RSU Vesting',
   retirement: 'Retirement',
   hsa: 'HSA',
   '529': '529 Plan',
@@ -157,6 +232,12 @@ export function buildDefaultSubtypeForWrapper(wrapper: TaxWrapper): AccountSubty
 }
 
 export function classifyAccountTreeGroup(account: AccountRecord): WealthTreeGroupKey {
+  if (
+    account.account_subtype === 'rsu_vesting' ||
+    (account.account_subtype === 'equity_plan' && account.include_in_net_worth === false)
+  ) {
+    return 'equity_comp';
+  }
   if (
     account.account_kind === 'liability' ||
     account.tax_wrapper === 'credit_card' ||

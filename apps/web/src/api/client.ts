@@ -41,9 +41,11 @@ import type {
   ResolveDuplicatesRequest,
   ResolveDuplicatesResponse,
   RestoreAccountResponse,
+  RsuBalanceMode,
   RsuGrantRecord,
   RsuPricesResponse,
   RsuVestRecord,
+  SimpleFinClaimAsyncAcceptedResponse,
   SingleRsuQuoteResponse,
   SourcePriority,
   SyncRunResult,
@@ -55,15 +57,20 @@ import type {
   UnignoreMissingPeriodRequest,
   VestStatus,
   WealthBalanceSnapshotRecord,
+  WealthBucketScope,
   WealthConnectionRecord,
   WealthConnectionsResponse,
+  WealthExpenseMode,
   WealthHoldingRecord,
   WealthHoldingsResponse,
   WealthOverviewResponse,
   WealthOwnerScope,
   WealthPeriod,
+  WealthProjectionResponse,
   WealthProviderAccountRecord,
+  WealthSyncAsyncAcceptedResponse,
   WealthSyncResult,
+  WealthSyncStatusResponse,
   WealthTransactionRecord,
   WealthTransactionsResponse,
   WealthTxType,
@@ -451,6 +458,7 @@ export interface CreateAccountPayload {
   source_kind?: AccountSourceKind;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   currency?: string;
   include_in_net_worth?: boolean;
   initial_balance_cents?: number | null;
@@ -474,6 +482,7 @@ export interface UpdateAccountPayload {
   assumptions_json?: Record<string, unknown>;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   include_in_net_worth?: boolean;
   primary_source_priority?: SourcePriority;
 }
@@ -814,6 +823,8 @@ export interface WealthOverviewQuery {
   owner?: WealthOwnerScope;
   include_half_joint?: boolean;
   period?: WealthPeriod;
+  wealth_scope?: WealthBucketScope;
+  deduct_cards_from_accessible?: boolean;
   include_rsu?: boolean;
   include_tax?: boolean;
   tax_year?: number | null;
@@ -829,6 +840,10 @@ export async function getWealthOverview(
     qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
   }
   if (query.period) qs.set('period', query.period);
+  if (query.wealth_scope) qs.set('wealth_scope', query.wealth_scope);
+  if (query.deduct_cards_from_accessible !== undefined) {
+    qs.set('deduct_cards_from_accessible', query.deduct_cards_from_accessible ? '1' : '0');
+  }
   if (query.include_rsu !== undefined) {
     qs.set('include_rsu', query.include_rsu ? '1' : '0');
   }
@@ -851,6 +866,8 @@ export interface WealthHoldingsQuery {
   owner?: WealthOwnerScope;
   include_half_joint?: boolean;
   period?: WealthPeriod;
+  wealth_scope?: WealthBucketScope;
+  deduct_cards_from_accessible?: boolean;
   account_id?: number | null;
   sort?: WealthHoldingsSort;
 }
@@ -864,6 +881,10 @@ export async function getWealthHoldings(
     qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
   }
   if (query.period) qs.set('period', query.period);
+  if (query.wealth_scope) qs.set('wealth_scope', query.wealth_scope);
+  if (query.deduct_cards_from_accessible !== undefined) {
+    qs.set('deduct_cards_from_accessible', query.deduct_cards_from_accessible ? '1' : '0');
+  }
   if (typeof query.account_id === 'number' && Number.isInteger(query.account_id)) {
     qs.set('account_id', String(query.account_id));
   }
@@ -921,6 +942,7 @@ export interface CreateManualWealthAccountPayload {
   tax_wrapper?: TaxWrapper;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   currency?: string;
   include_in_net_worth?: boolean;
   balance_source_priority?: SourcePriority;
@@ -980,6 +1002,7 @@ export interface UpdateWealthAccountSettingsPayload {
   owner?: OwnerRole;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   include_in_net_worth?: boolean;
   primary_source_priority?: SourcePriority;
   balance_source_priority?: SourcePriority;
@@ -1074,15 +1097,19 @@ export interface ClaimSimpleFinConnectionPayload {
   label: string;
   default_owner: OwnerRole;
   setup_token: string;
+  async?: boolean;
 }
 
 export async function claimSimpleFinConnection(
   payload: ClaimSimpleFinConnectionPayload,
-): Promise<{ connection: WealthConnectionRecord; sync_result: WealthSyncResult }> {
-  return postJson<{ connection: WealthConnectionRecord; sync_result: WealthSyncResult }>(
-    '/api/wealth/connections/simplefin/claim',
-    payload,
-  );
+): Promise<
+  | { connection: WealthConnectionRecord; sync_result: WealthSyncResult }
+  | SimpleFinClaimAsyncAcceptedResponse
+> {
+  return postJson<
+    | { connection: WealthConnectionRecord; sync_result: WealthSyncResult }
+    | SimpleFinClaimAsyncAcceptedResponse
+  >('/api/wealth/connections/simplefin/claim', payload);
 }
 
 export interface RegisterSnapTradeConnectionPayload {
@@ -1150,10 +1177,73 @@ export async function linkWealthProviderAccount(
 
 export interface TriggerWealthSyncPayload {
   connection_id?: number;
+  async?: boolean;
 }
 
 export async function triggerWealthSync(
   payload: TriggerWealthSyncPayload = {},
-): Promise<WealthSyncResult> {
-  return postJson<WealthSyncResult>('/api/wealth/sync', payload);
+): Promise<WealthSyncResult | WealthSyncAsyncAcceptedResponse> {
+  return postJson<WealthSyncResult | WealthSyncAsyncAcceptedResponse>('/api/wealth/sync', payload);
+}
+
+export async function getWealthSyncStatus(
+  jobId?: string | null,
+): Promise<WealthSyncStatusResponse> {
+  const qs = new URLSearchParams();
+  if (jobId) qs.set('job_id', jobId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<WealthSyncStatusResponse>(`/api/wealth/sync/status${suffix}`);
+}
+
+export interface WealthProjectionQueryParams {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  deduct_cards_from_accessible?: boolean;
+  horizon_years?: number;
+  annual_net_paycheck_cents?: number | null;
+  annual_retirement_contrib_cents?: number | null;
+  rsu_price_multiplier_pct?: number | null;
+  expected_annual_return_pct?: number | null;
+  salary_growth_pct?: number | null;
+  expense_mode?: WealthExpenseMode | null;
+  monthly_expense_cents?: number | null;
+}
+
+export async function getWealthProjection(
+  query: WealthProjectionQueryParams = {},
+): Promise<WealthProjectionResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.deduct_cards_from_accessible !== undefined) {
+    qs.set('deduct_cards_from_accessible', query.deduct_cards_from_accessible ? '1' : '0');
+  }
+  if (typeof query.horizon_years === 'number') {
+    qs.set('horizon_years', String(query.horizon_years));
+  }
+  if (typeof query.annual_net_paycheck_cents === 'number') {
+    qs.set('annual_net_paycheck_cents', String(query.annual_net_paycheck_cents));
+  }
+  if (typeof query.annual_retirement_contrib_cents === 'number') {
+    qs.set('annual_retirement_contrib_cents', String(query.annual_retirement_contrib_cents));
+  }
+  if (typeof query.rsu_price_multiplier_pct === 'number') {
+    qs.set('rsu_price_multiplier_pct', String(query.rsu_price_multiplier_pct));
+  }
+  if (typeof query.expected_annual_return_pct === 'number') {
+    qs.set('expected_annual_return_pct', String(query.expected_annual_return_pct));
+  }
+  if (typeof query.salary_growth_pct === 'number') {
+    qs.set('salary_growth_pct', String(query.salary_growth_pct));
+  }
+  if (query.expense_mode) {
+    qs.set('expense_mode', query.expense_mode);
+  }
+  if (typeof query.monthly_expense_cents === 'number') {
+    qs.set('monthly_expense_cents', String(query.monthly_expense_cents));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<WealthProjectionResponse>(`/api/wealth/projection${suffix}`);
 }

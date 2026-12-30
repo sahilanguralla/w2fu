@@ -3,6 +3,7 @@ import http from 'node:http';
 import { describe, it } from 'node:test';
 import {
   SimpleFinClient,
+  SimpleFinTimeoutError,
   SimpleFinUpstreamError,
   SimpleFinValidationError,
   normalizeSignedBalanceCents,
@@ -530,6 +531,7 @@ describe('SimpleFinClient.fetchAccounts', () => {
       .fetchAccounts('https://secretUser:secretPass99@bridge.simplefin.org/simplefin')
       .catch((e: unknown) => e);
     assert.ok(err instanceof SimpleFinUpstreamError);
+    assert.ok(err instanceof SimpleFinTimeoutError);
     assert.match(err.message, /timed out/i);
     assert.ok(!err.message.includes('secretPass99'));
   });
@@ -556,7 +558,31 @@ describe('SimpleFinClient.fetchAccounts', () => {
       .fetchAccounts('https://secretUser:secretPass99@bridge.simplefin.org/simplefin')
       .catch((e: unknown) => e);
     assert.ok(err instanceof SimpleFinUpstreamError);
+    assert.ok(err instanceof SimpleFinTimeoutError);
     assert.match(err.message, /timed out/i);
     assert.ok(!err.message.includes('secretPass99'));
+  });
+
+  it('sends balances-only=1 and omits start-date and pending when balancesOnly is true', async () => {
+    const requestedUrls: string[] = [];
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      fetchFn: async (input) => {
+        requestedUrls.push(String(input));
+        return makeJsonResponse({ errors: [], accounts: [] });
+      },
+    });
+
+    await client.fetchAccounts('https://u:p@bridge.simplefin.org/simplefin', {
+      startDateUnix: 1700000000,
+      includePending: true,
+      balancesOnly: true,
+    });
+
+    assert.equal(requestedUrls.length, 1);
+    const parsed = new URL(requestedUrls[0]!);
+    assert.equal(parsed.searchParams.get('balances-only'), '1');
+    assert.equal(parsed.searchParams.has('start-date'), false);
+    assert.equal(parsed.searchParams.has('pending'), false);
   });
 });

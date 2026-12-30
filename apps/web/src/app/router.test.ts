@@ -6,6 +6,7 @@ test('parseAppRoute resolves root and all Overview sub-tab URLs', () => {
   assert.deepEqual(parseAppRoute('/'), {
     tab: 'dashboard',
     overviewSubTab: 'summary',
+    wealthSubTab: 'overview',
     settingsSection: 'household',
     documentId: null,
     wealthAccountId: null,
@@ -13,6 +14,7 @@ test('parseAppRoute resolves root and all Overview sub-tab URLs', () => {
   assert.deepEqual(parseAppRoute('/overview'), {
     tab: 'dashboard',
     overviewSubTab: 'summary',
+    wealthSubTab: 'overview',
     settingsSection: 'household',
     documentId: null,
     wealthAccountId: null,
@@ -39,10 +41,22 @@ test('parseAppRoute resolves Documents, Wealth, RSU, Planner, and Settings secti
   assert.deepEqual(wealthRoot, {
     tab: 'wealth',
     overviewSubTab: 'summary',
+    wealthSubTab: 'overview',
     settingsSection: 'household',
     documentId: null,
     wealthAccountId: null,
   });
+
+  const wealthProjection = parseAppRoute('/wealth/projection');
+  assert.deepEqual(wealthProjection, {
+    tab: 'wealth',
+    overviewSubTab: 'summary',
+    wealthSubTab: 'projection',
+    settingsSection: 'household',
+    documentId: null,
+    wealthAccountId: null,
+  });
+  assert.equal(parseAppRoute('/wealth/projection/').wealthSubTab, 'projection');
 
   const wealthAcct = parseAppRoute('/wealth/accounts/42');
   assert.equal(wealthAcct.tab, 'wealth');
@@ -94,6 +108,10 @@ test('buildAppRoutePath produces canonical URLs for every tab and sub-tab', () =
     '/overview/waterfall',
   );
   assert.equal(buildAppRoutePath({ tab: 'wealth' }), '/wealth');
+  assert.equal(
+    buildAppRoutePath({ tab: 'wealth', wealthSubTab: 'projection' }),
+    '/wealth/projection',
+  );
   assert.equal(buildAppRoutePath({ tab: 'wealth', wealthAccountId: 42 }), '/wealth/accounts/42');
   assert.equal(buildAppRoutePath({ tab: 'wealth', wealthAccountId: 0 }), '/wealth');
   assert.equal(buildAppRoutePath({ tab: 'wealth', wealthAccountId: -1 }), '/wealth');

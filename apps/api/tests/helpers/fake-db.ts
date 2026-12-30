@@ -707,6 +707,7 @@ export class FakeDatabase implements DatabasePort {
       assumptions_json: stripNulJson(input.assumptions_json ?? {}),
       account_kind: input.account_kind ?? defaultAccountKindForWrapper(taxWrapper),
       account_subtype: input.account_subtype ?? defaultAccountSubtypeForWrapper(taxWrapper),
+      rsu_balance_mode: input.rsu_balance_mode ?? 'full_balance',
       source_kind: input.source_kind ?? 'document',
       include_in_net_worth: input.include_in_net_worth ?? true,
       currency: stripNul((input.currency ?? 'USD').trim().toUpperCase()) || 'USD',
@@ -746,6 +747,9 @@ export class FakeDatabase implements DatabasePort {
     }
     if (input.account_subtype !== undefined && input.account_subtype !== null) {
       existing.account_subtype = input.account_subtype;
+    }
+    if (input.rsu_balance_mode !== undefined && input.rsu_balance_mode !== null) {
+      existing.rsu_balance_mode = input.rsu_balance_mode;
     }
     if (input.disambiguator !== undefined && input.disambiguator !== null) {
       existing.disambiguator = stripNul(input.disambiguator.trim());

@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { redactUrlCredentials } from '../crypto-secrets.js';
 import { Decimal, HUNDRED, roundCents } from '../decimal.js';
 
-const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 90_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const ERROR_BODY_PREVIEW_BYTES = 4096;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -24,6 +24,15 @@ export class SimpleFinUpstreamError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SimpleFinUpstreamError';
+  }
+}
+
+export class SimpleFinTimeoutError extends SimpleFinUpstreamError {
+  readonly isTimeout = true;
+
+  constructor(message = 'SimpleFIN request timed out') {
+    super(message);
+    this.name = 'SimpleFinTimeoutError';
   }
 }
 
@@ -291,7 +300,7 @@ async function readResponseTextWithLimit(
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) {
-    throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+    throw new SimpleFinTimeoutError('SimpleFIN request timed out');
   }
 
   const rawContentLength = response.headers.get('content-length');
@@ -314,7 +323,7 @@ async function readResponseTextWithLimit(
       while (true) {
         const { done, value } = await reader.read();
         if (signal?.aborted) {
-          throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+          throw new SimpleFinTimeoutError('SimpleFIN request timed out');
         }
         if (done) break;
         if (value) {
@@ -331,7 +340,7 @@ async function readResponseTextWithLimit(
         throw err;
       }
       if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+        throw new SimpleFinTimeoutError('SimpleFIN request timed out');
       }
       const msg = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
       throw new SimpleFinUpstreamError(`Failed reading SimpleFIN response: ${msg}`);
@@ -344,7 +353,7 @@ async function readResponseTextWithLimit(
 
   const text = await response.text();
   if (signal?.aborted) {
-    throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+    throw new SimpleFinTimeoutError('SimpleFIN request timed out');
   }
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     throw new SimpleFinUpstreamError('SimpleFIN response exceeded maximum size limit');
@@ -782,7 +791,7 @@ export class SimpleFinClient {
         throw err;
       }
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        throw new SimpleFinUpstreamError('SimpleFIN request timed out');
+        throw new SimpleFinTimeoutError('SimpleFIN request timed out');
       }
       const message = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
       throw new SimpleFinUpstreamError(`SimpleFIN request failed: ${message}`);
@@ -825,7 +834,7 @@ export class SimpleFinClient {
    */
   async fetchAccounts(
     accessUrl: string,
-    opts?: { startDateUnix?: number; includePending?: boolean },
+    opts?: { startDateUnix?: number; includePending?: boolean; balancesOnly?: boolean },
   ): Promise<SimpleFinFetchResult> {
     const parsedAccess = this.validateAndParseUrl(accessUrl, {
       requireBasicAuth: true,
@@ -852,20 +861,24 @@ export class SimpleFinClient {
     const basePath = cleanUrl.pathname.replace(/\/+$/, '');
     cleanUrl.pathname = `${basePath}/accounts`;
 
-    if (opts?.startDateUnix !== undefined) {
-      if (
-        typeof opts.startDateUnix !== 'number' ||
-        !Number.isSafeInteger(opts.startDateUnix) ||
-        opts.startDateUnix < 0
-      ) {
-        throw new SimpleFinValidationError('startDateUnix must be a non-negative integer');
+    if (opts?.balancesOnly === true) {
+      cleanUrl.searchParams.set('balances-only', '1');
+    } else {
+      if (opts?.startDateUnix !== undefined) {
+        if (
+          typeof opts.startDateUnix !== 'number' ||
+          !Number.isSafeInteger(opts.startDateUnix) ||
+          opts.startDateUnix < 0
+        ) {
+          throw new SimpleFinValidationError('startDateUnix must be a non-negative integer');
+        }
+        cleanUrl.searchParams.set('start-date', String(opts.startDateUnix));
       }
-      cleanUrl.searchParams.set('start-date', String(opts.startDateUnix));
-    }
 
-    const includePending = opts?.includePending ?? true;
-    if (includePending) {
-      cleanUrl.searchParams.set('pending', '1');
+      const includePending = opts?.includePending ?? true;
+      if (includePending) {
+        cleanUrl.searchParams.set('pending', '1');
+      }
     }
 
     const rawBody = await this.executeFetch(

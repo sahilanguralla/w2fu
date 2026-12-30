@@ -89,6 +89,44 @@ describe('Wealth Monitoring Migration 006 & Schema Readiness', () => {
       assert.ok(REQUIRED_SCHEMA_TABLES.includes(table), `REQUIRED_SCHEMA_TABLES missing ${table}`);
     }
   });
+
+  it('discovers idempotent 007_rsu_equity_plan.sql extending account_subtype and adding rsu_balance_mode', async () => {
+    const files = listMigrationFiles();
+    const m007 = files.find((f) => f.name === '007_rsu_equity_plan.sql');
+    assert.ok(m007, 'Expected 007_rsu_equity_plan.sql to exist in migrations directory');
+
+    const sql = readFileSync(m007.fullPath, 'utf8');
+    assert.match(sql, /accounts_account_subtype_check/i);
+    assert.ok(sql.includes("'equity_plan'"));
+    assert.ok(sql.includes("'rsu_vesting'"));
+    assert.match(sql, /ADD COLUMN IF NOT EXISTS\s+rsu_balance_mode\b/i);
+    assert.match(sql, /accounts_rsu_balance_mode_check/i);
+    assert.ok(sql.includes("'full_balance'"));
+    assert.ok(sql.includes("'available_only'"));
+    assert.ok(sql.includes("'exclude_unvested'"));
+
+    const db = new FakeDatabase();
+    const acc = await db.upsertAccount({
+      institution: 'Shareworks',
+      account_label: 'Shareworks Equity Awards',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'equity_plan',
+      rsu_balance_mode: 'available_only',
+      disambiguator: 'simplefin:sw-1',
+    });
+    assert.equal(acc.account_subtype, 'equity_plan');
+    assert.equal(acc.rsu_balance_mode, 'available_only');
+
+    const updated = await db.updateAccount(acc.id, {
+      account_subtype: 'rsu_vesting',
+      rsu_balance_mode: 'exclude_unvested',
+      include_in_net_worth: false,
+    });
+    assert.equal(updated?.account_subtype, 'rsu_vesting');
+    assert.equal(updated?.rsu_balance_mode, 'exclude_unvested');
+    assert.equal(updated?.include_in_net_worth, false);
+  });
 });
 
 describe('Account disambiguator and wealth settings', () => {

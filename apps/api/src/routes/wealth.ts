@@ -8,10 +8,13 @@ import type {
   AppConfig,
   CostBasisMode,
   OwnerRole,
+  RsuBalanceMode,
   SourcePriority,
   TaxWrapper,
+  WealthBucketScope,
   WealthConnectionRecord,
   WealthConnectionsResponse,
+  WealthExpenseMode,
   WealthHoldingRecord,
   WealthOwnerScope,
   WealthPeriod,
@@ -36,6 +39,7 @@ import {
   parseOptionalDate,
   parsePosInt,
   parseTaxYearParam,
+  parseUuid,
   readJsonBody,
   sanitizeLogMessage,
   sendJson,
@@ -62,6 +66,8 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const ALLOWED_OWNERS = new Set<OwnerRole>(['user', 'spouse', 'joint']);
 const ALLOWED_OWNER_SCOPES = new Set<WealthOwnerScope>(['overall', 'user', 'spouse', 'joint']);
+const ALLOWED_WEALTH_SCOPES = new Set<WealthBucketScope>(['total', 'accessible', 'retirement']);
+const ALLOWED_EXPENSE_MODES = new Set<WealthExpenseMode>(['off', 'history', 'custom']);
 const ALLOWED_PERIODS = new Set<WealthPeriod>(['1D', '1W', '1M', '1Y']);
 const ALLOWED_HOLDINGS_SORTS = new Set<string>(['value', 'period', 'gain']);
 const ALLOWED_WRAPPERS = new Set<TaxWrapper>([
@@ -82,6 +88,8 @@ const ALLOWED_ACCOUNT_SUBTYPES = new Set<AccountSubtype>([
   'savings',
   'money_market',
   'brokerage',
+  'equity_plan',
+  'rsu_vesting',
   'retirement',
   'hsa',
   '529',
@@ -90,6 +98,11 @@ const ALLOWED_ACCOUNT_SUBTYPES = new Set<AccountSubtype>([
   'loan',
   'real_estate',
   'general',
+]);
+const ALLOWED_RSU_BALANCE_MODES = new Set<RsuBalanceMode>([
+  'full_balance',
+  'available_only',
+  'exclude_unvested',
 ]);
 const ALLOWED_SOURCE_PRIORITIES = new Set<SourcePriority>([
   'snaptrade_first',
@@ -249,6 +262,15 @@ function parseOwnerScopeQuery(raw: unknown): WealthOwnerScope {
   return parseEnum(str, ALLOWED_OWNER_SCOPES, 'owner', {
     lowercase: true,
     message: 'Invalid owner scope',
+  });
+}
+
+function parseWealthScopeQuery(raw: unknown): WealthBucketScope {
+  const str = getSingleQueryString(raw, 'wealth_scope');
+  if (str === undefined || str.trim() === '') return 'total';
+  return parseEnum(str, ALLOWED_WEALTH_SCOPES, 'wealth_scope', {
+    lowercase: true,
+    message: 'wealth_scope must be total, accessible, or retirement',
   });
 }
 
@@ -534,6 +556,8 @@ export function createWealthRouter(ctx: AppContext): Router {
       let owner: WealthOwnerScope;
       let includeHalfJoint: boolean;
       let period: WealthPeriod;
+      let wealthScope: WealthBucketScope;
+      let deductCardsFromAccessible: boolean;
       let includeRsu: boolean;
       let includeTax: boolean;
       let taxYear: number | undefined;
@@ -546,6 +570,12 @@ export function createWealthRouter(ctx: AppContext): Router {
           'include_half_joint',
         );
         period = parsePeriodQuery(req.query.period);
+        wealthScope = parseWealthScopeQuery(req.query.wealth_scope);
+        deductCardsFromAccessible = parseBoolQuery(
+          req.query.deduct_cards_from_accessible,
+          true,
+          'deduct_cards_from_accessible',
+        );
         includeRsu = parseBoolQuery(req.query.include_rsu, false, 'include_rsu');
         includeTax = parseBoolQuery(req.query.include_tax, false, 'include_tax');
         accountId = parseOptionalAccountIdQuery(req.query.account_id);
@@ -579,6 +609,8 @@ export function createWealthRouter(ctx: AppContext): Router {
           owner,
           includeHalfJoint,
           period,
+          wealthScope,
+          deductCardsFromAccessible,
           includeRsu,
           includeTax,
           taxYear,
@@ -598,6 +630,8 @@ export function createWealthRouter(ctx: AppContext): Router {
       let owner: WealthOwnerScope;
       let includeHalfJoint: boolean;
       let period: WealthPeriod;
+      let wealthScope: WealthBucketScope;
+      let deductCardsFromAccessible: boolean;
       let accountId: number | null;
       let sort: string;
       try {
@@ -608,6 +642,12 @@ export function createWealthRouter(ctx: AppContext): Router {
           'include_half_joint',
         );
         period = parsePeriodQuery(req.query.period);
+        wealthScope = parseWealthScopeQuery(req.query.wealth_scope);
+        deductCardsFromAccessible = parseBoolQuery(
+          req.query.deduct_cards_from_accessible,
+          true,
+          'deduct_cards_from_accessible',
+        );
         accountId = parseOptionalAccountIdQuery(req.query.account_id);
         const sortRaw = getSingleQueryString(req.query.sort, 'sort');
         sort = sortRaw && sortRaw.trim() ? sortRaw.trim().toLowerCase() : 'value';
@@ -636,6 +676,8 @@ export function createWealthRouter(ctx: AppContext): Router {
           owner,
           includeHalfJoint,
           period,
+          wealthScope,
+          deductCardsFromAccessible,
           accountId,
           sort,
         });
@@ -1189,6 +1231,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       let taxWrapper: TaxWrapper;
       let accountKind: AccountKind;
       let accountSubtype: AccountSubtype;
+      let rsuBalanceMode: RsuBalanceMode;
       let currency: string;
       let includeInNetWorth: boolean;
       let initialBalanceCents: number | null = null;
@@ -1232,6 +1275,13 @@ export function createWealthRouter(ctx: AppContext): Router {
           payload.account_subtype !== undefined && payload.account_subtype !== null
             ? parseEnum(payload.account_subtype, ALLOWED_ACCOUNT_SUBTYPES, 'account_subtype')
             : inferDefaultSubtype(taxWrapper);
+
+        rsuBalanceMode =
+          payload.rsu_balance_mode !== undefined && payload.rsu_balance_mode !== null
+            ? parseEnum(payload.rsu_balance_mode, ALLOWED_RSU_BALANCE_MODES, 'rsu_balance_mode')
+            : accountSubtype === 'rsu_vesting'
+              ? 'exclude_unvested'
+              : 'full_balance';
 
         currency = parseCurrency(payload.currency, 'USD');
 
@@ -1307,6 +1357,7 @@ export function createWealthRouter(ctx: AppContext): Router {
         disambiguator: `manual:${randomUUID()}`,
         account_kind: accountKind,
         account_subtype: accountSubtype,
+        rsu_balance_mode: rsuBalanceMode,
         source_kind: 'manual',
         include_in_net_worth: includeInNetWorth,
         currency,
@@ -1485,6 +1536,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       let owner: OwnerRole | null = null;
       let accountKind: AccountKind | null = null;
       let accountSubtype: AccountSubtype | null = null;
+      let rsuBalanceMode: RsuBalanceMode | null = null;
       let includeInNetWorth: boolean | null = null;
       let lockstepPriority: SourcePriority | null = null;
 
@@ -1506,11 +1558,24 @@ export function createWealthRouter(ctx: AppContext): Router {
             'account_subtype',
           );
         }
+        if ('rsu_balance_mode' in payload && payload.rsu_balance_mode !== null) {
+          rsuBalanceMode = parseEnum(
+            payload.rsu_balance_mode,
+            ALLOWED_RSU_BALANCE_MODES,
+            'rsu_balance_mode',
+            {
+              message: 'rsu_balance_mode must be full_balance, available_only, or exclude_unvested',
+            },
+          );
+        }
         if ('include_in_net_worth' in payload && payload.include_in_net_worth !== null) {
           if (typeof payload.include_in_net_worth !== 'boolean') {
             throw new Error('include_in_net_worth must be a boolean');
           }
           includeInNetWorth = payload.include_in_net_worth;
+        }
+        if (rsuBalanceMode === 'exclude_unvested' && includeInNetWorth === null) {
+          includeInNetWorth = false;
         }
         lockstepPriority = resolveLockstepPriority(payload);
       } catch (err) {
@@ -1528,6 +1593,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           owner,
           account_kind: accountKind,
           account_subtype: accountSubtype,
+          rsu_balance_mode: rsuBalanceMode,
           include_in_net_worth: includeInNetWorth,
           balance_source_priority: lockstepPriority,
           holdings_source_priority: lockstepPriority,
@@ -1611,6 +1677,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       let label: string;
       let defaultOwner: OwnerRole;
       let setupToken: string;
+      let asyncMode = false;
       try {
         label = parseBoundedText(payload.label, 'label', MAX_LABEL_LEN, { required: true });
         defaultOwner =
@@ -1623,6 +1690,12 @@ export function createWealthRouter(ctx: AppContext): Router {
           required: true,
           trimBeforeControlCheck: true,
         });
+        if (payload.async !== undefined) {
+          if (typeof payload.async !== 'boolean') {
+            throw new Error('async must be a boolean');
+          }
+          asyncMode = payload.async;
+        }
       } catch (err) {
         sendJson(
           res,
@@ -1633,6 +1706,22 @@ export function createWealthRouter(ctx: AppContext): Router {
       }
 
       try {
+        if (asyncMode && ctx.wealthSyncService.claimSimplefinTokenAsync) {
+          const result = await ctx.wealthSyncService.claimSimplefinTokenAsync({
+            label,
+            defaultOwner,
+            setupToken,
+          });
+          sendJson(
+            res,
+            {
+              connection: stripConnectionCredentials(result.connection),
+              sync_job: result.syncJob,
+            },
+            202,
+          );
+          return;
+        }
         const result = await ctx.wealthSyncService.claimSimplefinToken({
           label,
           defaultOwner,
@@ -1839,6 +1928,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       if (payload === null) return;
 
       let connectionId: number | undefined;
+      let asyncMode = false;
       if (payload.connection_id !== undefined && payload.connection_id !== null) {
         if (!isSafeInt(payload.connection_id) || payload.connection_id <= 0) {
           sendJson(res, { error: 'connection_id must be a positive integer' }, 400);
@@ -1846,13 +1936,204 @@ export function createWealthRouter(ctx: AppContext): Router {
         }
         connectionId = payload.connection_id;
       }
+      if (payload.async !== undefined) {
+        if (typeof payload.async !== 'boolean') {
+          sendJson(res, { error: 'async must be a boolean' }, 400);
+          return;
+        }
+        asyncMode = payload.async;
+      }
 
       try {
+        if (asyncMode && ctx.wealthSyncService.startAsyncSync) {
+          const job = await ctx.wealthSyncService.startAsyncSync({ connectionId });
+          sendJson(res, job, 202);
+          return;
+        }
         const result = await ctx.wealthSyncService.syncAll({
           connectionId,
           trigger: 'manual',
         });
         sendJson(res, result);
+      } catch (err) {
+        if (!handleWealthError(err, res, ctx.config)) throw err;
+      }
+    }),
+  );
+
+  // 19. GET /api/wealth/sync/status
+  router.get(
+    '/api/wealth/sync/status',
+    wrapAsync(async (req, res) => {
+      let jobId: string | null = null;
+      try {
+        const rawJobId = getSingleQueryString(req.query.job_id, 'job_id');
+        if (rawJobId !== undefined && rawJobId.trim() !== '') {
+          const parsed = parseUuid(rawJobId.trim());
+          if (!parsed) {
+            throw new Error('Invalid job_id');
+          }
+          jobId = parsed;
+        }
+      } catch (err) {
+        sendJson(
+          res,
+          { error: err instanceof Error ? err.message : 'Invalid sync status query parameters' },
+          400,
+        );
+        return;
+      }
+
+      const job = ctx.wealthSyncService.getSyncJobStatus
+        ? ctx.wealthSyncService.getSyncJobStatus(jobId)
+        : null;
+      const activeJobCount = ctx.wealthSyncService.getActiveSyncJobCount
+        ? ctx.wealthSyncService.getActiveSyncJobCount()
+        : 0;
+      const recentSyncRuns = await ctx.db.listWealthSyncRuns({ limit: 10 });
+      sendJson(res, {
+        job,
+        active_job_count: activeJobCount,
+        recent_sync_runs: recentSyncRuns,
+      });
+    }),
+  );
+
+  // 20. GET /api/wealth/projection
+  router.get(
+    '/api/wealth/projection',
+    wrapAsync(async (req, res) => {
+      if (!ctx.wealthProjectionService) {
+        sendJson(res, { error: 'Wealth projection service is not configured' }, 503);
+        return;
+      }
+
+      const parseOptionalBoundedInt = (
+        raw: unknown,
+        field: string,
+        min: number,
+        max: number,
+      ): number | null => {
+        const str = getSingleQueryString(raw, field);
+        if (str === undefined || str.trim() === '') return null;
+        if (!/^-?\d+$/.test(str.trim())) {
+          throw new Error(`${field} must be an integer`);
+        }
+        const val = Number.parseInt(str.trim(), 10);
+        if (!Number.isSafeInteger(val) || val < min || val > max) {
+          throw new Error(`${field} must be between ${min} and ${max}`);
+        }
+        return val;
+      };
+
+      const parseOptionalBoundedNum = (
+        raw: unknown,
+        field: string,
+        min: number,
+        max: number,
+      ): number | null => {
+        const str = getSingleQueryString(raw, field);
+        if (str === undefined || str.trim() === '') return null;
+        const val = Number(str.trim());
+        if (!Number.isFinite(val) || val < min || val > max) {
+          throw new Error(`${field} must be between ${min} and ${max}`);
+        }
+        return val;
+      };
+
+      let owner: WealthOwnerScope;
+      let includeHalfJoint: boolean;
+      let deductCardsFromAccessible: boolean;
+      let horizonYears: number;
+      let annualNetPaycheckCents: number | null;
+      let annualRetirementContribCents: number | null;
+      let rsuPriceMultiplierPct: number | null;
+      let expectedAnnualReturnPct: number | null;
+      let salaryGrowthPct: number | null;
+      let expenseMode: WealthExpenseMode | null = null;
+      let monthlyExpenseCents: number | null;
+
+      try {
+        owner = parseOwnerScopeQuery(req.query.owner);
+        includeHalfJoint = parseBoolQuery(
+          req.query.include_half_joint,
+          false,
+          'include_half_joint',
+        );
+        deductCardsFromAccessible = parseBoolQuery(
+          req.query.deduct_cards_from_accessible,
+          true,
+          'deduct_cards_from_accessible',
+        );
+        horizonYears =
+          parseOptionalBoundedInt(req.query.horizon_years, 'horizon_years', 1, 10) ?? 4;
+        annualNetPaycheckCents = parseOptionalBoundedInt(
+          req.query.annual_net_paycheck_cents,
+          'annual_net_paycheck_cents',
+          0,
+          100_000_000_000,
+        );
+        annualRetirementContribCents = parseOptionalBoundedInt(
+          req.query.annual_retirement_contrib_cents,
+          'annual_retirement_contrib_cents',
+          0,
+          100_000_000_000,
+        );
+        rsuPriceMultiplierPct = parseOptionalBoundedNum(
+          req.query.rsu_price_multiplier_pct,
+          'rsu_price_multiplier_pct',
+          10,
+          500,
+        );
+        expectedAnnualReturnPct = parseOptionalBoundedNum(
+          req.query.expected_annual_return_pct,
+          'expected_annual_return_pct',
+          -20,
+          25,
+        );
+        salaryGrowthPct = parseOptionalBoundedNum(
+          req.query.salary_growth_pct,
+          'salary_growth_pct',
+          -20,
+          25,
+        );
+        const rawExpMode = getSingleQueryString(req.query.expense_mode, 'expense_mode');
+        if (rawExpMode !== undefined && rawExpMode.trim() !== '') {
+          expenseMode = parseEnum(rawExpMode, ALLOWED_EXPENSE_MODES, 'expense_mode', {
+            lowercase: true,
+            message: 'expense_mode must be off, history, or custom',
+          });
+        }
+        monthlyExpenseCents = parseOptionalBoundedInt(
+          req.query.monthly_expense_cents,
+          'monthly_expense_cents',
+          0,
+          10_000_000_000,
+        );
+      } catch (err) {
+        sendJson(
+          res,
+          { error: err instanceof Error ? err.message : 'Invalid projection query parameters' },
+          400,
+        );
+        return;
+      }
+
+      try {
+        const projection = await ctx.wealthProjectionService.getProjection({
+          owner,
+          includeHalfJoint,
+          deductCardsFromAccessible,
+          horizonYears,
+          annualNetPaycheckCents,
+          annualRetirementContribCents,
+          rsuPriceMultiplierPct,
+          expectedAnnualReturnPct,
+          salaryGrowthPct,
+          expenseMode,
+          monthlyExpenseCents,
+        });
+        sendJson(res, projection);
       } catch (err) {
         if (!handleWealthError(err, res, ctx.config)) throw err;
       }

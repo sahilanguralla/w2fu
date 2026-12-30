@@ -17,6 +17,7 @@ import Typography from '@mui/material/Typography';
 import type {
   HistoryCoverage,
   WealthAccountTreeItem,
+  WealthBucketScope,
   WealthOwnerScope,
   WealthPeriod,
 } from '@w2fu/shared';
@@ -29,6 +30,7 @@ import {
   formatPeriodDeltaLabel,
   formatSourceBadge,
   groupWealthAccounts,
+  isAccountInWealthScope,
   isUsdCurrency,
   type WealthTreeGroupKey,
 } from './wealth-helpers';
@@ -36,6 +38,8 @@ import {
 export interface AccountsTreeRailProps {
   ownerScope: WealthOwnerScope;
   includeHalfJoint: boolean;
+  wealthScope?: WealthBucketScope;
+  deductCardsFromAccessible?: boolean;
   ownerLabels: OwnerLabels;
   period: WealthPeriod;
   coverage: HistoryCoverage;
@@ -67,6 +71,8 @@ function getAllAccountsLabel(ownerScope: WealthOwnerScope, ownerLabels: OwnerLab
 export default function AccountsTreeRail({
   ownerScope,
   includeHalfJoint,
+  wealthScope = 'total',
+  deductCardsFromAccessible = true,
   ownerLabels,
   period,
   coverage,
@@ -86,6 +92,7 @@ export default function AccountsTreeRail({
     cash_taxable: true,
     retirement_hsa: true,
     real_estate_other: true,
+    equity_comp: true,
     credit_debt: true,
   });
 
@@ -298,6 +305,11 @@ export default function AccountsTreeRail({
                         item.primary_source,
                         acct.balance_source_priority,
                       );
+                      const inActiveScope = isAccountInWealthScope(
+                        acct,
+                        wealthScope,
+                        deductCardsFromAccessible,
+                      );
                       const rowDeltaColor =
                         item.delta_cents === null
                           ? 'text.secondary'
@@ -321,6 +333,7 @@ export default function AccountsTreeRail({
                             display: 'block',
                             borderLeft: 3,
                             borderColor: selected ? 'primary.main' : 'transparent',
+                            opacity: inActiveScope || selected ? 1 : 0.55,
                           }}
                         >
                           <Stack
@@ -395,7 +408,27 @@ export default function AccountsTreeRail({
                                 sx={{ height: 18, fontSize: '0.68rem' }}
                               />
                             ) : null}
+                            {item.rsu_balance_mode === 'available_only' ? (
+                              <Chip
+                                label="Vested Only"
+                                color="info"
+                                variant="outlined"
+                                sx={{ height: 18, fontSize: '0.68rem' }}
+                              />
+                            ) : null}
                           </Stack>
+                          {item.rsu_balance_mode === 'available_only' &&
+                          typeof item.unvested_excluded_cents === 'number' &&
+                          item.unvested_excluded_cents > 0 ? (
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ display: 'block', mt: 0.35, fontSize: '0.68rem' }}
+                            >
+                              {formatNativeOrUsd(item.unvested_excluded_cents, acct.currency)}{' '}
+                              unvested excluded
+                            </Typography>
+                          ) : null}
                         </ListItemButton>
                       );
                     })}

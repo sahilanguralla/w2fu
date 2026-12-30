@@ -228,10 +228,40 @@ describe('Config and Schema Tests', () => {
       'beta-bridge.simplefin.org',
     ]);
     assert.equal(defaultCfg.simplefinSyncIntervalSeconds, 21600);
+    assert.equal(defaultCfg.simplefinTimeoutMs, 90000);
+    assert.equal(defaultCfg.simplefinInitialLookbackDays, 60);
+    assert.equal(defaultCfg.simplefinIncrementalLookbackDays, 14);
     assert.equal(defaultCfg.snaptradeClientId, null);
     assert.equal(defaultCfg.snaptradeConsumerKey, null);
     assert.equal(defaultCfg.snaptradeSyncIntervalSeconds, 14400);
     assert.equal(defaultCfg.snaptradeBaseUrl, 'https://api.snaptrade.com');
+
+    const customSfCfg = loadConfig({
+      ...base,
+      SIMPLEFIN_TIMEOUT_MS: '120000',
+      SIMPLEFIN_INITIAL_LOOKBACK_DAYS: '30',
+      SIMPLEFIN_INCREMENTAL_LOOKBACK_DAYS: '7',
+    });
+    assert.equal(customSfCfg.simplefinTimeoutMs, 120000);
+    assert.equal(customSfCfg.simplefinInitialLookbackDays, 30);
+    assert.equal(customSfCfg.simplefinIncrementalLookbackDays, 7);
+
+    assert.throws(
+      () => loadConfig({ ...base, SIMPLEFIN_TIMEOUT_MS: '4999' }),
+      /SIMPLEFIN_TIMEOUT_MS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, SIMPLEFIN_TIMEOUT_MS: '300001' }),
+      /SIMPLEFIN_TIMEOUT_MS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, SIMPLEFIN_INITIAL_LOOKBACK_DAYS: '6' }),
+      /SIMPLEFIN_INITIAL_LOOKBACK_DAYS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...base, SIMPLEFIN_INCREMENTAL_LOOKBACK_DAYS: '91' }),
+      /SIMPLEFIN_INCREMENTAL_LOOKBACK_DAYS/,
+    );
 
     assert.throws(
       () => loadConfig({ ...base, SIMPLEFIN_SYNC_INTERVAL_SECONDS: '3599' }),

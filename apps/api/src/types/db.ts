@@ -27,6 +27,7 @@ import type {
   ProviderAccountSyncStatus,
   ReconciliationStatus,
   RestoreAccountResponse,
+  RsuBalanceMode,
   RsuGrantRecord,
   RsuVestRecord,
   SourcePriority,
@@ -143,6 +144,7 @@ export interface UpsertAccountInput {
   is_active?: boolean;
   account_kind?: AccountKind;
   account_subtype?: AccountSubtype;
+  rsu_balance_mode?: RsuBalanceMode;
   disambiguator?: string;
   source_kind?: AccountSourceKind;
   include_in_net_worth?: boolean;
@@ -168,6 +170,7 @@ export interface UpdateAccountInput {
   is_active?: boolean | null;
   account_kind?: AccountKind | null;
   account_subtype?: AccountSubtype | null;
+  rsu_balance_mode?: RsuBalanceMode | null;
   disambiguator?: string | null;
   source_kind?: AccountSourceKind | null;
   include_in_net_worth?: boolean | null;

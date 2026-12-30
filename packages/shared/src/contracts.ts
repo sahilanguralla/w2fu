@@ -30,12 +30,17 @@ import type {
   StockQuoteRecord,
   SyncRunResult,
   TaxWrapper,
+  WealthBucketScope,
   WealthConnectionRecord,
+  WealthExpenseMode,
   WealthHoldingsResponse,
   WealthOwnerScope,
   WealthOverviewResponse,
   WealthPeriod,
+  WealthProjectionResponse,
   WealthProviderAccountRecord,
+  WealthSyncAsyncAcceptedResponse,
+  WealthSyncJobRecord,
   WealthSyncResult,
   WealthTransactionsResponse,
 } from './types.js';
@@ -71,6 +76,9 @@ export interface AppConfig {
   readonly wealthEncryptionKey?: string | null;
   readonly simplefinAllowedHosts?: string[];
   readonly simplefinSyncIntervalSeconds?: number;
+  readonly simplefinTimeoutMs?: number;
+  readonly simplefinInitialLookbackDays?: number;
+  readonly simplefinIncrementalLookbackDays?: number;
   readonly snaptradeClientId?: string | null;
   readonly snaptradeConsumerKey?: string | null;
   readonly snaptradeSyncIntervalSeconds?: number;
@@ -281,6 +289,14 @@ export interface WealthSyncServicePort {
     defaultOwner: OwnerRole;
     setupToken: string;
   }): Promise<{ connection: WealthConnectionRecord; syncResult: WealthSyncResult }>;
+  claimSimplefinTokenAsync?(opts: {
+    label: string;
+    defaultOwner: OwnerRole;
+    setupToken: string;
+  }): Promise<{
+    connection: WealthConnectionRecord;
+    syncJob: WealthSyncAsyncAcceptedResponse;
+  }>;
   registerSnaptradeUser(opts: {
     label: string;
     defaultOwner: OwnerRole;
@@ -308,6 +324,9 @@ export interface WealthSyncServicePort {
     connectionId?: number;
     trigger?: 'scheduled' | 'manual';
   }): Promise<WealthSyncResult>;
+  startAsyncSync?(opts?: { connectionId?: number }): Promise<WealthSyncAsyncAcceptedResponse>;
+  getSyncJobStatus?(jobId?: string | null): WealthSyncJobRecord | null;
+  getActiveSyncJobCount?(): number;
   runBackgroundLoop(signal: AbortSignal): Promise<void>;
 }
 
@@ -315,6 +334,8 @@ export interface WealthOverviewQuery {
   owner?: WealthOwnerScope;
   includeHalfJoint?: boolean;
   period?: WealthPeriod;
+  wealthScope?: WealthBucketScope;
+  deductCardsFromAccessible?: boolean;
   includeRsu?: boolean;
   includeTax?: boolean;
   taxYear?: number;
@@ -325,6 +346,8 @@ export interface WealthHoldingsQuery {
   owner?: WealthOwnerScope;
   includeHalfJoint?: boolean;
   period?: WealthPeriod;
+  wealthScope?: WealthBucketScope;
+  deductCardsFromAccessible?: boolean;
   accountId?: number | null;
   sort?: string;
 }
@@ -345,4 +368,23 @@ export interface WealthAnalyticsServicePort {
   getOverview(query?: WealthOverviewQuery): Promise<WealthOverviewResponse>;
   getHoldings(query?: WealthHoldingsQuery): Promise<WealthHoldingsResponse>;
   getTransactions(query?: WealthTransactionsQuery): Promise<WealthTransactionsResponse>;
+}
+
+export interface WealthProjectionQuery {
+  owner?: WealthOwnerScope;
+  includeHalfJoint?: boolean;
+  deductCardsFromAccessible?: boolean;
+  horizonYears?: number;
+  annualNetPaycheckCents?: number | null;
+  annualRetirementContribCents?: number | null;
+  rsuPriceMultiplierPct?: number | null;
+  expectedAnnualReturnPct?: number | null;
+  salaryGrowthPct?: number | null;
+  expenseMode?: WealthExpenseMode | null;
+  monthlyExpenseCents?: number | null;
+  asOfDate?: string;
+}
+
+export interface WealthProjectionServicePort {
+  getProjection(query?: WealthProjectionQuery): Promise<WealthProjectionResponse>;
 }

@@ -6,6 +6,7 @@ import {
   type AccountSubtype,
   type LinkedWealthProvider,
   type OwnerRole,
+  type RsuBalanceMode,
   type SourcePriority,
   type TaxWrapper,
 } from '@w2fu/shared';
@@ -30,6 +31,8 @@ export const ALLOWED_ACCOUNT_SUBTYPES = new Set<AccountSubtype>([
   'savings',
   'money_market',
   'brokerage',
+  'equity_plan',
+  'rsu_vesting',
   'retirement',
   'hsa',
   '529',
@@ -38,6 +41,11 @@ export const ALLOWED_ACCOUNT_SUBTYPES = new Set<AccountSubtype>([
   'loan',
   'real_estate',
   'general',
+]);
+export const ALLOWED_RSU_BALANCE_MODES = new Set<RsuBalanceMode>([
+  'full_balance',
+  'available_only',
+  'exclude_unvested',
 ]);
 export const ALLOWED_SOURCE_PRIORITIES = new Set<SourcePriority>([
   'snaptrade_first',
@@ -184,12 +192,18 @@ export async function applyPostAccountUpdateEffects(
   existing: AccountRecord,
   updated: AccountRecord,
 ): Promise<void> {
-  // Preserve explicit manual owner edits across future provider re-syncs.
-  if (updated.owner !== existing.owner) {
-    const linkedForOwner = await db.listWealthProviderAccounts({
+  // Preserve explicit manual owner or RSU/classification edits across future provider re-syncs.
+  const ownerEdited = updated.owner !== existing.owner;
+  const classificationEdited =
+    updated.account_subtype !== existing.account_subtype ||
+    (updated.rsu_balance_mode ?? 'full_balance') !== (existing.rsu_balance_mode ?? 'full_balance') ||
+    (updated.include_in_net_worth ?? true) !== (existing.include_in_net_worth ?? true);
+
+  if (ownerEdited || classificationEdited) {
+    const linkedForEdit = await db.listWealthProviderAccounts({
       canonicalAccountId: updated.id,
     });
-    for (const pa of linkedForOwner) {
+    for (const pa of linkedForEdit) {
       await db.upsertWealthProviderAccount({
         connection_id: pa.connection_id,
         provider: pa.provider,
@@ -207,7 +221,8 @@ export async function applyPostAccountUpdateEffects(
         last_synced_at: pa.last_synced_at,
         metadata_json: {
           ...(pa.metadata_json ?? {}),
-          owner_user_edited: true,
+          ...(ownerEdited ? { owner_user_edited: true } : {}),
+          ...(classificationEdited ? { classification_user_edited: true } : {}),
         },
       });
     }

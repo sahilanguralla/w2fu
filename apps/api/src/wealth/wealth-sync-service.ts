@@ -6,11 +6,14 @@ import type {
   CostBasisMode,
   HouseholdSettings,
   OwnerRole,
+  RsuBalanceMode,
   SourcePriority,
   TaxWrapper,
   WealthConnectionRecord,
   WealthProvider,
   WealthProviderAccountRecord,
+  WealthSyncAsyncAcceptedResponse,
+  WealthSyncJobRecord,
   WealthSyncResult,
   WealthSyncRunRecord,
   WealthSyncServicePort,
@@ -28,6 +31,7 @@ import {
 } from '../crypto-secrets.js';
 import { Decimal, ZERO, roundCents } from '../decimal.js';
 import {
+  SimpleFinTimeoutError,
   SimpleFinUpstreamError,
   SimpleFinValidationError,
   type SimpleFinAccountPayload,
@@ -49,8 +53,10 @@ export const SIMPLEFIN_DAILY_REQUEST_LIMIT = 20;
 export const SIMPLEFIN_MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
 const SNAPTRADE_PERSONAL_EXTERNAL_USER_ID = 'personal';
 const SNAPTRADE_PERSONAL_SECRET_SENTINEL = '__snaptrade_personal_key__';
-const INITIAL_LOOKBACK_DAYS = 90;
-const INCREMENTAL_LOOKBACK_DAYS = 14;
+const DEFAULT_INITIAL_LOOKBACK_DAYS = 60;
+const DEFAULT_INCREMENTAL_LOOKBACK_DAYS = 14;
+const DEFAULT_SIMPLEFIN_TIMEOUT_MS = 90_000;
+const MAX_FINISHED_SYNC_JOBS = 20;
 const TRANSFER_MATCH_WINDOW_DAYS = 2;
 const FUZZY_BALANCE_ABS_TOLERANCE_CENTS = 10_000; // $100
 const FUZZY_BALANCE_REL_TOLERANCE = 0.01; // 1%
@@ -107,6 +113,13 @@ const INSTITUTION_ALIASES = new Map<string, string>([
   ['fidelity netbenefits', 'fidelity'],
   ['netbenefits', 'fidelity'],
   ['goldman sachs apple card', 'apple card'],
+  ['shareworks by morgan stanley', 'shareworks'],
+  ['morgan stanley at work', 'shareworks'],
+  ['morgan stanley shareworks', 'shareworks'],
+  ['solium shareworks', 'shareworks'],
+  ['solium', 'shareworks'],
+  ['morgan stanley stockplan connect', 'shareworks'],
+  ['stockplan connect', 'shareworks'],
 ]);
 
 const INSTITUTION_DOMAIN_MAP = new Map<string, string>([
@@ -136,6 +149,9 @@ const INSTITUTION_DOMAIN_MAP = new Map<string, string>([
   ['marcus.com', 'marcus'],
   ['shareworks.com', 'shareworks'],
   ['solium.com', 'shareworks'],
+  ['shareworks.solium.com', 'shareworks'],
+  ['stockplanconnect.com', 'shareworks'],
+  ['atwork.morganstanley.com', 'shareworks'],
 ]);
 
 function normalizeInstitutionFromDomain(rawDomain: string | null | undefined): string {
@@ -169,7 +185,7 @@ export interface SimpleFinClientLike {
   claimSetupToken(setupToken: string): Promise<string>;
   fetchAccounts(
     accessUrl: string,
-    opts?: { startDateUnix?: number; includePending?: boolean },
+    opts?: { startDateUnix?: number; includePending?: boolean; balancesOnly?: boolean },
   ): Promise<SimpleFinFetchResult>;
 }
 
@@ -211,6 +227,9 @@ export interface WealthSyncServiceOptions {
   wealthSyncEnabled?: boolean;
   snaptradeConsumerKeyForRedaction?: string | null;
   simplefinSyncIntervalSeconds?: number;
+  simplefinTimeoutMs?: number;
+  simplefinInitialLookbackDays?: number;
+  simplefinIncrementalLookbackDays?: number;
   snaptradeSyncIntervalSeconds?: number;
   now?: () => Date;
 }
@@ -321,20 +340,49 @@ export function inferSyncedAccountOwner(
   return { owner: defaultOwner, matchedFromText: false };
 }
 
+export interface InferredAccountClassification {
+  taxWrapper: TaxWrapper;
+  accountKind: AccountKind;
+  accountSubtype: AccountSubtype;
+}
+
+export interface InferredAccountClassificationWithRsu extends InferredAccountClassification {
+  includeInNetWorth: boolean;
+  rsuBalanceMode: RsuBalanceMode;
+}
+
+const EQUITY_PLAN_CUSTODIAN_RE =
+  /\b(shareworks|solium|morgan stanley at work|stockplan connect|carta|pulley)\b/;
+
+export function isEquityPlanCustodian(institution: string): boolean {
+  const instLower = institution.toLowerCase();
+  if (EQUITY_PLAN_CUSTODIAN_RE.test(instLower)) {
+    return true;
+  }
+  return normalizeInstitutionKey(institution) === 'shareworks';
+}
+
 /**
- * Infer canonical tax wrapper, asset/liability kind, and subtype from remote metadata.
+ * Infer canonical tax wrapper, asset/liability kind, subtype, Net Worth inclusion,
+ * and RSU balance mode from remote metadata.
  */
-export function inferAccountClassification(
+export function inferAccountClassificationWithRsu(
   institution: string,
   accountName: string,
   rawType: string,
   rawBalanceCents?: number | null,
-): { taxWrapper: TaxWrapper; accountKind: AccountKind; accountSubtype: AccountSubtype } {
+  opts?: { availableBalanceCents?: number | null; provider?: WealthProvider | null },
+): InferredAccountClassificationWithRsu {
   // Intentionally inspect account name + raw type separately from institution name
   // so terms like "Credit Union" do not trigger credit_card liability classification.
+  const nameLower = accountName.toLowerCase();
   const text = `${accountName} ${rawType}`.toLowerCase();
   const rawTypeLower = rawType.trim().toLowerCase();
   const instLower = institution.toLowerCase();
+  const defaultMeta = {
+    includeInNetWorth: true,
+    rsuBalanceMode: 'full_balance' as RsuBalanceMode,
+  };
 
   // Liabilities
   if (
@@ -352,27 +400,52 @@ export function inferAccountClassification(
       (/\bcard\b/.test(text) || /\bexplorer\b/.test(text)) &&
       !/\b(debit|checking|savings)\b/.test(text))
   ) {
-    return { taxWrapper: 'credit_card', accountKind: 'liability', accountSubtype: 'credit_card' };
+    return {
+      taxWrapper: 'credit_card',
+      accountKind: 'liability',
+      accountSubtype: 'credit_card',
+      ...defaultMeta,
+    };
   }
   if (/\b(mortgage|home loan|heloc)\b/.test(text)) {
-    return { taxWrapper: 'loan_mortgage', accountKind: 'liability', accountSubtype: 'mortgage' };
+    return {
+      taxWrapper: 'loan_mortgage',
+      accountKind: 'liability',
+      accountSubtype: 'mortgage',
+      ...defaultMeta,
+    };
   }
   if (/\b(auto loan|car loan|student loan|personal loan|loan|installment)\b/.test(text)) {
-    return { taxWrapper: 'loan_mortgage', accountKind: 'liability', accountSubtype: 'loan' };
+    return {
+      taxWrapper: 'loan_mortgage',
+      accountKind: 'liability',
+      accountSubtype: 'loan',
+      ...defaultMeta,
+    };
   }
   if (/\b(liability|debt|margin balance|line of credit)\b/.test(text)) {
-    return { taxWrapper: 'other_liability', accountKind: 'liability', accountSubtype: 'general' };
+    return {
+      taxWrapper: 'other_liability',
+      accountKind: 'liability',
+      accountSubtype: 'general',
+      ...defaultMeta,
+    };
   }
 
   // Tax-advantaged wrappers
   if (/\b(hsa|health savings)\b/.test(text)) {
-    return { taxWrapper: 'hsa', accountKind: 'asset', accountSubtype: 'hsa' };
+    return { taxWrapper: 'hsa', accountKind: 'asset', accountSubtype: 'hsa', ...defaultMeta };
   }
   if (/\b(529|college savings|education savings)\b/.test(text)) {
-    return { taxWrapper: '529', accountKind: 'asset', accountSubtype: '529' };
+    return { taxWrapper: '529', accountKind: 'asset', accountSubtype: '529', ...defaultMeta };
   }
   if (/\broth\b/.test(text)) {
-    return { taxWrapper: 'roth', accountKind: 'asset', accountSubtype: 'retirement' };
+    return {
+      taxWrapper: 'roth',
+      accountKind: 'asset',
+      accountSubtype: 'retirement',
+      ...defaultMeta,
+    };
   }
   if (
     /\b(401\s*\(?k\)?|403\s*\(?b\)?|457|traditional ira|rollover ira|sep ira|simple ira|ira|retirement|pension|tsp|thrift savings)\b/.test(
@@ -383,6 +456,7 @@ export function inferAccountClassification(
       taxWrapper: 'tax_deferred_401k_ira',
       accountKind: 'asset',
       accountSubtype: 'retirement',
+      ...defaultMeta,
     };
   }
 
@@ -390,28 +464,134 @@ export function inferAccountClassification(
   if (
     /\b(real estate|primary home|primary residence|rental property|property value)\b/.test(text)
   ) {
-    return { taxWrapper: 'real_estate', accountKind: 'asset', accountSubtype: 'real_estate' };
+    return {
+      taxWrapper: 'real_estate',
+      accountKind: 'asset',
+      accountSubtype: 'real_estate',
+      ...defaultMeta,
+    };
+  }
+
+  // Equity compensation / RSU vesting plans (Shareworks, Morgan Stanley at Work, StockPlan Connect, etc.)
+  const isCustodian = isEquityPlanCustodian(institution);
+  const availableCents = opts?.availableBalanceCents ?? null;
+  const isBundledSimpleFinEquity =
+    opts?.provider === 'simplefin' &&
+    isCustodian &&
+    typeof rawBalanceCents === 'number' &&
+    typeof availableCents === 'number' &&
+    availableCents >= 0 &&
+    rawBalanceCents > availableCents;
+
+  const hasExplicitUnvestedName = /\b(unvested|vesting)\b/.test(nameLower);
+  const hasUnvestedMarker =
+    hasExplicitUnvestedName ||
+    /\b(rsus?|gsus?|restricted stock|equity award|stock award|stock grant|lti|long term incentive)\b/.test(
+      nameLower,
+    );
+  // Check vested/cash markers against accountName (not rawType) so SimpleFIN rawType='brokerage'
+  // never overrides an explicitly named "Unvested RSUs" account.
+  const hasVestedOrCashNameMarker =
+    !hasExplicitUnvestedName &&
+    /\b(vested|cash|checking|savings|money market|espp|brokerage|individual|joint)\b/.test(
+      nameLower,
+    );
+  const hasEquityPlanNameMarker =
+    /\b(shareworks|stock plan|equity plan|espp|vested shares?|employee stock|equity comp)\b/.test(
+      text,
+    );
+
+  // Pure unvested RSU account: auto-excluded from baseline Net Worth so unvested RSUs don't inflate wealth
+  // or double-count with the + Unvested RSUs overlay. If a SimpleFIN equity custodian bundles vested + unvested
+  // into one account (available > 0 and raw > available), treat it as a bundled equity_plan using available_only.
+  if (
+    hasUnvestedMarker &&
+    !hasVestedOrCashNameMarker &&
+    !(isBundledSimpleFinEquity && availableCents !== null && availableCents > 0)
+  ) {
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'rsu_vesting',
+      includeInNetWorth: false,
+      rsuBalanceMode: 'exclude_unvested',
+    };
+  }
+
+  if (
+    (isCustodian && !/\b(checking|savings|money market|hysa|credit)\b/.test(nameLower)) ||
+    hasEquityPlanNameMarker
+  ) {
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'equity_plan',
+      includeInNetWorth: true,
+      rsuBalanceMode: isBundledSimpleFinEquity ? 'available_only' : 'full_balance',
+    };
   }
 
   // Cash & taxable
   if (/\b(money market|mmf|settlement fund|sweep)\b/.test(text)) {
-    return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'money_market' };
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'money_market',
+      ...defaultMeta,
+    };
   }
   if (/\b(checking|debit|cash management|cma)\b/.test(text)) {
-    return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'checking' };
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'checking',
+      ...defaultMeta,
+    };
   }
   if (/\b(savings|hysa|high yield|high-yield|certificate of deposit|cd)\b/.test(text)) {
-    return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'savings' };
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'savings',
+      ...defaultMeta,
+    };
   }
   if (
     /\b(brokerage|individual|joint|investment|taxable|trading|equit|stock|trust|margin)\b/.test(
       text,
     )
   ) {
-    return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'brokerage' };
+    return {
+      taxWrapper: 'taxable',
+      accountKind: 'asset',
+      accountSubtype: 'brokerage',
+      ...defaultMeta,
+    };
   }
 
-  return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'general' };
+  return { taxWrapper: 'taxable', accountKind: 'asset', accountSubtype: 'general', ...defaultMeta };
+}
+
+/**
+ * Backward-compatible wrapper returning taxWrapper, accountKind, and accountSubtype.
+ */
+export function inferAccountClassification(
+  institution: string,
+  accountName: string,
+  rawType: string,
+  rawBalanceCents?: number | null,
+): InferredAccountClassification {
+  const full = inferAccountClassificationWithRsu(
+    institution,
+    accountName,
+    rawType,
+    rawBalanceCents,
+  );
+  return {
+    taxWrapper: full.taxWrapper,
+    accountKind: full.accountKind,
+    accountSubtype: full.accountSubtype,
+  };
 }
 
 function divideBasisPerShare(
@@ -858,11 +1038,19 @@ export class WealthSyncService implements WealthSyncServicePort {
 
   private readonly simplefinSyncIntervalSeconds: number;
 
+  private readonly simplefinTimeoutMs: number;
+
+  private readonly simplefinInitialLookbackDays: number;
+
+  private readonly simplefinIncrementalLookbackDays: number;
+
   private readonly snaptradeSyncIntervalSeconds: number;
 
   private readonly now: () => Date;
 
   private readonly connectionLocks = new Map<number, Promise<void>>();
+
+  private readonly syncJobs = new Map<string, WealthSyncJobRecord>();
 
   constructor(opts: WealthSyncServiceOptions) {
     this.db = opts.db;
@@ -873,6 +1061,11 @@ export class WealthSyncService implements WealthSyncServicePort {
     this.snaptradeConsumerKeyForRedaction = opts.snaptradeConsumerKeyForRedaction?.trim() || null;
     this.simplefinSyncIntervalSeconds =
       opts.simplefinSyncIntervalSeconds ?? DEFAULT_SIMPLEFIN_INTERVAL_SECONDS;
+    this.simplefinTimeoutMs = opts.simplefinTimeoutMs ?? DEFAULT_SIMPLEFIN_TIMEOUT_MS;
+    this.simplefinInitialLookbackDays =
+      opts.simplefinInitialLookbackDays ?? DEFAULT_INITIAL_LOOKBACK_DAYS;
+    this.simplefinIncrementalLookbackDays =
+      opts.simplefinIncrementalLookbackDays ?? DEFAULT_INCREMENTAL_LOOKBACK_DAYS;
     this.snaptradeSyncIntervalSeconds =
       opts.snaptradeSyncIntervalSeconds ?? DEFAULT_SNAPTRADE_INTERVAL_SECONDS;
     this.now = opts.now ?? (() => new Date());
@@ -988,11 +1181,11 @@ export class WealthSyncService implements WealthSyncServicePort {
     }
   }
 
-  async claimSimplefinToken(opts: {
+  private async claimAndPersistSimplefinConnection(opts: {
     label: string;
     defaultOwner: OwnerRole;
     setupToken: string;
-  }): Promise<{ connection: WealthConnectionRecord; syncResult: WealthSyncResult }> {
+  }): Promise<WealthConnectionRecord> {
     this.assertSyncEnabled();
     const key = this.requireEncryptionKey();
     if (!this.simpleFinClient) {
@@ -1022,7 +1215,7 @@ export class WealthSyncService implements WealthSyncServicePort {
       throw new WealthSyncError(msg, 502);
     }
 
-    const created = await this.persistConnectionWithEncryptedSecret({
+    return this.persistConnectionWithEncryptedSecret({
       provider: 'simplefin',
       label,
       defaultOwner: opts.defaultOwner,
@@ -1030,11 +1223,32 @@ export class WealthSyncService implements WealthSyncServicePort {
       secretPlaintext: accessUrl,
       key,
     });
+  }
+
+  async claimSimplefinToken(opts: {
+    label: string;
+    defaultOwner: OwnerRole;
+    setupToken: string;
+  }): Promise<{ connection: WealthConnectionRecord; syncResult: WealthSyncResult }> {
+    const created = await this.claimAndPersistSimplefinConnection(opts);
 
     // SimpleFIN setup tokens are one-time use, so preserve the saved connection even if initial sync fails.
     const syncResult = await this.syncConnection(created.id, 'manual');
     const refreshed = (await this.db.getWealthConnection(created.id)) ?? created;
     return { connection: enrichConnectionRecord(refreshed), syncResult };
+  }
+
+  async claimSimplefinTokenAsync(opts: {
+    label: string;
+    defaultOwner: OwnerRole;
+    setupToken: string;
+  }): Promise<{
+    connection: WealthConnectionRecord;
+    syncJob: WealthSyncAsyncAcceptedResponse;
+  }> {
+    const created = await this.claimAndPersistSimplefinConnection(opts);
+    const syncJob = await this.startAsyncSync({ connectionId: created.id });
+    return { connection: enrichConnectionRecord(created), syncJob };
   }
 
   async registerSnaptradeUser(opts: {
@@ -1288,11 +1502,15 @@ export class WealthSyncService implements WealthSyncServicePort {
         conn?.default_owner ?? 'joint',
         householdSettings,
       );
-      const classification = inferAccountClassification(
+      const classification = inferAccountClassificationWithRsu(
         existingPa.institution_name,
         existingPa.account_name,
         existingPa.account_type_raw,
         existingPa.raw_balance_cents,
+        {
+          availableBalanceCents: existingPa.available_balance_cents,
+          provider: existingPa.provider,
+        },
       );
       const labelSuffix = existingPa.account_number_last4
         ? ` (****${existingPa.account_number_last4})`
@@ -1324,8 +1542,9 @@ export class WealthSyncService implements WealthSyncServicePort {
         disambiguator,
         account_kind: classification.accountKind,
         account_subtype: classification.accountSubtype,
+        rsu_balance_mode: classification.rsuBalanceMode,
         source_kind: existingPa.provider,
-        include_in_net_worth: true,
+        include_in_net_worth: classification.includeInNetWorth,
         currency: existingPa.currency,
         is_active: true,
       });
@@ -1502,6 +1721,8 @@ export class WealthSyncService implements WealthSyncServicePort {
       const preservedUserDetached = existing.metadata_json?.user_detached === true;
       const preservedOwnerEdited = existing.metadata_json?.owner_user_edited === true;
       const preservedArchivedFrom = existing.metadata_json?.archived_from_account_id;
+      const preservedClassificationEdited =
+        existing.metadata_json?.classification_user_edited === true;
       const mergedMeta: Record<string, unknown> = {
         ...desc.metadataJson,
         ...(preservedUserDetached ? { user_detached: true } : {}),
@@ -1509,6 +1730,7 @@ export class WealthSyncService implements WealthSyncServicePort {
         ...(preservedArchivedFrom !== undefined && preservedArchivedFrom !== null
           ? { archived_from_account_id: preservedArchivedFrom }
           : {}),
+        ...(preservedClassificationEdited ? { classification_user_edited: true } : {}),
       };
 
       let updated = await this.db.upsertWealthProviderAccount({
@@ -1618,6 +1840,43 @@ export class WealthSyncService implements WealthSyncServicePort {
       }
 
       let canonical = await this.db.getAccount(updated.canonical_account_id);
+      // Self-heal previously miscategorized equity-plan / RSU vesting accounts on re-sync
+      // unless the user explicitly customized classification/mode.
+      if (
+        canonical &&
+        !preservedClassificationEdited &&
+        canonical.source_kind === connection.provider
+      ) {
+        const reclass = inferAccountClassificationWithRsu(
+          desc.institutionName,
+          desc.accountName,
+          desc.accountTypeRaw,
+          desc.rawBalanceCents,
+          {
+            availableBalanceCents: desc.availableBalanceCents,
+            provider: connection.provider,
+          },
+        );
+        const isGenericOrCustodianBrokerage =
+          canonical.account_subtype === 'general' ||
+          (canonical.account_subtype === 'brokerage' &&
+            isEquityPlanCustodian(desc.institutionName));
+        if (
+          isGenericOrCustodianBrokerage &&
+          (reclass.accountSubtype === 'equity_plan' || reclass.accountSubtype === 'rsu_vesting')
+        ) {
+          const healed = await this.db.updateAccount(canonical.id, {
+            account_subtype: reclass.accountSubtype,
+            rsu_balance_mode: reclass.rsuBalanceMode,
+            include_in_net_worth:
+              reclass.accountSubtype === 'rsu_vesting' ? false : canonical.include_in_net_worth,
+          });
+          if (healed) {
+            canonical = healed;
+          }
+        }
+      }
+
       // Auto-assign detected individual owner on existing provider-owned accounts that
       // still have connection.default_owner and have not been manually overridden.
       if (
@@ -1659,11 +1918,15 @@ export class WealthSyncService implements WealthSyncServicePort {
       }
     }
 
-    const classification = inferAccountClassification(
+    const classification = inferAccountClassificationWithRsu(
       desc.institutionName,
       desc.accountName,
       desc.accountTypeRaw,
       desc.rawBalanceCents,
+      {
+        availableBalanceCents: desc.availableBalanceCents,
+        provider: connection.provider,
+      },
     );
     const signedRemoteBalance =
       desc.rawBalanceCents !== null
@@ -1861,8 +2124,9 @@ export class WealthSyncService implements WealthSyncServicePort {
       disambiguator: createDisambiguator,
       account_kind: classification.accountKind,
       account_subtype: classification.accountSubtype,
+      rsu_balance_mode: classification.rsuBalanceMode,
       source_kind: connection.provider,
-      include_in_net_worth: true,
+      include_in_net_worth: classification.includeInNetWorth,
       currency: remoteCurrency,
       balance_source_priority: 'snaptrade_first',
       holdings_source_priority: 'snaptrade_first',
@@ -2161,6 +2425,7 @@ export class WealthSyncService implements WealthSyncServicePort {
     remote: SimpleFinAccountPayload,
     nowIso: string,
     acc: SyncAccumulator,
+    opts?: { isBalancesOnlyFallback?: boolean },
   ): Promise<void> {
     const balanceAsOfIso = remote.balanceDateUnix
       ? new Date(remote.balanceDateUnix * 1000).toISOString()
@@ -2199,6 +2464,14 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (
       shouldProviderWrite(canonicalAccount.balance_source_priority, 'simplefin', activeProviders)
     ) {
+      if (
+        canonicalAccount.rsu_balance_mode === 'available_only' &&
+        remote.availableBalanceCents === null
+      ) {
+        acc.warnings.push(
+          `Account "${canonicalAccount.account_label}" uses Vested / Available Balance mode, but SimpleFIN omitted available-balance; displaying $0.`,
+        );
+      }
       await this.db.upsertWealthBalanceSnapshot({
         account_id: canonicalAccount.id,
         snapshot_date: desc.snapshotDate,
@@ -2215,14 +2488,18 @@ export class WealthSyncService implements WealthSyncServicePort {
       'simplefin',
       activeProviders,
     );
-    acc.holdingsSynced += await this.ingestSimpleFinHoldings(
-      canonicalAccount,
-      desc.institutionName,
-      remote.holdings,
-      writeHoldingSnapshots,
-      desc.snapshotDate,
-      nowIso,
-    );
+    // SimpleFIN Bridge typically omits `holdings` during ?balances-only=1 fallback.
+    // Preserve existing stored SimpleFIN holdings rather than deleting them when fallback returns [].
+    if (!opts?.isBalancesOnlyFallback || remote.holdings.length > 0) {
+      acc.holdingsSynced += await this.ingestSimpleFinHoldings(
+        canonicalAccount,
+        desc.institutionName,
+        remote.holdings,
+        writeHoldingSnapshots,
+        desc.snapshotDate,
+        nowIso,
+      );
+    }
 
     if (remote.transactions.length > 0) {
       const txInputs = remote.transactions.map((tx) => {
@@ -2264,13 +2541,57 @@ export class WealthSyncService implements WealthSyncServicePort {
     await this.db.incrementWealthConnectionRequestCount(connection.id, todayUtc);
 
     const lookbackDays = connection.last_synced_at
-      ? INCREMENTAL_LOOKBACK_DAYS
-      : INITIAL_LOOKBACK_DAYS;
+      ? this.simplefinIncrementalLookbackDays
+      : this.simplefinInitialLookbackDays;
     const startDateUnix = Math.floor((nowDate.getTime() - lookbackDays * MS_PER_DAY) / 1000);
-    const payload = await this.simpleFinClient.fetchAccounts(accessUrl, {
-      startDateUnix,
-      includePending: true,
-    });
+
+    let payload: SimpleFinFetchResult;
+    let isBalancesOnlyFallback = false;
+    try {
+      payload = await this.simpleFinClient.fetchAccounts(accessUrl, {
+        startDateUnix,
+        includePending: true,
+      });
+    } catch (err) {
+      const isTimeoutErr =
+        err instanceof SimpleFinTimeoutError ||
+        (err instanceof SimpleFinUpstreamError && /timed out/i.test(err.message));
+      if (!isTimeoutErr) {
+        throw err;
+      }
+
+      const freshConn = await this.db.getWealthConnection(connection.id);
+      const countAfterFirst =
+        freshConn && freshConn.requests_today_date === todayUtc
+          ? freshConn.requests_today_count
+          : SIMPLEFIN_DAILY_REQUEST_LIMIT;
+
+      if (countAfterFirst >= SIMPLEFIN_DAILY_REQUEST_LIMIT) {
+        throw new SimpleFinTimeoutError(
+          `SimpleFIN request timed out and daily quota (${SIMPLEFIN_DAILY_REQUEST_LIMIT}/day) is exhausted; try raising SIMPLEFIN_TIMEOUT_MS or lowering SIMPLEFIN_INITIAL_LOOKBACK_DAYS`,
+        );
+      }
+
+      await this.db.incrementWealthConnectionRequestCount(connection.id, todayUtc);
+      try {
+        payload = await this.simpleFinClient.fetchAccounts(accessUrl, {
+          balancesOnly: true,
+        });
+        isBalancesOnlyFallback = true;
+        const timeoutSecs = Math.max(1, Math.round(this.simplefinTimeoutMs / 1000));
+        acc.warnings.push(
+          `Full SimpleFIN sync timed out after ${timeoutSecs}s; updated balances via balances-only fallback (transactions and omitted holdings unchanged).`,
+        );
+      } catch (fallbackErr) {
+        const fbMsg = this.sanitize(
+          fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+          [accessUrl],
+        );
+        throw new SimpleFinTimeoutError(
+          `SimpleFIN sync timed out and balances-only fallback failed (${fbMsg}); try increasing SIMPLEFIN_TIMEOUT_MS or lowering SIMPLEFIN_INITIAL_LOOKBACK_DAYS`,
+        );
+      }
+    }
 
     for (const warning of payload.errors) {
       acc.warnings.push(this.sanitize(warning, [accessUrl]));
@@ -2278,7 +2599,9 @@ export class WealthSyncService implements WealthSyncServicePort {
 
     const nowIso = nowDate.toISOString();
     for (const remoteAccount of payload.accounts) {
-      await this.syncSimpleFinAccount(connection, remoteAccount, nowIso, acc);
+      await this.syncSimpleFinAccount(connection, remoteAccount, nowIso, acc, {
+        isBalancesOnlyFallback,
+      });
     }
     void trigger;
   }
@@ -2406,8 +2729,8 @@ export class WealthSyncService implements WealthSyncServicePort {
     const auth = this.resolveSnapTradeAuth(connection.external_user_id, decryptedSecret);
 
     const lookbackDays = connection.last_synced_at
-      ? INCREMENTAL_LOOKBACK_DAYS
-      : INITIAL_LOOKBACK_DAYS;
+      ? DEFAULT_INCREMENTAL_LOOKBACK_DAYS
+      : DEFAULT_INITIAL_LOOKBACK_DAYS;
     const endDate = nowDate.toISOString().slice(0, 10);
     const startDate = shiftIsoDate(endDate, -lookbackDays);
     const nowIso = nowDate.toISOString();
@@ -2622,6 +2945,136 @@ export class WealthSyncService implements WealthSyncServicePort {
 
     mergeSyncResultStatus(aggregate, hadSuccess);
     return aggregate;
+  }
+
+  private pruneFinishedSyncJobs(): void {
+    const finished = Array.from(this.syncJobs.values())
+      .filter((job) => job.status !== 'running')
+      .sort((a, b) => (a.finished_at ?? a.started_at).localeCompare(b.finished_at ?? b.started_at));
+    const excess = finished.length - MAX_FINISHED_SYNC_JOBS;
+    for (let i = 0; i < excess; i += 1) {
+      const oldest = finished[i];
+      if (oldest) {
+        this.syncJobs.delete(oldest.job_id);
+      }
+    }
+  }
+
+  async startAsyncSync(opts?: { connectionId?: number }): Promise<WealthSyncAsyncAcceptedResponse> {
+    this.assertSyncEnabled();
+    this.requireEncryptionKey();
+
+    const nowDate = this.now();
+    const targetConnId = opts?.connectionId ?? null;
+
+    if (targetConnId !== null) {
+      const conn = await this.db.getWealthConnection(targetConnId);
+      if (!conn) {
+        throw new WealthSyncError('Wealth connection not found', 404);
+      }
+      if (conn.status === 'disabled') {
+        throw new WealthSyncError('Wealth connection is disabled', 400);
+      }
+      if (conn.provider === 'simplefin') {
+        this.enforceSimpleFinQuotaAndCooldown(conn, 'manual', nowDate);
+      }
+    } else {
+      const connections = await this.db.listWealthConnections();
+      const activeConnections = connections.filter((c) => c.status !== 'disabled');
+      if (activeConnections.length > 0) {
+        let firstRateLimitErr: WealthSyncError | null = null;
+        let hasEligible = false;
+        for (const conn of activeConnections) {
+          if (conn.provider !== 'simplefin') {
+            hasEligible = true;
+            break;
+          }
+          try {
+            this.enforceSimpleFinQuotaAndCooldown(conn, 'manual', nowDate);
+            hasEligible = true;
+            break;
+          } catch (err) {
+            if (!firstRateLimitErr && err instanceof WealthSyncError) {
+              firstRateLimitErr = err;
+            }
+          }
+        }
+        if (!hasEligible && firstRateLimitErr) {
+          throw firstRateLimitErr;
+        }
+      }
+    }
+
+    for (const existingJob of this.syncJobs.values()) {
+      if (existingJob.status === 'running' && existingJob.connection_id === targetConnId) {
+        return {
+          job_id: existingJob.job_id,
+          status: existingJob.status,
+          connection_id: existingJob.connection_id,
+          started_at: existingJob.started_at,
+        };
+      }
+    }
+
+    const jobId = randomUUID();
+    const startedAt = nowDate.toISOString();
+    const job: WealthSyncJobRecord = {
+      job_id: jobId,
+      connection_id: targetConnId,
+      status: 'running',
+      started_at: startedAt,
+      finished_at: null,
+      result: null,
+      error: null,
+    };
+    this.syncJobs.set(jobId, job);
+
+    void this.syncAll({
+      connectionId: targetConnId ?? undefined,
+      trigger: 'manual',
+    })
+      .then((result) => {
+        job.status = result.status;
+        job.result = result;
+        job.error = result.errors.length > 0 ? result.errors.map((e) => e.error).join('; ') : null;
+        job.finished_at = this.now().toISOString();
+        this.pruneFinishedSyncJobs();
+      })
+      .catch((err: unknown) => {
+        job.status = 'error';
+        job.error = this.sanitize(err instanceof Error ? err.message : String(err));
+        job.finished_at = this.now().toISOString();
+        this.pruneFinishedSyncJobs();
+      });
+
+    return {
+      job_id: job.job_id,
+      status: job.status,
+      connection_id: job.connection_id,
+      started_at: job.started_at,
+    };
+  }
+
+  getSyncJobStatus(jobId?: string | null): WealthSyncJobRecord | null {
+    if (jobId) {
+      const found = this.syncJobs.get(jobId);
+      return found ? { ...found } : null;
+    }
+    const all = Array.from(this.syncJobs.values()).sort((a, b) =>
+      b.started_at.localeCompare(a.started_at),
+    );
+    const latest = all[0];
+    return latest ? { ...latest } : null;
+  }
+
+  getActiveSyncJobCount(): number {
+    let count = 0;
+    for (const job of this.syncJobs.values()) {
+      if (job.status === 'running') {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private async runProviderLoop(

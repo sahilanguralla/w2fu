@@ -92,6 +92,7 @@ import {
   type OverviewSubTab,
   parseAppRoute,
   type SettingsSectionId,
+  type WealthSubTab,
 } from './router';
 
 interface BannerState {
@@ -144,6 +145,7 @@ export default function App() {
   const [wealthAccountId, setWealthAccountId] = useState<number | null>(
     initialRoute.wealthAccountId,
   );
+  const [wealthSubTab, setWealthSubTab] = useState<WealthSubTab>(initialRoute.wealthSubTab);
   const [docDetail, setDocDetail] = useState<DocumentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [revealUnmasked, setRevealUnmasked] = useState(false);
@@ -192,6 +194,7 @@ export default function App() {
       next: {
         tab?: AppTab;
         overviewSubTab?: OverviewSubTab;
+        wealthSubTab?: WealthSubTab;
         settingsSection?: SettingsSectionId;
         documentId?: string | null;
         wealthAccountId?: number | null;
@@ -201,6 +204,7 @@ export default function App() {
       const nextPath = buildAppRoutePath({
         tab: next.tab ?? activeTab,
         overviewSubTab: next.overviewSubTab ?? overviewSubTab,
+        wealthSubTab: next.wealthSubTab ?? wealthSubTab,
         settingsSection: next.settingsSection ?? settingsSection,
         documentId: next.documentId !== undefined ? next.documentId : selectedDocIdRef.current,
         wealthAccountId:
@@ -215,7 +219,7 @@ export default function App() {
         window.history.pushState(null, '', nextPath);
       }
     },
-    [activeTab, overviewSubTab, settingsSection],
+    [activeTab, overviewSubTab, settingsSection, wealthSubTab],
   );
 
   const navigateToTab = useCallback(
@@ -270,10 +274,36 @@ export default function App() {
           : null;
       wealthAccountIdRef.current = normalized;
       setWealthAccountId(normalized);
+      setWealthSubTab('overview');
       if (activeTab !== 'wealth') {
         setActiveTab('wealth');
       }
-      syncBrowserUrl({ tab: 'wealth', wealthAccountId: normalized }, 'push');
+      syncBrowserUrl(
+        { tab: 'wealth', wealthSubTab: 'overview', wealthAccountId: normalized },
+        'push',
+      );
+    },
+    [activeTab, syncBrowserUrl],
+  );
+
+  const handleWealthSubTabChange = useCallback(
+    (nextSubTab: WealthSubTab) => {
+      setWealthSubTab(nextSubTab);
+      if (nextSubTab === 'projection') {
+        wealthAccountIdRef.current = null;
+        setWealthAccountId(null);
+      }
+      if (activeTab !== 'wealth') {
+        setActiveTab('wealth');
+      }
+      syncBrowserUrl(
+        {
+          tab: 'wealth',
+          wealthSubTab: nextSubTab,
+          wealthAccountId: nextSubTab === 'projection' ? null : wealthAccountIdRef.current,
+        },
+        'push',
+      );
     },
     [activeTab, syncBrowserUrl],
   );
@@ -291,6 +321,7 @@ export default function App() {
       } else if (parsed.tab === 'wealth') {
         wealthAccountIdRef.current = parsed.wealthAccountId;
         setWealthAccountId(parsed.wealthAccountId);
+        setWealthSubTab(parsed.wealthSubTab);
       } else if (parsed.tab === 'settings') {
         setSettingsSection(parsed.settingsSection);
       } else if (parsed.tab === 'documents') {
@@ -1353,6 +1384,8 @@ export default function App() {
         ) : activeTab === 'wealth' ? (
           <Box component="main">
             <WealthView
+              subTab={wealthSubTab}
+              onSubTabChange={handleWealthSubTabChange}
               selectedAccountId={wealthAccountId}
               onSelectAccount={handleSelectWealthAccount}
               ownerLabels={ownerLabels}

@@ -211,7 +211,7 @@ async function stopChrome(chrome: ChildProcess, browserCdp: CdpClient | null): P
   }
 }
 
-test('wealth API client exposes all 18 typed endpoints matching backend contract', async () => {
+test('wealth API client exposes all 20 typed endpoints matching backend contract', async () => {
   const recorded: { url: string; method: string; csrf: string | null; body: unknown }[] = [];
   const originalFetch = globalThis.fetch;
   apiClient.setCsrfToken('csrf-test-token');
@@ -319,12 +319,19 @@ test('wealth API client exposes all 18 typed endpoints matching backend contract
       confirm_merge: true,
     });
     await apiClient.triggerWealthSync({ connection_id: 5 });
+    await apiClient.getWealthSyncStatus('job-42');
+    await apiClient.getWealthProjection({
+      owner: 'overall',
+      include_half_joint: false,
+      deduct_cards_from_accessible: true,
+      horizon_years: 4,
+    });
   } finally {
     globalThis.fetch = originalFetch;
     apiClient.clearAuthState();
   }
 
-  assert.equal(recorded.length, 18);
+  assert.equal(recorded.length, 20);
   assert.deepEqual(recorded[0], {
     url: '/api/wealth/overview?owner=user&include_half_joint=1&period=1Y&include_rsu=1&include_tax=1&tax_year=2026&account_id=7',
     method: 'GET',
@@ -390,6 +397,18 @@ test('wealth API client exposes all 18 typed endpoints matching backend contract
     method: 'POST',
     csrf: 'csrf-test-token',
     body: { connection_id: 5 },
+  });
+  assert.deepEqual(recorded[18], {
+    url: '/api/wealth/sync/status?job_id=job-42',
+    method: 'GET',
+    csrf: null,
+    body: null,
+  });
+  assert.deepEqual(recorded[19], {
+    url: '/api/wealth/projection?owner=overall&include_half_joint=0&deduct_cards_from_accessible=1&horizon_years=4',
+    method: 'GET',
+    csrf: null,
+    body: null,
   });
 });
 
