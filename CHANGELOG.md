@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/sahilanguralla/w2fu/compare/v0.11.3...v0.12.0) (2026-12-30)
+
+
+### Features
+
+* **wealth:** auto-detect account owners and clean up duplicates on reconnect ([#32](https://github.com/sahilanguralla/w2fu/issues/32)) ([45a4f9d](https://github.com/sahilanguralla/w2fu/commit/45a4f9deb9a3c3bfd6d6139099c1f38460689fb94a93502313772427b510fa87))
+
 ## [0.11.3](https://github.com/sahilanguralla/w2fu/compare/v0.11.2...v0.11.3) (2026-12-29)
 
 
