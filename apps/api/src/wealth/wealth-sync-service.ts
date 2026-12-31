@@ -57,7 +57,7 @@ const DEFAULT_INITIAL_LOOKBACK_DAYS = 60;
 const DEFAULT_INCREMENTAL_LOOKBACK_DAYS = 14;
 const DEFAULT_SIMPLEFIN_TIMEOUT_MS = 90_000;
 const MAX_FINISHED_SYNC_JOBS = 20;
-const TRANSFER_MATCH_WINDOW_DAYS = 2;
+const TRANSFER_MATCH_WINDOW_DAYS = 5;
 const FUZZY_BALANCE_ABS_TOLERANCE_CENTS = 10_000; // $100
 const FUZZY_BALANCE_REL_TOLERANCE = 0.01; // 1%
 const DEFAULT_SIMPLEFIN_INTERVAL_SECONDS = 21_600;
@@ -175,11 +175,14 @@ function normalizeInstitutionFromDomain(rawDomain: string | null | undefined): s
 }
 
 const TRANSFER_KEYWORD_RE =
-  /\b(transfer|xfer|zelle|venmo|ach transfer|wire transfer|credit card payment|autopay|online payment|payment thank you|thank you - payment)\b/i;
+  /\b(transfer|xfer|zelle|venmo|ach transfer|wire transfer|internal transfer|external transfer|online transfer|credit card payment|credit crd|crcardpmt|card pmt|card payment|autopay|online payment|mobile pmt|epayment|e-payment|epay|payment thank you|thank you - payment|applecard gsbank|moneyline|moneylink|fid bkg|vanguard buy|schwab brokerage|treasurydirect|treasury direct|robinhood|wealthfront|betterment|sofi invest|coinbase|interactive brokers|ibkr)\b/i;
+const TRADE_KEYWORD_RE =
+  /\b(you bought|you sold|purchase into core|redemption from core|reinvestment|stock purchase|etf purchase|mutual fund|shares of|sell to cover|rsu vest)\b/i;
 const PAYROLL_OR_DEPOSIT_RE = /\b(payroll|direct deposit|salary|paycheck)\b/i;
 const DIVIDEND_KEYWORD_RE = /\b(dividend|div reinvest|drip)\b/i;
 const INTEREST_KEYWORD_RE = /\b(interest|apy|int paid)\b/i;
-const TAX_KEYWORD_RE = /\b(irs|tax payment|franchise tax|ftb|nys tax|estimated tax|us treasury)\b/i;
+const TAX_KEYWORD_RE =
+  /\b(irs|usataxpymt|eftps|tax payment|franchise tax|ftb|nys tax|estimated tax|us treasury)\b/i;
 
 export interface SimpleFinClientLike {
   claimSetupToken(setupToken: string): Promise<string>;
@@ -806,13 +809,44 @@ function diffIsoDays(dateA: string, dateB: string): number {
   return Math.round((msA - msB) / MS_PER_DAY);
 }
 
-function classifySimpleFinTx(tx: SimpleFinTransactionPayload): {
+function isInvestmentAccountForTx(
+  account?: Pick<AccountRecord, 'account_subtype' | 'tax_wrapper'>,
+): boolean {
+  if (!account) return false;
+  if (
+    account.account_subtype === 'brokerage' ||
+    account.account_subtype === 'retirement' ||
+    account.account_subtype === 'hsa' ||
+    account.account_subtype === '529' ||
+    account.account_subtype === 'equity_plan' ||
+    account.account_subtype === 'rsu_vesting'
+  ) {
+    return true;
+  }
+  return (
+    account.tax_wrapper === 'tax_deferred_401k_ira' ||
+    account.tax_wrapper === 'roth' ||
+    account.tax_wrapper === 'hsa' ||
+    account.tax_wrapper === '529'
+  );
+}
+
+function classifySimpleFinTx(
+  tx: SimpleFinTransactionPayload,
+  account?: Pick<AccountRecord, 'account_subtype' | 'tax_wrapper'>,
+): {
   txType: WealthTxType;
   isTransfer: boolean;
 } {
   const text = `${tx.payee} ${tx.description} ${tx.memo}`.trim();
   if (TRANSFER_KEYWORD_RE.test(text) && !PAYROLL_OR_DEPOSIT_RE.test(text)) {
     return { txType: 'transfer', isTransfer: true };
+  }
+  if (
+    TRADE_KEYWORD_RE.test(text) ||
+    (isInvestmentAccountForTx(account) && /\b(bought|sold|buy|sell|sweep|exchange)\b/i.test(text))
+  ) {
+    return { txType: 'trade', isTransfer: false };
   }
   if (DIVIDEND_KEYWORD_RE.test(text)) {
     return { txType: 'dividend', isTransfer: false };
@@ -2504,7 +2538,7 @@ export class WealthSyncService implements WealthSyncServicePort {
     if (remote.transactions.length > 0) {
       const txInputs = remote.transactions.map((tx) => {
         trackTxDate(acc, tx.postedDate);
-        const classified = classifySimpleFinTx(tx);
+        const classified = classifySimpleFinTx(tx, canonicalAccount);
         return {
           account_id: canonicalAccount.id,
           provider: 'simplefin' as const,

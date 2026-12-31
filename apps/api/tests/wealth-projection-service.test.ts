@@ -447,4 +447,261 @@ describe('WealthProjectionService', () => {
     assert.equal(proj.assumptions.expense_mode, 'off');
     assert.equal(proj.assumptions.monthly_expense_cents, 0);
   });
+
+  it('excludes brokerage/retirement/RSU/mortgage outflows, CC payments, brokerage funding, delayed transfers, and pending holds while netting CC refunds', async () => {
+    const db = new FakeDatabase();
+
+    const checking = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Chase Checking',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'checking',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-chk',
+    });
+    const creditCard = await db.upsertAccount({
+      institution: 'Chase',
+      account_label: 'Sapphire Reserve',
+      owner: 'user',
+      tax_wrapper: 'credit_card',
+      account_subtype: 'credit_card',
+      account_kind: 'liability',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-cc',
+    });
+    const brokerage = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: 'Individual Brokerage',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'brokerage',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-brk',
+    });
+    const k401 = await db.upsertAccount({
+      institution: 'Fidelity',
+      account_label: '401(k)',
+      owner: 'user',
+      tax_wrapper: 'tax_deferred_401k_ira',
+      account_subtype: 'retirement',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-401k',
+    });
+    const shareworks = await db.upsertAccount({
+      institution: 'Shareworks',
+      account_label: 'Shareworks Plan',
+      owner: 'user',
+      tax_wrapper: 'taxable',
+      account_subtype: 'equity_plan',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-sw',
+    });
+    const mortgage = await db.upsertAccount({
+      institution: 'Wells Fargo',
+      account_label: 'Home Mortgage',
+      owner: 'user',
+      tax_wrapper: 'loan_mortgage',
+      account_subtype: 'mortgage',
+      account_kind: 'liability',
+      source_kind: 'simplefin',
+      disambiguator: 'sf:exp-mtg',
+    });
+
+    await db.upsertWealthTransactions([
+      // Real living expenses ($3,000/mo rent x 2 + $1,000 groceries - $200 CC refund = $6,800 over 61 days)
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'real-rent-1',
+        posted_date: '2026-10-31',
+        amount_cents: -300_000,
+        payee: 'Bilt Rent',
+        tx_type: 'expense',
+      },
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'real-rent-2',
+        posted_date: '2026-12-01',
+        amount_cents: -300_000,
+        payee: 'Bilt Rent',
+        tx_type: 'expense',
+      },
+      {
+        account_id: creditCard.id,
+        provider: 'simplefin',
+        external_tx_id: 'real-cc-1',
+        posted_date: '2026-11-15',
+        amount_cents: -100_000,
+        payee: 'Whole Foods Market',
+        tx_type: 'expense',
+      },
+      // Credit card merchant refund should offset credit card spending (-$200)
+      {
+        account_id: creditCard.id,
+        provider: 'simplefin',
+        external_tx_id: 'cc-refund',
+        posted_date: '2026-11-22',
+        amount_cents: 20_000,
+        payee: 'Whole Foods Market',
+        description: 'Merchant Return Credit',
+        tx_type: 'income',
+      },
+      // Credit card payment credit (positive on CC) must NOT be treated as a merchant refund
+      {
+        account_id: creditCard.id,
+        provider: 'simplefin',
+        external_tx_id: 'cc-pmt-credit-only',
+        posted_date: '2026-11-28',
+        amount_cents: 250_000,
+        payee: 'AUTOMATIC PAYMENT - THANK YOU',
+        tx_type: 'income',
+      },
+      // Credit card payments from checking (would double-count CC spending if not excluded!)
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'cc-pmt-chase',
+        posted_date: '2026-11-20',
+        amount_cents: -400_000,
+        payee: 'CHASE CREDIT CRD EPAY',
+        tx_type: 'expense',
+      },
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'cc-pmt-amex',
+        posted_date: '2026-11-25',
+        amount_cents: -250_000,
+        payee: 'AMEX EPAYMENT ACH PMT',
+        tx_type: 'expense',
+      },
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'cc-pmt-apple',
+        posted_date: '2026-12-05',
+        amount_cents: -80_000,
+        payee: 'APPLECARD GSBANK PAYMENT',
+        tx_type: 'expense',
+      },
+      // Brokerage funding from checking (saving/investing, NOT living expense!)
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'brk-fund-fid',
+        posted_date: '2026-11-10',
+        amount_cents: -500_000,
+        payee: 'FID BKG SVC LLC MONEYLINE',
+        tx_type: 'expense',
+      },
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'brk-fund-vg',
+        posted_date: '2026-12-10',
+        amount_cents: -300_000,
+        payee: 'VANGUARD BUY INVESTMENT',
+        tx_type: 'expense',
+      },
+      // 4-day delayed cross-account transfer with cryptic description (paired across checking & CC)
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'delayed-xfer-out',
+        posted_date: '2026-12-12',
+        amount_cents: -175_432,
+        payee: 'ACH DEBIT 849210',
+        tx_type: 'expense',
+      },
+      {
+        account_id: creditCard.id,
+        provider: 'simplefin',
+        external_tx_id: 'delayed-xfer-in',
+        posted_date: '2026-12-16',
+        amount_cents: 175_432,
+        payee: 'PAYMENT RECEIVED',
+        tx_type: 'transfer',
+        is_transfer: true,
+      },
+      // Non-spending accounts (brokerage buy, 401k rebalance, Shareworks sell-to-cover, mortgage debit)
+      {
+        account_id: brokerage.id,
+        provider: 'simplefin',
+        external_tx_id: 'brk-buy-vti',
+        posted_date: '2026-11-12',
+        amount_cents: -2_000_000,
+        payee: 'YOU BOUGHT VTI',
+        tx_type: 'expense',
+      },
+      {
+        account_id: k401.id,
+        provider: 'simplefin',
+        external_tx_id: '401k-rebal',
+        posted_date: '2026-11-14',
+        amount_cents: -1_500_000,
+        payee: 'EXCHANGE OUT FXAIX',
+        tx_type: 'expense',
+      },
+      {
+        account_id: shareworks.id,
+        provider: 'simplefin',
+        external_tx_id: 'sw-tax-withhold',
+        posted_date: '2026-11-18',
+        amount_cents: -800_000,
+        payee: 'RSU TAX WITHHOLDING',
+        tx_type: 'expense',
+      },
+      {
+        account_id: mortgage.id,
+        provider: 'simplefin',
+        external_tx_id: 'mtg-escrow',
+        posted_date: '2026-12-01',
+        amount_cents: -450_000,
+        payee: 'ESCROW DISBURSEMENT',
+        tx_type: 'expense',
+      },
+      // Pending hold (must be skipped!)
+      {
+        account_id: creditCard.id,
+        provider: 'simplefin',
+        external_tx_id: 'pending-hotel',
+        posted_date: '2026-12-29',
+        amount_cents: -150_000,
+        payee: 'Marriott Hotel Hold',
+        tx_type: 'expense',
+        is_pending: true,
+      },
+      // Checking paycheck (must NOT offset checking spending!)
+      {
+        account_id: checking.id,
+        provider: 'simplefin',
+        external_tx_id: 'payroll-1',
+        posted_date: '2026-11-15',
+        amount_cents: 800_000,
+        payee: 'ACME CORP PAYROLL',
+        tx_type: 'income',
+      },
+    ]);
+
+    const service = new WealthProjectionService({ db });
+    const proj = await service.getProjection({ asOfDate: '2026-12-30' });
+
+    // Only the 3 real spending outflows ($3k + $3k + $1k) counted, minus $200 CC refund = $6,800 over 61 days
+    assert.equal(proj.expense_provenance.has_history, true);
+    assert.equal(proj.expense_provenance.transaction_count, 3);
+    assert.equal(proj.expense_provenance.refund_offset_cents, 20_000);
+    assert.equal(proj.expense_provenance.excluded_count, 11);
+    assert.equal(proj.expense_provenance.observed_days, 61);
+    // $6,800 / 61 * 30.4375 = $3,393.03/mo (would have been >$35,000/mo before fix!)
+    assert.ok(
+      proj.expense_provenance.estimated_monthly_expense_cents > 335_000 &&
+        proj.expense_provenance.estimated_monthly_expense_cents < 345_000,
+      `Expected ~$3,393/mo, got ${proj.expense_provenance.estimated_monthly_expense_cents}`,
+    );
+    assert.equal(proj.expense_provenance.top_merchants?.[0]?.label, 'Bilt Rent');
+    assert.equal(proj.expense_provenance.top_merchants?.[0]?.total_cents, 600_000);
+    assert.equal(proj.expense_provenance.top_merchants?.[1]?.label, 'Whole Foods Market');
+  });
 });
