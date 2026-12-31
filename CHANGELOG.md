@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.1](https://github.com/sahilanguralla/w2fu/compare/v0.14.0...v0.14.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **wealth:** follow same-origin HTTP 307 temporary redirects from SimpleFIN ([#41](https://github.com/sahilanguralla/w2fu/issues/41)) ([8e14a2e](https://github.com/sahilanguralla/w2fu/commit/8e14a2ec5396ee8d62d9da2c444195e31302228dc8749380192ac9e1651451f9))
+* **wealth:** prevent expense forecast overcounting from transfers, investments, and refunds ([#43](https://github.com/sahilanguralla/w2fu/issues/43)) ([b67aeca](https://github.com/sahilanguralla/w2fu/commit/b67aeca19b9fc97b7382aad795593c08db6d3825110adf677ad7ff5cb61dd7ce))
+
 ## [0.14.0](https://github.com/sahilanguralla/w2fu/compare/v0.13.0...v0.14.0) (2026-12-30)
 
 
