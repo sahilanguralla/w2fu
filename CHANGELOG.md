@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/sahilanguralla/w2fu/compare/v0.14.1...v0.15.0) (2026-12-31)
+
+
+### Features
+
+* add header navigation, spends categorization, and RSU vesting PDF import ([#44](https://github.com/sahilanguralla/w2fu/issues/44)) ([c52934a](https://github.com/sahilanguralla/w2fu/commit/c52934afbe5e635ad26b62b4c23cf0bb5b90e36fdaad25ff052ce9f4e1406d4e))
+
 ## [0.14.1](https://github.com/sahilanguralla/w2fu/compare/v0.14.0...v0.14.1) (2026-12-31)
 
 
