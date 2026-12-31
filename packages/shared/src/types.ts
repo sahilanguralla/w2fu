@@ -1783,6 +1783,12 @@ export interface WealthProjectionPaycheckProvenance {
   auto_annual_retirement_contrib_cents: number;
 }
 
+export interface WealthProjectionExpenseMerchantSummary {
+  label: string;
+  total_cents: number;
+  count: number;
+}
+
 export interface WealthProjectionExpenseProvenance {
   has_history: boolean;
   observed_days: number;
@@ -1791,6 +1797,9 @@ export interface WealthProjectionExpenseProvenance {
   window_end: string | null;
   estimated_monthly_expense_cents: number;
   confidence: WealthExpenseConfidence;
+  excluded_count?: number;
+  refund_offset_cents?: number;
+  top_merchants?: WealthProjectionExpenseMerchantSummary[];
 }
 
 export interface WealthProjectionAssumptions {

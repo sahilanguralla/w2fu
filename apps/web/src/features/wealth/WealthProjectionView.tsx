@@ -403,19 +403,65 @@ export default function WealthProjectionView({
                 </ToggleButtonGroup>
 
                 {expenseMode === 'history' ? (
-                  <Alert severity="info" sx={{ py: 0.5 }}>
-                    <Typography variant="caption">
-                      Using{' '}
-                      <strong className="mono-value">
-                        {formatCurrency(
-                          baseline.expense_provenance.estimated_monthly_expense_cents,
-                        )}
-                        /mo
-                      </strong>{' '}
-                      from {baseline.expense_provenance.transaction_count} non-transfer outflow(s)
-                      across {baseline.expense_provenance.observed_days} days (confidence:{' '}
-                      {baseline.expense_provenance.confidence}).
-                    </Typography>
+                  <Alert severity="info" sx={{ py: 0.75 }}>
+                    <Stack spacing={0.5}>
+                      <Typography variant="caption">
+                        Using{' '}
+                        <strong className="mono-value">
+                          {formatCurrency(
+                            baseline.expense_provenance.estimated_monthly_expense_cents,
+                          )}
+                          /mo
+                        </strong>{' '}
+                        from {baseline.expense_provenance.transaction_count} settled spending
+                        outflow(s) across {baseline.expense_provenance.observed_days} days
+                        (confidence: {baseline.expense_provenance.confidence}).
+                      </Typography>
+                      {(baseline.expense_provenance.excluded_count ?? 0) > 0 ||
+                      (baseline.expense_provenance.refund_offset_cents ?? 0) > 0 ? (
+                        <Typography variant="caption" color="text.secondary">
+                          {(baseline.expense_provenance.excluded_count ?? 0) > 0
+                            ? `Excluded ${baseline.expense_provenance.excluded_count} transfer, card-payment, investment, tax, or pending outflow(s)`
+                            : ''}
+                          {(baseline.expense_provenance.excluded_count ?? 0) > 0 &&
+                          (baseline.expense_provenance.refund_offset_cents ?? 0) > 0
+                            ? ' · '
+                            : ''}
+                          {(baseline.expense_provenance.refund_offset_cents ?? 0) > 0
+                            ? `Netted ${formatCompactCurrency(baseline.expense_provenance.refund_offset_cents ?? 0)} in card refunds`
+                            : ''}
+                          .
+                        </Typography>
+                      ) : null}
+                      {baseline.expense_provenance.top_merchants &&
+                      baseline.expense_provenance.top_merchants.length > 0 ? (
+                        <Box sx={{ pt: 0.25 }} data-testid="proj-exp-top-merchants">
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ fontWeight: 700, display: 'block' }}
+                          >
+                            Top included outflows ({baseline.expense_provenance.observed_days}d):
+                          </Typography>
+                          {baseline.expense_provenance.top_merchants.map((m) => (
+                            <Stack
+                              key={m.label}
+                              direction="row"
+                              spacing={1}
+                              sx={{ justifyContent: 'space-between' }}
+                            >
+                              <Typography variant="caption" noWrap sx={{ maxWidth: 175 }}>
+                                {m.label}
+                                {m.count > 1 ? ` (${m.count}×)` : ''}
+                              </Typography>
+                              <Typography variant="caption" className="mono-value">
+                                {formatCompactCurrency(m.total_cents)}
+                              </Typography>
+                            </Stack>
+                          ))}
+                        </Box>
+                      ) : null}
+                    </Stack>
                   </Alert>
                 ) : expenseMode === 'custom' ? (
                   <TextField
