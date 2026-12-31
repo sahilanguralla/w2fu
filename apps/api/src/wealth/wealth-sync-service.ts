@@ -234,6 +234,7 @@ export interface WealthSyncServiceOptions {
   simplefinInitialLookbackDays?: number;
   simplefinIncrementalLookbackDays?: number;
   snaptradeSyncIntervalSeconds?: number;
+  onTransactionsUpserted?: (transactions: WealthTransactionRecord[]) => Promise<void> | void;
   now?: () => Date;
 }
 
@@ -1080,6 +1081,9 @@ export class WealthSyncService implements WealthSyncServicePort {
 
   private readonly snaptradeSyncIntervalSeconds: number;
 
+  private readonly onTransactionsUpserted:
+    ((transactions: WealthTransactionRecord[]) => Promise<void> | void) | null;
+
   private readonly now: () => Date;
 
   private readonly connectionLocks = new Map<number, Promise<void>>();
@@ -1102,6 +1106,7 @@ export class WealthSyncService implements WealthSyncServicePort {
       opts.simplefinIncrementalLookbackDays ?? DEFAULT_INCREMENTAL_LOOKBACK_DAYS;
     this.snaptradeSyncIntervalSeconds =
       opts.snaptradeSyncIntervalSeconds ?? DEFAULT_SNAPTRADE_INTERVAL_SECONDS;
+    this.onTransactionsUpserted = opts.onTransactionsUpserted ?? null;
     this.now = opts.now ?? (() => new Date());
   }
 
@@ -2557,6 +2562,13 @@ export class WealthSyncService implements WealthSyncServicePort {
       });
       const savedTxs = await this.db.upsertWealthTransactions(txInputs);
       acc.transactionsSynced += savedTxs.length;
+      if (this.onTransactionsUpserted && savedTxs.length > 0) {
+        try {
+          await this.onTransactionsUpserted(savedTxs);
+        } catch {
+          // Non-fatal: transaction categorization can be re-run independently.
+        }
+      }
     }
   }
 
@@ -2748,6 +2760,13 @@ export class WealthSyncService implements WealthSyncServicePort {
       });
       const savedTxs = await this.db.upsertWealthTransactions(txInputs);
       acc.transactionsSynced += savedTxs.length;
+      if (this.onTransactionsUpserted && savedTxs.length > 0) {
+        try {
+          await this.onTransactionsUpserted(savedTxs);
+        } catch {
+          // Non-fatal: transaction categorization can be re-run independently.
+        }
+      }
     }
   }
 

@@ -3,6 +3,8 @@ import type {
   AccountKind,
   AccountRecord,
   AccountSubtype,
+  ActualBudgetConnectionRecord,
+  ActualBudgetPayeeRecord,
   ArchiveAccountResponse,
   DocumentPageRecord,
   DocumentRecord,
@@ -20,6 +22,8 @@ import type {
   RestoreAccountResponse,
   RsuGrantRecord,
   RsuVestRecord,
+  SpendCategorizationRuleRecord,
+  SpendCategoryRecord,
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
@@ -36,7 +40,11 @@ import type {
 import {
   AccountRestoreConflictError,
   type ActiveSessionRecord,
+  ActualBudgetConnectionWithCredentialsRecord,
+  BatchUpdateWealthTransactionCategoryInput,
   CreateEstimatedPaymentInput,
+  CreateSpendCategorizationRuleInput,
+  CreateSpendCategoryInput,
   CreateWealthConnectionInput,
   CreateWealthSyncRunInput,
   DatabasePort,
@@ -45,6 +53,8 @@ import {
   LineItemInsertInput,
   ListDocumentsOptions,
   ListLineItemsOptions,
+  ListSpendCategoriesOptions,
+  ListSpendCategorizationRulesOptions,
   ListWealthBalanceSnapshotsOptions,
   ListWealthConnectionsOptions,
   ListWealthHoldingSnapshotsOptions,
@@ -58,16 +68,22 @@ import {
   SaveDocumentParseInput,
   SchemaReadinessResult,
   SessionRecord,
+  SyncActualBudgetSnapshotInput,
+  SyncActualBudgetSnapshotResult,
   TaxConfigRow,
   UpdateAccountInput,
+  UpdateActualBudgetConnectionSyncStateInput,
   UpdateDocumentPathInput,
   UpdateRsuGrantInput,
   UpdateRsuVestInput,
+  UpdateSpendCategorizationRuleInput,
   UpdateWealthConnectionSyncStateInput,
   UpdateWealthHoldingInput,
   UpdateWealthProviderAccountLinkInput,
+  UpdateWealthTransactionCategoryInput,
   UpdateWealthTransactionInput,
   UpsertAccountInput,
+  UpsertActualBudgetConnectionInput,
   UpsertDocumentInput,
   UpsertLabelMappingInput,
   UpsertPriorYearInput,
@@ -82,6 +98,10 @@ import {
   UserWithPasswordRecord,
   WealthConnectionWithCredentialsRecord,
 } from '../../src/types/db.js';
+import {
+  BUILTIN_SPEND_CATEGORIES,
+  deterministicCategoryColor,
+} from '../../src/spends/spends-repository.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -226,6 +246,14 @@ export class FakeDatabase implements DatabasePort {
 
   public wealthSyncRuns = new Map<number, WealthSyncRunRecord>();
 
+  public actualBudgetConnections = new Map<number, ActualBudgetConnectionWithCredentialsRecord>();
+
+  public spendCategories = new Map<number, SpendCategoryRecord>();
+
+  public actualBudgetPayees = new Map<number, ActualBudgetPayeeRecord>();
+
+  public spendCategorizationRules = new Map<number, SpendCategorizationRuleRecord>();
+
   public householdSettings: HouseholdSettings = defaultHouseholdSettings();
 
   public raiseOnList: Error | null = null;
@@ -257,6 +285,35 @@ export class FakeDatabase implements DatabasePort {
   private nextGrantId = 1;
 
   private nextVestId = 1;
+
+  private nextActualConnId = 1;
+
+  private nextSpendCategoryId = 1;
+
+  private nextActualPayeeId = 1;
+
+  private nextSpendRuleId = 1;
+
+  constructor() {
+    const now = new Date().toISOString();
+    for (const def of BUILTIN_SPEND_CATEGORIES) {
+      const id = this.nextSpendCategoryId++;
+      this.spendCategories.set(id, {
+        id,
+        connection_id: null,
+        name: def.name,
+        group_name: def.group_name,
+        color: def.color,
+        source: 'builtin',
+        external_id: null,
+        is_income: false,
+        is_hidden: false,
+        sort_order: def.sort_order,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+  }
 
   private nextPaymentId = 1;
 
@@ -2694,6 +2751,11 @@ export class FakeDatabase implements DatabasePort {
           user_edited: false,
           tag: stripNul((input.tag ?? '').trim()),
           raw_metadata_json: stripNulJson(input.raw_metadata_json ?? {}),
+          spend_category_id: null,
+          spend_category_source: 'none',
+          spend_category_locked: false,
+          normalized_payee: '',
+          mcc_code: '',
           created_at: now,
           updated_at: now,
         };
@@ -2826,5 +2888,523 @@ export class FakeDatabase implements DatabasePort {
     });
     rows.sort((a, b) => b.id - a.id);
     return clone(rows.slice(0, limit));
+  }
+
+  // --- Spends & Actual Budget Rules ---
+
+  private stripActualCreds(
+    row: ActualBudgetConnectionWithCredentialsRecord,
+  ): ActualBudgetConnectionRecord {
+    const copy = clone(row) as Partial<ActualBudgetConnectionWithCredentialsRecord>;
+    delete copy.encrypted_credentials;
+    return copy as ActualBudgetConnectionRecord;
+  }
+
+  private promoteOrDeleteStaleActualCategories(staleCatIds: number[]): number {
+    if (staleCatIds.length === 0) return 0;
+    const lockedReferenced = new Set<number>();
+    for (const tx of this.wealthTransactions.values()) {
+      if (
+        tx.spend_category_locked &&
+        tx.spend_category_id &&
+        staleCatIds.includes(tx.spend_category_id)
+      ) {
+        lockedReferenced.add(tx.spend_category_id);
+      }
+    }
+
+    let promoted = 0;
+    const now = new Date().toISOString();
+    for (const catId of staleCatIds) {
+      const cat = this.spendCategories.get(catId);
+      if (!cat) continue;
+      if (lockedReferenced.has(catId)) {
+        let nextName = cat.name;
+        const collision = Array.from(this.spendCategories.values()).some(
+          (other) =>
+            other.id !== catId &&
+            other.source === 'custom' &&
+            other.external_id === null &&
+            other.group_name.toLowerCase() === cat.group_name.toLowerCase() &&
+            other.name.toLowerCase() === cat.name.toLowerCase(),
+        );
+        if (collision) {
+          nextName = `${cat.name} (Preserved #${catId})`;
+        }
+        cat.source = 'custom';
+        cat.external_id = null;
+        cat.connection_id = null;
+        cat.name = nextName;
+        cat.updated_at = now;
+        promoted += 1;
+      } else {
+        this.spendCategories.delete(catId);
+        for (const tx of this.wealthTransactions.values()) {
+          if (tx.spend_category_id === catId) {
+            tx.spend_category_id = null;
+          }
+        }
+        for (const rule of this.spendCategorizationRules.values()) {
+          if (rule.target_category_id === catId) {
+            rule.target_category_id = null;
+          }
+        }
+      }
+    }
+    return promoted;
+  }
+
+  async getActualBudgetConnection(): Promise<ActualBudgetConnectionRecord | null> {
+    const all = Array.from(this.actualBudgetConnections.values()).sort((a, b) => b.id - a.id);
+    return all[0] ? this.stripActualCreds(all[0]) : null;
+  }
+
+  async getActualBudgetConnectionWithCredentials(
+    connectionId?: number,
+  ): Promise<ActualBudgetConnectionWithCredentialsRecord | null> {
+    if (connectionId !== undefined && Number.isSafeInteger(connectionId) && connectionId > 0) {
+      const found = this.actualBudgetConnections.get(Math.trunc(connectionId));
+      return found ? clone(found) : null;
+    }
+    const all = Array.from(this.actualBudgetConnections.values()).sort((a, b) => b.id - a.id);
+    return all[0] ? clone(all[0]) : null;
+  }
+
+  async upsertActualBudgetConnection(
+    input: UpsertActualBudgetConnectionInput,
+  ): Promise<ActualBudgetConnectionRecord> {
+    const now = new Date().toISOString();
+    if (input.id !== undefined && input.id !== null) {
+      const existing = this.actualBudgetConnections.get(Math.trunc(input.id));
+      if (existing) {
+        existing.label = stripNul(input.label.trim()) || 'Actual Budget';
+        existing.server_url = stripNul(input.server_url.trim());
+        existing.budget_sync_id = stripNul(input.budget_sync_id.trim());
+        existing.has_encryption_password = Boolean(input.has_encryption_password);
+        existing.encrypted_credentials = stripNul(input.encrypted_credentials);
+        existing.status = input.status ?? 'active';
+        existing.last_error = null;
+        existing.updated_at = now;
+        return this.stripActualCreds(existing);
+      }
+    }
+    const row: ActualBudgetConnectionWithCredentialsRecord = {
+      id: this.nextActualConnId++,
+      label: stripNul(input.label.trim()) || 'Actual Budget',
+      server_url: stripNul(input.server_url.trim()),
+      budget_sync_id: stripNul(input.budget_sync_id.trim()),
+      has_encryption_password: Boolean(input.has_encryption_password),
+      encrypted_credentials: stripNul(input.encrypted_credentials),
+      status: input.status ?? 'active',
+      last_synced_at: null,
+      last_error: null,
+      categories_synced_count: 0,
+      rules_synced_count: 0,
+      payees_synced_count: 0,
+      created_at: now,
+      updated_at: now,
+    };
+    this.actualBudgetConnections.set(row.id, row);
+    return this.stripActualCreds(row);
+  }
+
+  async updateActualBudgetConnectionSyncState(
+    connectionId: number,
+    input: UpdateActualBudgetConnectionSyncStateInput,
+  ): Promise<ActualBudgetConnectionRecord | null> {
+    const existing = this.actualBudgetConnections.get(Math.trunc(connectionId));
+    if (!existing) return null;
+    if (input.label !== undefined && input.label !== null) {
+      existing.label = stripNul(input.label.trim());
+    }
+    if (input.status !== undefined && input.status !== null) {
+      existing.status = input.status;
+    }
+    if ('last_synced_at' in input && input.last_synced_at !== undefined) {
+      existing.last_synced_at = toIsoTs(input.last_synced_at);
+    }
+    if ('last_error' in input && input.last_error !== undefined) {
+      existing.last_error = input.last_error !== null ? stripNul(String(input.last_error)) : null;
+    }
+    if (input.categories_synced_count !== undefined && input.categories_synced_count !== null) {
+      existing.categories_synced_count = Math.max(0, Math.trunc(input.categories_synced_count));
+    }
+    if (input.rules_synced_count !== undefined && input.rules_synced_count !== null) {
+      existing.rules_synced_count = Math.max(0, Math.trunc(input.rules_synced_count));
+    }
+    if (input.payees_synced_count !== undefined && input.payees_synced_count !== null) {
+      existing.payees_synced_count = Math.max(0, Math.trunc(input.payees_synced_count));
+    }
+    existing.updated_at = new Date().toISOString();
+    return this.stripActualCreds(existing);
+  }
+
+  async deleteActualBudgetConnection(
+    connectionId: number,
+  ): Promise<{ deleted: boolean; promotedLockedCategoriesCount: number }> {
+    const connId = Math.trunc(connectionId);
+    if (!this.actualBudgetConnections.has(connId)) {
+      return { deleted: false, promotedLockedCategoriesCount: 0 };
+    }
+    const staleCatIds = Array.from(this.spendCategories.values())
+      .filter((c) => c.connection_id === connId && c.source === 'actual')
+      .map((c) => c.id);
+    const promotedLockedCategoriesCount = this.promoteOrDeleteStaleActualCategories(staleCatIds);
+
+    for (const [id, p] of this.actualBudgetPayees.entries()) {
+      if (p.connection_id === connId) this.actualBudgetPayees.delete(id);
+    }
+    for (const [id, r] of this.spendCategorizationRules.entries()) {
+      if (r.connection_id === connId) this.spendCategorizationRules.delete(id);
+    }
+    this.actualBudgetConnections.delete(connId);
+    return { deleted: true, promotedLockedCategoriesCount };
+  }
+
+  async listSpendCategories(opts?: ListSpendCategoriesOptions): Promise<SpendCategoryRecord[]> {
+    const includeHidden = opts?.includeHidden ?? false;
+    const includeIncome = opts?.includeIncome ?? false;
+    const sourceRank = (s: SpendCategoryRecord['source']) =>
+      s === 'actual' ? 0 : s === 'custom' ? 1 : 2;
+    const rows = Array.from(this.spendCategories.values()).filter(
+      (c) => (includeHidden || !c.is_hidden) && (includeIncome || !c.is_income),
+    );
+    rows.sort((a, b) => {
+      const sr = sourceRank(a.source) - sourceRank(b.source);
+      if (sr !== 0) return sr;
+      if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+      const gn = a.group_name.toLowerCase().localeCompare(b.group_name.toLowerCase());
+      if (gn !== 0) return gn;
+      const nm = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      if (nm !== 0) return nm;
+      return a.id - b.id;
+    });
+    return clone(rows);
+  }
+
+  async getSpendCategory(categoryId: number): Promise<SpendCategoryRecord | null> {
+    const row = this.spendCategories.get(Math.trunc(categoryId));
+    return row ? clone(row) : null;
+  }
+
+  async createSpendCategory(input: CreateSpendCategoryInput): Promise<SpendCategoryRecord> {
+    const name = stripNul(input.name.trim());
+    const groupName = stripNul((input.group_name ?? 'Custom').trim()) || 'Custom';
+    const source = input.source ?? 'custom';
+    const existing = Array.from(this.spendCategories.values()).find(
+      (c) =>
+        c.source === source &&
+        c.external_id === null &&
+        c.group_name.toLowerCase() === groupName.toLowerCase() &&
+        c.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      return clone(existing);
+    }
+    const now = new Date().toISOString();
+    const row: SpendCategoryRecord = {
+      id: this.nextSpendCategoryId++,
+      connection_id: null,
+      name,
+      group_name: groupName,
+      color:
+        stripNul((input.color ?? '').trim()) || deterministicCategoryColor(`${groupName}:${name}`),
+      source,
+      external_id: null,
+      is_income: Boolean(input.is_income ?? false),
+      is_hidden: false,
+      sort_order: Math.trunc(input.sort_order ?? 200),
+      created_at: now,
+      updated_at: now,
+    };
+    this.spendCategories.set(row.id, row);
+    return clone(row);
+  }
+
+  async syncActualBudgetSnapshot(
+    connectionId: number,
+    snapshot: SyncActualBudgetSnapshotInput,
+  ): Promise<SyncActualBudgetSnapshotResult> {
+    const connId = Math.trunc(connectionId);
+    const now = new Date().toISOString();
+
+    const catIdByExtId = new Map<string, number>();
+    const incomingCatExtIds = new Set<string>();
+
+    for (const cat of snapshot.categories) {
+      const extId = stripNul(cat.external_id.trim());
+      const name = stripNul(cat.name.trim());
+      const groupName = stripNul(cat.group_name.trim()) || 'General';
+      if (!extId || !name) continue;
+      incomingCatExtIds.add(extId);
+
+      const existing = Array.from(this.spendCategories.values()).find(
+        (c) => c.source === 'actual' && c.external_id === extId,
+      );
+      if (existing) {
+        existing.connection_id = connId;
+        existing.name = name;
+        existing.group_name = groupName;
+        existing.is_income = Boolean(cat.is_income);
+        existing.is_hidden = Boolean(cat.is_hidden);
+        existing.sort_order = Math.trunc(cat.sort_order);
+        existing.updated_at = now;
+        catIdByExtId.set(extId, existing.id);
+      } else {
+        const row: SpendCategoryRecord = {
+          id: this.nextSpendCategoryId++,
+          connection_id: connId,
+          name,
+          group_name: groupName,
+          color: deterministicCategoryColor(`${groupName}:${name}`),
+          source: 'actual',
+          external_id: extId,
+          is_income: Boolean(cat.is_income),
+          is_hidden: Boolean(cat.is_hidden),
+          sort_order: Math.trunc(cat.sort_order),
+          created_at: now,
+          updated_at: now,
+        };
+        this.spendCategories.set(row.id, row);
+        catIdByExtId.set(extId, row.id);
+      }
+    }
+
+    const staleCatIds = Array.from(this.spendCategories.values())
+      .filter(
+        (c) =>
+          c.connection_id === connId &&
+          c.source === 'actual' &&
+          (!c.external_id || !incomingCatExtIds.has(c.external_id)),
+      )
+      .map((c) => c.id);
+    const promotedLockedCategoriesCount = this.promoteOrDeleteStaleActualCategories(staleCatIds);
+
+    const incomingPayeeExtIds = new Set<string>();
+    for (const p of snapshot.payees) {
+      const extId = stripNul(p.external_id.trim());
+      const name = stripNul(p.name.trim());
+      if (!extId || !name || p.transfer_acct) continue;
+      incomingPayeeExtIds.add(extId);
+      const existing = Array.from(this.actualBudgetPayees.values()).find(
+        (ep) => ep.connection_id === connId && ep.external_id === extId,
+      );
+      if (existing) {
+        existing.name = name;
+        existing.transfer_acct = null;
+        existing.updated_at = now;
+      } else {
+        const row: ActualBudgetPayeeRecord = {
+          id: this.nextActualPayeeId++,
+          connection_id: connId,
+          external_id: extId,
+          name,
+          transfer_acct: null,
+          updated_at: now,
+        };
+        this.actualBudgetPayees.set(row.id, row);
+      }
+    }
+    for (const [id, ep] of this.actualBudgetPayees.entries()) {
+      if (ep.connection_id === connId && !incomingPayeeExtIds.has(ep.external_id)) {
+        this.actualBudgetPayees.delete(id);
+      }
+    }
+
+    const incomingRuleExtIds = new Set<string>();
+    for (const r of snapshot.rules) {
+      const extId = stripNul(r.external_id.trim());
+      if (!extId) continue;
+      incomingRuleExtIds.add(extId);
+      const targetCatId =
+        r.target_category_external_id !== null
+          ? (catIdByExtId.get(r.target_category_external_id) ?? null)
+          : null;
+      const existing = Array.from(this.spendCategorizationRules.values()).find(
+        (er) => er.connection_id === connId && er.source === 'actual' && er.external_id === extId,
+      );
+      if (existing) {
+        existing.stage = r.stage;
+        existing.conditions_op = r.conditions_op;
+        existing.conditions_json = clone(r.conditions_json);
+        existing.actions_json = clone(r.actions_json);
+        existing.target_category_id = targetCatId;
+        existing.priority = Math.trunc(r.priority);
+        existing.updated_at = now;
+      } else {
+        const row: SpendCategorizationRuleRecord = {
+          id: this.nextSpendRuleId++,
+          connection_id: connId,
+          source: 'actual',
+          external_id: extId,
+          stage: r.stage,
+          conditions_op: r.conditions_op,
+          conditions_json: clone(r.conditions_json),
+          actions_json: clone(r.actions_json),
+          target_category_id: targetCatId,
+          priority: Math.trunc(r.priority),
+          enabled: true,
+          created_at: now,
+          updated_at: now,
+        };
+        this.spendCategorizationRules.set(row.id, row);
+      }
+    }
+    for (const [id, er] of this.spendCategorizationRules.entries()) {
+      if (
+        er.connection_id === connId &&
+        er.source === 'actual' &&
+        (!er.external_id || !incomingRuleExtIds.has(er.external_id))
+      ) {
+        this.spendCategorizationRules.delete(id);
+      }
+    }
+
+    return {
+      categoriesSynced: incomingCatExtIds.size,
+      payeesSynced: incomingPayeeExtIds.size,
+      rulesSynced: incomingRuleExtIds.size,
+      promotedLockedCategoriesCount,
+    };
+  }
+
+  async listActualBudgetPayees(connectionId?: number | null): Promise<ActualBudgetPayeeRecord[]> {
+    const rows = Array.from(this.actualBudgetPayees.values()).filter(
+      (p) =>
+        connectionId === undefined || connectionId === null || p.connection_id === connectionId,
+    );
+    rows.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id - b.id);
+    return clone(rows);
+  }
+
+  async listSpendCategorizationRules(
+    opts?: ListSpendCategorizationRulesOptions,
+  ): Promise<SpendCategorizationRuleRecord[]> {
+    const stageRank = (s: SpendCategorizationRuleRecord['stage']) =>
+      s === 'pre' ? 0 : s === 'main' ? 1 : 2;
+    const rows = Array.from(this.spendCategorizationRules.values())
+      .filter((r) => {
+        if (opts?.source && r.source !== opts.source) return false;
+        if (opts?.enabledOnly && !r.enabled) return false;
+        return true;
+      })
+      .map((r) => ({
+        ...clone(r),
+        target_category_name:
+          r.target_category_id !== null
+            ? (this.spendCategories.get(r.target_category_id)?.name ?? null)
+            : null,
+      }));
+    rows.sort((a, b) => {
+      if (a.source !== b.source) return a.source === 'custom' ? -1 : 1;
+      const sr = stageRank(a.stage) - stageRank(b.stage);
+      if (sr !== 0) return sr;
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.id - b.id;
+    });
+    return rows;
+  }
+
+  async createSpendCategorizationRule(
+    input: CreateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord> {
+    const now = new Date().toISOString();
+    const targetId = Math.trunc(input.target_category_id);
+    const row: SpendCategorizationRuleRecord = {
+      id: this.nextSpendRuleId++,
+      connection_id: null,
+      source: input.source ?? 'custom',
+      external_id: null,
+      stage: input.stage ?? 'main',
+      conditions_op: input.conditions_op ?? 'and',
+      conditions_json: stripNulJson(clone(input.conditions_json)),
+      actions_json: stripNulJson(
+        clone(input.actions_json ?? [{ op: 'set', field: 'category', value: String(targetId) }]),
+      ),
+      target_category_id: targetId,
+      target_category_name: this.spendCategories.get(targetId)?.name ?? null,
+      priority: Math.trunc(input.priority ?? 100),
+      enabled: input.enabled ?? true,
+      created_at: now,
+      updated_at: now,
+    };
+    this.spendCategorizationRules.set(row.id, row);
+    return clone(row);
+  }
+
+  async updateSpendCategorizationRule(
+    ruleId: number,
+    input: UpdateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord | null> {
+    const existing = this.spendCategorizationRules.get(Math.trunc(ruleId));
+    if (!existing) return null;
+    if (input.target_category_id !== undefined && input.target_category_id !== null) {
+      existing.target_category_id = Math.trunc(input.target_category_id);
+    }
+    if (input.conditions_op !== undefined && input.conditions_op !== null) {
+      existing.conditions_op = input.conditions_op;
+    }
+    if (input.conditions_json !== undefined && input.conditions_json !== null) {
+      existing.conditions_json = stripNulJson(clone(input.conditions_json));
+    }
+    if (input.priority !== undefined && input.priority !== null) {
+      existing.priority = Math.trunc(input.priority);
+    }
+    if (input.enabled !== undefined && input.enabled !== null) {
+      existing.enabled = Boolean(input.enabled);
+    }
+    existing.updated_at = new Date().toISOString();
+    return {
+      ...clone(existing),
+      target_category_name:
+        existing.target_category_id !== null
+          ? (this.spendCategories.get(existing.target_category_id)?.name ?? null)
+          : null,
+    };
+  }
+
+  async deleteSpendCategorizationRule(ruleId: number): Promise<boolean> {
+    const existing = this.spendCategorizationRules.get(Math.trunc(ruleId));
+    if (!existing || existing.source !== 'custom') return false;
+    return this.spendCategorizationRules.delete(Math.trunc(ruleId));
+  }
+
+  async updateWealthTransactionCategory(
+    txId: number,
+    input: UpdateWealthTransactionCategoryInput,
+  ): Promise<WealthTransactionRecord | null> {
+    const existing = this.wealthTransactions.get(Math.trunc(txId));
+    if (!existing) return null;
+    existing.spend_category_id =
+      input.spend_category_id !== null ? Math.trunc(input.spend_category_id) : null;
+    existing.spend_category_source = input.spend_category_source;
+    existing.spend_category_locked = Boolean(input.spend_category_locked);
+    if (input.normalized_payee !== undefined) {
+      existing.normalized_payee = stripNul(input.normalized_payee.trim());
+    }
+    if (input.mcc_code !== undefined) {
+      existing.mcc_code = stripNul(input.mcc_code.trim());
+    }
+    existing.updated_at = new Date().toISOString();
+    return clone(existing);
+  }
+
+  async batchUpdateWealthTransactionCategories(
+    updates: BatchUpdateWealthTransactionCategoryInput[],
+  ): Promise<number> {
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const u of updates) {
+      const existing = this.wealthTransactions.get(Math.trunc(u.tx_id));
+      if (!existing || existing.spend_category_locked) continue;
+      existing.spend_category_id =
+        u.spend_category_id !== null ? Math.trunc(u.spend_category_id) : null;
+      existing.spend_category_source = u.spend_category_source;
+      existing.normalized_payee = stripNul(u.normalized_payee.trim());
+      existing.mcc_code = stripNul(u.mcc_code.trim());
+      existing.updated_at = now;
+      count += 1;
+    }
+    return count;
   }
 }

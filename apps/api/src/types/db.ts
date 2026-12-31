@@ -3,6 +3,9 @@ import type {
   AccountRecord,
   AccountSourceKind,
   AccountSubtype,
+  ActualBudgetConnectionRecord,
+  ActualBudgetConnectionStatus,
+  ActualBudgetPayeeRecord,
   AmountScope,
   ArchiveAccountResponse,
   ConfidenceStatus,
@@ -31,6 +34,15 @@ import type {
   RsuGrantRecord,
   RsuVestRecord,
   SourcePriority,
+  SpendCategorizationRuleRecord,
+  SpendCategoryOrigin,
+  SpendCategoryRecord,
+  SpendCategorySource,
+  SpendRuleAction,
+  SpendRuleCondition,
+  SpendRuleConditionsOp,
+  SpendRuleSource,
+  SpendRuleStage,
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
@@ -373,6 +385,118 @@ export interface ListWealthSyncRunsOptions {
   connectionId?: number | null;
   provider?: (WealthProvider | 'all') | null;
   limit?: number;
+}
+
+// --- Spends & Actual Budget Rules ---
+
+export interface ActualBudgetConnectionWithCredentialsRecord extends ActualBudgetConnectionRecord {
+  encrypted_credentials: string;
+}
+
+export interface UpsertActualBudgetConnectionInput {
+  id?: number | null;
+  label: string;
+  server_url: string;
+  budget_sync_id: string;
+  has_encryption_password: boolean;
+  encrypted_credentials: string;
+  status?: ActualBudgetConnectionStatus;
+}
+
+export interface UpdateActualBudgetConnectionSyncStateInput {
+  label?: string | null;
+  status?: ActualBudgetConnectionStatus | null;
+  last_synced_at?: string | Date | null;
+  last_error?: string | null;
+  categories_synced_count?: number | null;
+  rules_synced_count?: number | null;
+  payees_synced_count?: number | null;
+}
+
+export interface CreateSpendCategoryInput {
+  name: string;
+  group_name?: string;
+  color?: string;
+  source?: SpendCategoryOrigin;
+  is_income?: boolean;
+  sort_order?: number;
+}
+
+export interface ListSpendCategoriesOptions {
+  includeHidden?: boolean;
+  includeIncome?: boolean;
+}
+
+export interface SyncActualBudgetSnapshotInput {
+  categories: {
+    external_id: string;
+    name: string;
+    group_name: string;
+    is_income: boolean;
+    is_hidden: boolean;
+    sort_order: number;
+  }[];
+  payees: {
+    external_id: string;
+    name: string;
+    transfer_acct: string | null;
+  }[];
+  rules: {
+    external_id: string;
+    stage: SpendRuleStage;
+    conditions_op: SpendRuleConditionsOp;
+    conditions_json: SpendRuleCondition[];
+    actions_json: SpendRuleAction[];
+    target_category_external_id: string | null;
+    priority: number;
+  }[];
+}
+
+export interface SyncActualBudgetSnapshotResult {
+  categoriesSynced: number;
+  payeesSynced: number;
+  rulesSynced: number;
+  promotedLockedCategoriesCount: number;
+}
+
+export interface CreateSpendCategorizationRuleInput {
+  source?: SpendRuleSource;
+  stage?: SpendRuleStage;
+  conditions_op?: SpendRuleConditionsOp;
+  conditions_json: SpendRuleCondition[];
+  actions_json?: SpendRuleAction[];
+  target_category_id: number;
+  priority?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateSpendCategorizationRuleInput {
+  target_category_id?: number | null;
+  conditions_op?: SpendRuleConditionsOp | null;
+  conditions_json?: SpendRuleCondition[] | null;
+  priority?: number | null;
+  enabled?: boolean | null;
+}
+
+export interface ListSpendCategorizationRulesOptions {
+  source?: SpendRuleSource | null;
+  enabledOnly?: boolean;
+}
+
+export interface UpdateWealthTransactionCategoryInput {
+  spend_category_id: number | null;
+  spend_category_source: SpendCategorySource;
+  spend_category_locked: boolean;
+  normalized_payee?: string;
+  mcc_code?: string;
+}
+
+export interface BatchUpdateWealthTransactionCategoryInput {
+  tx_id: number;
+  spend_category_id: number | null;
+  spend_category_source: SpendCategorySource;
+  normalized_payee: string;
+  mcc_code: string;
 }
 
 export interface LineItemInsertInput {
@@ -772,4 +896,50 @@ export interface DatabasePort {
     input: FinishWealthSyncRunInput,
   ): Promise<WealthSyncRunRecord | null>;
   listWealthSyncRuns(opts?: ListWealthSyncRunsOptions): Promise<WealthSyncRunRecord[]>;
+
+  // Spends & Actual Budget Rules
+  getActualBudgetConnection(): Promise<ActualBudgetConnectionRecord | null>;
+  getActualBudgetConnectionWithCredentials(
+    connectionId?: number,
+  ): Promise<ActualBudgetConnectionWithCredentialsRecord | null>;
+  upsertActualBudgetConnection(
+    input: UpsertActualBudgetConnectionInput,
+  ): Promise<ActualBudgetConnectionRecord>;
+  updateActualBudgetConnectionSyncState(
+    connectionId: number,
+    input: UpdateActualBudgetConnectionSyncStateInput,
+  ): Promise<ActualBudgetConnectionRecord | null>;
+  deleteActualBudgetConnection(
+    connectionId: number,
+  ): Promise<{ deleted: boolean; promotedLockedCategoriesCount: number }>;
+
+  listSpendCategories(opts?: ListSpendCategoriesOptions): Promise<SpendCategoryRecord[]>;
+  getSpendCategory(categoryId: number): Promise<SpendCategoryRecord | null>;
+  createSpendCategory(input: CreateSpendCategoryInput): Promise<SpendCategoryRecord>;
+  syncActualBudgetSnapshot(
+    connectionId: number,
+    snapshot: SyncActualBudgetSnapshotInput,
+  ): Promise<SyncActualBudgetSnapshotResult>;
+
+  listActualBudgetPayees(connectionId?: number | null): Promise<ActualBudgetPayeeRecord[]>;
+
+  listSpendCategorizationRules(
+    opts?: ListSpendCategorizationRulesOptions,
+  ): Promise<SpendCategorizationRuleRecord[]>;
+  createSpendCategorizationRule(
+    input: CreateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord>;
+  updateSpendCategorizationRule(
+    ruleId: number,
+    input: UpdateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord | null>;
+  deleteSpendCategorizationRule(ruleId: number): Promise<boolean>;
+
+  updateWealthTransactionCategory(
+    txId: number,
+    input: UpdateWealthTransactionCategoryInput,
+  ): Promise<WealthTransactionRecord | null>;
+  batchUpdateWealthTransactionCategories(
+    updates: BatchUpdateWealthTransactionCategoryInput[],
+  ): Promise<number>;
 }

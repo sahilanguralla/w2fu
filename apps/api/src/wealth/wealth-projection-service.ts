@@ -30,6 +30,7 @@ import {
   resolveEffectiveSnapshotBalanceCents,
   WealthAnalyticsService,
 } from './wealth-analytics-service.js';
+import { filterSpendingWindow, shiftIsoDate } from '../spends/spending-filter.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
@@ -124,20 +125,11 @@ export class WealthProjectionService implements WealthProjectionServicePort {
 
   private readonly stockPriceService: StockPriceServicePort | null;
 
-  private readonly wealthAnalyticsService: WealthAnalyticsService;
-
   private readonly now: () => Date;
 
   constructor(opts: WealthProjectionServiceOptions) {
     this.db = opts.db;
     this.stockPriceService = opts.stockPriceService ?? null;
-    this.wealthAnalyticsService =
-      opts.wealthAnalyticsService ??
-      new WealthAnalyticsService({
-        db: opts.db,
-        stockPriceService: opts.stockPriceService ?? null,
-        now: opts.now,
-      });
     this.now = opts.now ?? (() => new Date());
   }
 
@@ -709,248 +701,24 @@ export class WealthProjectionService implements WealthProjectionServicePort {
     includeHalfJoint: boolean;
     asOfDate: string;
   }): Promise<WealthProjectionExpenseProvenance> {
-    const EXPENSE_PAIR_WINDOW_DAYS = 5;
-    const NON_SPENDING_TRANSFER_OR_CC_PMT_RE =
-      /\b(transfer|xfer|zelle|venmo|ach transfer|wire transfer|internal transfer|external transfer|online transfer|credit card payment|credit crd|crcardpmt|card pmt|card payment|card services|autopay|online payment|mobile pmt|epayment|e-payment|epay|payment thank you|thank you - payment|applecard gsbank|payment to .*card|chase credit|amex epayment|american express.*(pmt|pay)|citi card|citicard|capital one.*(pmt|pay|mobile)|discover.*(pmt|pay)|barclaycard|barclays.*(pmt|pay)|bilt\s+card.*(pmt|pay)|moneyline|moneylink|fid bkg|fidelity.*(brokerage|invest|401k|ira)|vanguard|charles schwab|schwab brokerage|robinhood|wealthfront|betterment|sofi invest|etrade|e\*trade|morgan stanley|shareworks|treasurydirect|treasury direct|coinbase|interactive brokers|ibkr|ally bank|marcus by goldman|ira contrib|roth ira|529 plan|hsa contrib)\b/i;
-    const CREDIT_CARD_PAYMENT_CREDIT_RE =
-      /\b(payment|pmt|autopay|auto\s*pay|pay\s*by\s*phone|bill\s*pay|epay|e-pay|ach|transfer|xfer)\b/i;
-    const PAYROLL_RE = /\b(payroll|direct deposit|salary|paycheck)\b/i;
-    const NON_SPENDING_TRADE_RE =
-      /\b(you bought|you sold|purchase into core|redemption from core|reinvestment|div reinvest|drip|stock purchase|etf purchase|mutual fund|shares of|sell to cover|rsu vest)\b/i;
-    const NON_SPENDING_TAX_RE =
-      /\b(irs|usataxpymt|eftps|tax payment|franchise tax|ftb|nys tax|state tax|estimated tax|us treasury)\b/i;
+    const startDate = shiftIsoDate(opts.asOfDate, -365);
+    const filtered = await filterSpendingWindow({
+      db: this.db,
+      owner: opts.owner,
+      includeHalfJoint: opts.includeHalfJoint,
+      startDate,
+      endDate: opts.asOfDate,
+    });
 
-    const isSpendingAccount = (acct: AccountRecord | undefined): boolean => {
-      if (!acct || acct.include_in_net_worth === false) return false;
-      if (normalizeCurrency(acct.currency) !== 'USD') return false;
-      if (
-        acct.account_subtype === 'brokerage' ||
-        acct.account_subtype === 'retirement' ||
-        acct.account_subtype === 'hsa' ||
-        acct.account_subtype === '529' ||
-        acct.account_subtype === 'equity_plan' ||
-        acct.account_subtype === 'rsu_vesting' ||
-        acct.account_subtype === 'mortgage' ||
-        acct.account_subtype === 'loan' ||
-        acct.account_subtype === 'real_estate'
-      ) {
-        return false;
-      }
-      if (
-        acct.account_subtype === 'checking' ||
-        acct.account_subtype === 'savings' ||
-        acct.account_subtype === 'money_market' ||
-        acct.account_subtype === 'credit_card'
-      ) {
-        return true;
-      }
-      return acct.tax_wrapper === 'taxable' || acct.tax_wrapper === 'credit_card';
-    };
-
-    const isCreditCardAccount = (acct: AccountRecord | undefined): boolean =>
-      acct?.account_subtype === 'credit_card' || acct?.tax_wrapper === 'credit_card';
-
-    const allActiveAccounts = await this.db.listAccounts({ activeOnly: true });
-    const accountById = new Map<number, AccountRecord>(allActiveAccounts.map((a) => [a.id, a]));
-
-    // Fetch 1Y winning-provider transactions WITH transfers included so read-time 5-day
-    // cross-account pair detection can see both sides (e.g. checking debit + card payment credit)
-    // even when one leg was already tagged as a transfer or posted 3–5 days apart.
-    const pageSize = 500;
-    let offset = 0;
-    const allWindowTxs: Awaited<
-      ReturnType<WealthAnalyticsService['getTransactions']>
-    >['transactions'] = [];
-
-    while (true) {
-      const page = await this.wealthAnalyticsService.getTransactions({
-        owner: opts.owner,
-        includeHalfJoint: opts.includeHalfJoint,
-        period: '1Y',
-        includeTransfers: true,
-        includeTrades: false,
-        limit: pageSize,
-        offset,
-        asOfDate: opts.asOfDate,
-      });
-
-      allWindowTxs.push(...page.transactions);
-      offset += page.transactions.length;
-      if (page.transactions.length < pageSize || offset >= page.total_count) {
-        break;
-      }
-    }
-
-    const settledUsdTxs = allWindowTxs.filter(
-      (tx) => !tx.is_pending && normalizeCurrency(tx.currency) === 'USD' && tx.amount_cents !== 0,
-    );
-
-    // 1. Read-time cross-account transfer pair detection (5-day window, exact cent magnitude)
-    //    and same-account exact reversal detection (5-day window, e.g. returned ACH / refund pair).
-    const pairedIds = new Set<number>();
-    const byMagnitude = new Map<number, typeof settledUsdTxs>();
-    for (const tx of settledUsdTxs) {
-      if (tx.tx_type === 'trade') continue;
-      // Do not pair away transactions explicitly confirmed by user as non-transfer expenses
-      if (tx.user_edited && !tx.is_transfer && tx.tx_type === 'expense') continue;
-      const mag = Math.abs(Math.trunc(Number(tx.amount_cents)));
-      if (mag <= 0) continue;
-      const list = byMagnitude.get(mag);
-      if (list) list.push(tx);
-      else byMagnitude.set(mag, [tx]);
-    }
-
-    for (const bucket of byMagnitude.values()) {
-      const positives = bucket.filter((t) => t.amount_cents > 0);
-      const negatives = bucket.filter((t) => t.amount_cents < 0);
-      if (positives.length === 0 || negatives.length === 0) continue;
-
-      const pairs: {
-        pos: (typeof settledUsdTxs)[number];
-        neg: (typeof settledUsdTxs)[number];
-        sameAccount: boolean;
-        gap: number;
-      }[] = [];
-
-      for (const pos of positives) {
-        const posDt = toIsoDate(pos.posted_date);
-        if (!posDt) continue;
-        const posText = `${pos.payee || ''} ${pos.description || ''}`.trim();
-        for (const neg of negatives) {
-          const negDt = toIsoDate(neg.posted_date);
-          if (!negDt) continue;
-          const sameAccount = pos.account_id === neg.account_id;
-          // Never pair a payroll deposit against a same-account expense of identical size
-          if (sameAccount && PAYROLL_RE.test(posText)) continue;
-          const gap = Math.abs(diffDaysIso(posDt, negDt));
-          if (gap > EXPENSE_PAIR_WINDOW_DAYS) continue;
-          pairs.push({ pos, neg, sameAccount, gap });
-        }
-      }
-
-      // Prefer cross-account transfer pairs first, then closest date gap
-      pairs.sort((a, b) => {
-        if (a.sameAccount !== b.sameAccount) return a.sameAccount ? 1 : -1;
-        if (a.gap !== b.gap) return a.gap - b.gap;
-        if (a.pos.id !== b.pos.id) return a.pos.id - b.pos.id;
-        return a.neg.id - b.neg.id;
-      });
-
-      for (const pair of pairs) {
-        if (pairedIds.has(pair.pos.id) || pairedIds.has(pair.neg.id)) continue;
-        pairedIds.add(pair.pos.id);
-        pairedIds.add(pair.neg.id);
-      }
-    }
-
-    let excludedCount = 0;
-    let txCount = 0;
-    let minDate: string | null = null;
-    let maxDate: string | null = null;
-    let checkingOutflowsCents = 0;
-    const cardGrossByAccount = new Map<number, number>();
-    const cardRefundsByAccount = new Map<number, number>();
-    const merchantTotals = new Map<string, { label: string; totalCents: number; count: number }>();
-
-    for (const tx of allWindowTxs) {
-      if (normalizeCurrency(tx.currency) !== 'USD') continue;
-      const weight = getOwnershipMultiplier(tx.account_owner, opts.owner, opts.includeHalfJoint);
-      if (weight <= 0) continue;
-
-      const acct = accountById.get(tx.account_id);
-      const isOutflow = tx.amount_cents < 0;
-
-      if (tx.is_pending) {
-        if (isOutflow) excludedCount += 1;
-        continue;
-      }
-
-      // Exclude non-spending accounts (brokerage, 401k, IRA, HSA, 529, Shareworks/RSU, mortgage/loan)
-      if (!isSpendingAccount(acct)) {
-        if (isOutflow) excludedCount += 1;
-        continue;
-      }
-
-      if (tx.tx_type === 'trade' || tx.tx_type === 'tax') {
-        if (isOutflow) excludedCount += 1;
-        continue;
-      }
-
-      if (tx.is_transfer || pairedIds.has(tx.id)) {
-        if (isOutflow) excludedCount += 1;
-        continue;
-      }
-
-      const txText = `${tx.payee || ''} ${tx.description || ''}`.trim();
-      const userConfirmedExpense = tx.user_edited && !tx.is_transfer && tx.tx_type === 'expense';
-
-      if (!userConfirmedExpense) {
-        if (
-          NON_SPENDING_TRANSFER_OR_CC_PMT_RE.test(txText) ||
-          NON_SPENDING_TRADE_RE.test(txText) ||
-          NON_SPENDING_TAX_RE.test(txText)
-        ) {
-          if (isOutflow) excludedCount += 1;
-          continue;
-        }
-      }
-
-      const dt = toIsoDate(tx.posted_date);
-      if (!dt) continue;
-
-      if (isOutflow) {
-        const weightedOutflow = applyWeight(Math.abs(Number(tx.amount_cents)), weight);
-        if (isCreditCardAccount(acct)) {
-          cardGrossByAccount.set(
-            tx.account_id,
-            (cardGrossByAccount.get(tx.account_id) ?? 0) + weightedOutflow,
-          );
-        } else {
-          checkingOutflowsCents += weightedOutflow;
-        }
-        txCount += 1;
-        if (!minDate || dt < minDate) minDate = dt;
-        if (!maxDate || dt > maxDate) maxDate = dt;
-
-        const rawLabel = (tx.payee || tx.description || acct?.account_label || 'Other').trim();
-        const merchantKey = rawLabel.toLowerCase().replace(/\s+/g, ' ').slice(0, 60);
-        const existingMerchant = merchantTotals.get(merchantKey);
-        if (existingMerchant) {
-          existingMerchant.totalCents += weightedOutflow;
-          existingMerchant.count += 1;
-        } else {
-          merchantTotals.set(merchantKey, {
-            label: rawLabel.slice(0, 48),
-            totalCents: weightedOutflow,
-            count: 1,
-          });
-        }
-      } else if (
-        tx.amount_cents > 0 &&
-        isCreditCardAccount(acct) &&
-        tx.tx_type !== 'interest' &&
-        tx.tx_type !== 'dividend' &&
-        !CREDIT_CARD_PAYMENT_CREDIT_RE.test(txText)
-      ) {
-        // Positive non-transfer, non-payment transactions on credit cards are merchant refunds / credits.
-        const weightedRefund = applyWeight(Number(tx.amount_cents), weight);
-        cardRefundsByAccount.set(
-          tx.account_id,
-          (cardRefundsByAccount.get(tx.account_id) ?? 0) + weightedRefund,
-        );
-      }
-    }
-
-    let creditCardNetCents = 0;
-    let refundOffsetCents = 0;
-    for (const [acctId, gross] of cardGrossByAccount.entries()) {
-      const refunds = cardRefundsByAccount.get(acctId) ?? 0;
-      const appliedRefund = Math.min(gross, refunds);
-      creditCardNetCents += gross - appliedRefund;
-      refundOffsetCents += appliedRefund;
-    }
-
-    const totalOutflowsCents = Math.max(0, checkingOutflowsCents + creditCardNetCents);
+    const {
+      transactionCount: txCount,
+      minDate,
+      maxDate,
+      excludedCount,
+      refundOffsetCents,
+      totalSpendCents: totalOutflowsCents,
+      merchantTotals,
+    } = filtered;
 
     if (txCount === 0 || !minDate || !maxDate) {
       return {
@@ -991,14 +759,11 @@ export class WealthProjectionService implements WealthProjectionServicePort {
     const confidence: WealthExpenseConfidence =
       observedDays >= 90 ? 'high' : observedDays >= 30 ? 'medium' : 'low';
 
-    const topMerchants = Array.from(merchantTotals.values())
-      .sort((a, b) => b.totalCents - a.totalCents)
-      .slice(0, 5)
-      .map((m) => ({
-        label: m.label,
-        total_cents: m.totalCents,
-        count: m.count,
-      }));
+    const topMerchants = merchantTotals.slice(0, 5).map((m) => ({
+      label: m.label,
+      total_cents: m.totalCents,
+      count: m.count,
+    }));
 
     return {
       has_history: true,
