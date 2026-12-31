@@ -734,6 +734,16 @@ describe('WebApp Express Integration Tests', () => {
     const h = await createHarness();
     try {
       for (const route of [
+        '/taxes',
+        '/taxes/overview',
+        '/taxes/overview/summary',
+        '/taxes/overview/quarterly',
+        '/taxes/overview/waterfall',
+        '/taxes/documents',
+        '/taxes/documents/550e8400-e29b-41d4-a716-446655440000',
+        '/taxes/rsu',
+        '/taxes/planner',
+        '/spends',
         '/overview',
         '/overview/summary',
         '/overview/quarterly',
@@ -752,6 +762,12 @@ describe('WebApp Express Integration Tests', () => {
 
       const postSpa = await h.client.post('/rsu', { json: {} });
       assert.equal(postSpa.status, 405);
+
+      const postSpends = await h.client.post('/spends', { json: {} });
+      assert.equal(postSpends.status, 405);
+
+      const postTaxes = await h.client.post('/taxes/rsu', { json: {} });
+      assert.equal(postTaxes.status, 405);
 
       const unknownResp = await h.client.get('/does-not-exist');
       assert.equal(unknownResp.status, 404);

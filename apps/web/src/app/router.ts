@@ -1,4 +1,7 @@
-export type AppTab = 'dashboard' | 'wealth' | 'documents' | 'rsu' | 'planner' | 'settings';
+export type AppWorkspace = 'taxes' | 'wealth' | 'spends' | 'settings';
+export type TaxSubTab = 'overview' | 'documents' | 'rsu' | 'planner';
+export type AppTab =
+  'dashboard' | 'wealth' | 'spends' | 'documents' | 'rsu' | 'planner' | 'settings';
 export type OverviewSubTab = 'summary' | 'quarterly' | 'waterfall';
 export type WealthSubTab = 'overview' | 'projection';
 export type SettingsSectionId =
@@ -33,6 +36,31 @@ function parsePositiveAccountId(raw: string | undefined): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function parseDocumentId(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const decoded = decodeURIComponent(raw);
+    return SAFE_DOC_ID_RE.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceForTab(tab: AppTab): AppWorkspace {
+  if (tab === 'wealth') {
+    return 'wealth';
+  }
+  if (tab === 'spends') {
+    return 'spends';
+  }
+  if (tab === 'settings') {
+    return 'settings';
+  }
+  return 'taxes';
+}
+
 export const DEFAULT_ROUTE_STATE: AppRouteState = {
   tab: 'dashboard',
   overviewSubTab: 'summary',
@@ -55,6 +83,40 @@ export function parseAppRoute(pathname: string): AppRouteState {
 
   const head = segments[0]!.toLowerCase();
   const second = segments[1] ? segments[1].toLowerCase() : '';
+  const third = segments[2] ? segments[2].toLowerCase() : '';
+
+  if (head === 'taxes') {
+    if (!second || second === 'overview') {
+      const subTab = VALID_OVERVIEW_SUBTABS.has(third as OverviewSubTab)
+        ? (third as OverviewSubTab)
+        : 'summary';
+      return {
+        ...DEFAULT_ROUTE_STATE,
+        tab: 'dashboard',
+        overviewSubTab: subTab,
+      };
+    }
+    if (second === 'documents') {
+      return {
+        ...DEFAULT_ROUTE_STATE,
+        tab: 'documents',
+        documentId: parseDocumentId(segments[2]),
+      };
+    }
+    if (second === 'rsu') {
+      return {
+        ...DEFAULT_ROUTE_STATE,
+        tab: 'rsu',
+      };
+    }
+    if (second === 'planner') {
+      return {
+        ...DEFAULT_ROUTE_STATE,
+        tab: 'planner',
+      };
+    }
+    return { ...DEFAULT_ROUTE_STATE };
+  }
 
   if (head === 'overview') {
     const subTab = VALID_OVERVIEW_SUBTABS.has(second as OverviewSubTab)
@@ -85,22 +147,18 @@ export function parseAppRoute(pathname: string): AppRouteState {
     };
   }
 
+  if (head === 'spends') {
+    return {
+      ...DEFAULT_ROUTE_STATE,
+      tab: 'spends',
+    };
+  }
+
   if (head === 'documents') {
-    let docId: string | null = null;
-    if (segments[1]) {
-      try {
-        const decoded = decodeURIComponent(segments[1]);
-        if (SAFE_DOC_ID_RE.test(decoded)) {
-          docId = decoded;
-        }
-      } catch {
-        docId = null;
-      }
-    }
     return {
       ...DEFAULT_ROUTE_STATE,
       tab: 'documents',
-      documentId: docId,
+      documentId: parseDocumentId(segments[1]),
     };
   }
 
@@ -140,7 +198,7 @@ export function buildAppRoutePath(route: Partial<AppRouteState>): string {
       route.overviewSubTab && VALID_OVERVIEW_SUBTABS.has(route.overviewSubTab)
         ? route.overviewSubTab
         : 'summary';
-    return `/overview/${subTab}`;
+    return `/taxes/overview/${subTab}`;
   }
   if (tab === 'wealth') {
     if (route.wealthSubTab === 'projection') {
@@ -155,17 +213,20 @@ export function buildAppRoutePath(route: Partial<AppRouteState>): string {
     }
     return '/wealth';
   }
+  if (tab === 'spends') {
+    return '/spends';
+  }
   if (tab === 'documents') {
     if (route.documentId && SAFE_DOC_ID_RE.test(route.documentId)) {
-      return `/documents/${encodeURIComponent(route.documentId)}`;
+      return `/taxes/documents/${encodeURIComponent(route.documentId)}`;
     }
-    return '/documents';
+    return '/taxes/documents';
   }
   if (tab === 'rsu') {
-    return '/rsu';
+    return '/taxes/rsu';
   }
   if (tab === 'planner') {
-    return '/planner';
+    return '/taxes/planner';
   }
   if (tab === 'settings') {
     const section =
@@ -174,5 +235,5 @@ export function buildAppRoutePath(route: Partial<AppRouteState>): string {
         : 'household';
     return `/settings/${section}`;
   }
-  return '/overview/summary';
+  return '/taxes/overview/summary';
 }

@@ -291,6 +291,14 @@ const API_STUBS: Record<string, unknown> = {
     roles: {},
   },
   '/api/documents': { documents: [] },
+  '/api/documents/groups': {
+    groups: [],
+    available_years: [2026],
+    has_unassigned_year: false,
+    available_owners: [],
+    total_documents: 0,
+    total_missing_periods: 0,
+  },
   '/api/accounts': {
     accounts: [
       makeAccount(1, 'Fidelity Investments', 'Individual Brokerage Account'),
@@ -300,6 +308,7 @@ const API_STUBS: Record<string, unknown> = {
   },
   '/api/label-mappings': { label_mappings: [] },
   '/api/rsu/grants': { grants: [] },
+  '/api/rsu/prices': { stock_price_enabled: false, quotes: {} },
 };
 
 /**
@@ -527,6 +536,35 @@ test('built MUI shell keeps wide Settings tables scrolling locally at 375px and 
     desktop.pageScrollWidth <= desktop.viewportWidth,
     `Shell widened 1440px page: ${JSON.stringify(desktop)}`,
   );
+
+  // Verify Option 1C header + Taxes sub-tab card + Spends page fit 375px & 1440px with zero horizontal overflow
+  for (const [routePath, readySel] of [
+    ['/taxes/rsu', '[data-testid="taxes-subnav-card"]'],
+    ['/spends', '[data-testid="spends-view"]'],
+  ] as const) {
+    await setViewport(cdp, 375, 812);
+    await cdp.call('Page.navigate', { url: `http://127.0.0.1:${port}${routePath}` });
+    const mobileMetrics = await collectMetrics(cdp, readySel, null, 375);
+    assert.ok(
+      mobileMetrics?.hasTarget,
+      `${routePath} did not render ${readySel} at 375px: ${JSON.stringify(mobileMetrics)}`,
+    );
+    assert.ok(
+      mobileMetrics.pageScrollWidth <= mobileMetrics.viewportWidth,
+      `${routePath} overflowed 375px viewport: ${JSON.stringify(mobileMetrics)}`,
+    );
+
+    await setViewport(cdp, 1440, 900);
+    const desktopMetrics = await collectMetrics(cdp, readySel, null, 1440);
+    assert.ok(
+      desktopMetrics?.hasTarget,
+      `${routePath} did not render ${readySel} at 1440px: ${JSON.stringify(desktopMetrics)}`,
+    );
+    assert.ok(
+      desktopMetrics.pageScrollWidth <= desktopMetrics.viewportWidth,
+      `${routePath} overflowed 1440px viewport: ${JSON.stringify(desktopMetrics)}`,
+    );
+  }
 });
 
 async function collectTsxFiles(dir: string): Promise<string[]> {

@@ -1,3 +1,4 @@
+import AccountCircleOutlinedIcon from '@mui/icons-material/AccountCircleOutlined';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import CircleIcon from '@mui/icons-material/Circle';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
@@ -5,12 +6,14 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import LogoutIcon from '@mui/icons-material/Logout';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import SyncIcon from '@mui/icons-material/Sync';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
 import Alert from '@mui/material/Alert';
 import AppBar from '@mui/material/AppBar';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import ButtonBase from '@mui/material/ButtonBase';
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
@@ -26,6 +29,8 @@ import Select from '@mui/material/Select';
 import Stack from '@mui/material/Stack';
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Toolbar from '@mui/material/Toolbar';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
@@ -83,15 +88,19 @@ import TaxDashboardView from '../features/overview/TaxDashboardView';
 import WithholdingPlannerView from '../features/planner/WithholdingPlannerView';
 import RsuGrantsView from '../features/rsu/RsuGrantsView';
 import SettingsView from '../features/settings/SettingsView';
+import SpendsView from '../features/spends/SpendsView';
 import WealthView from '../features/wealth/WealthView';
 import BrandIcon from '../shared/components/BrandIcon';
 import { buildTaxEngineYearOptions, formatTimestamp } from '../shared/formatters';
 import {
   type AppTab,
+  type AppWorkspace,
   buildAppRoutePath,
+  getWorkspaceForTab,
   type OverviewSubTab,
   parseAppRoute,
   type SettingsSectionId,
+  type TaxSubTab,
   type WealthSubTab,
 } from './router';
 
@@ -100,13 +109,17 @@ interface BannerState {
   text: string;
 }
 
-const APP_TABS: { id: AppTab; label: string }[] = [
-  { id: 'dashboard', label: 'Overview' },
-  { id: 'wealth', label: 'Wealth' },
-  { id: 'documents', label: 'Documents' },
-  { id: 'rsu', label: 'RSU Grants' },
-  { id: 'planner', label: 'Withholding Planner' },
-  { id: 'settings', label: 'Settings' },
+type TaxAppTab = 'dashboard' | 'documents' | 'rsu' | 'planner';
+
+function isTaxAppTab(tab: AppTab): tab is TaxAppTab {
+  return tab === 'dashboard' || tab === 'documents' || tab === 'rsu' || tab === 'planner';
+}
+
+const TAX_SUB_TABS: { id: TaxAppTab; subTab: TaxSubTab; label: string }[] = [
+  { id: 'dashboard', subTab: 'overview', label: 'Overview' },
+  { id: 'documents', subTab: 'documents', label: 'Documents' },
+  { id: 'rsu', subTab: 'rsu', label: 'RSU Grants' },
+  { id: 'planner', subTab: 'planner', label: 'Withholding Planner' },
 ];
 
 export default function App() {
@@ -115,6 +128,9 @@ export default function App() {
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
   const [loginNotice, setLoginNotice] = useState('');
   const [activeTab, setActiveTab] = useState<AppTab>(initialRoute.tab);
+  const [lastTaxTab, setLastTaxTab] = useState<TaxAppTab>(() =>
+    isTaxAppTab(initialRoute.tab) ? initialRoute.tab : 'dashboard',
+  );
   const [overviewSubTab, setOverviewSubTab] = useState<OverviewSubTab>(initialRoute.overviewSubTab);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(
     initialRoute.settingsSection,
@@ -165,6 +181,7 @@ export default function App() {
   const [jumpPageNumber, setJumpPageNumber] = useState<number | null>(null);
   const [parsingAll, setParsingAll] = useState(false);
   const [actionsMenuAnchorEl, setActionsMenuAnchorEl] = useState<HTMLElement | null>(null);
+  const [userMenuAnchorEl, setUserMenuAnchorEl] = useState<HTMLElement | null>(null);
   const [banner, setBanner] = useState<BannerState | null>(null);
 
   const selectedDocIdRef = useRef<string | null>(initialRoute.documentId);
@@ -174,6 +191,7 @@ export default function App() {
   const detailReqIdRef = useRef(0);
 
   const actionsMenuOpen = Boolean(actionsMenuAnchorEl);
+  const userMenuOpen = Boolean(userMenuAnchorEl);
 
   const applySelection = useCallback((nextDocId: string | null, nextSeriesKey: string | null) => {
     const normalizedDoc = nextDocId || null;
@@ -224,15 +242,41 @@ export default function App() {
 
   const navigateToTab = useCallback(
     (nextTab: AppTab) => {
+      if (isTaxAppTab(nextTab)) {
+        setLastTaxTab(nextTab);
+      }
       setActiveTab(nextTab);
       syncBrowserUrl({ tab: nextTab }, 'push');
     },
     [syncBrowserUrl],
   );
 
+  const handleWorkspaceChange = useCallback(
+    (nextWorkspace: Exclude<AppWorkspace, 'settings'>) => {
+      if (nextWorkspace === 'taxes') {
+        navigateToTab(lastTaxTab);
+        return;
+      }
+      if (nextWorkspace === 'wealth') {
+        navigateToTab('wealth');
+        return;
+      }
+      navigateToTab('spends');
+    },
+    [lastTaxTab, navigateToTab],
+  );
+
+  const handleBrandClick = useCallback(() => {
+    setLastTaxTab('dashboard');
+    setOverviewSubTab('summary');
+    setActiveTab('dashboard');
+    syncBrowserUrl({ tab: 'dashboard', overviewSubTab: 'summary' }, 'push');
+  }, [syncBrowserUrl]);
+
   const handleOverviewSubTabChange = useCallback(
     (nextSubTab: OverviewSubTab) => {
       setOverviewSubTab(nextSubTab);
+      setLastTaxTab('dashboard');
       if (activeTab !== 'dashboard') {
         setActiveTab('dashboard');
       }
@@ -315,6 +359,9 @@ export default function App() {
     syncBrowserUrl({}, 'replace');
     function handlePopState() {
       const parsed = parseAppRoute(window.location.pathname);
+      if (isTaxAppTab(parsed.tab)) {
+        setLastTaxTab(parsed.tab);
+      }
       setActiveTab(parsed.tab);
       if (parsed.tab === 'dashboard') {
         setOverviewSubTab(parsed.overviewSubTab);
@@ -370,6 +417,7 @@ export default function App() {
     setInspectItemId(null);
     setJumpPageNumber(null);
     setActionsMenuAnchorEl(null);
+    setUserMenuAnchorEl(null);
     setBanner(null);
     setLoginNotice(notice);
   }, []);
@@ -655,6 +703,7 @@ export default function App() {
     }
     selectedDocIdRef.current = docId;
     setSelectedDocId(docId);
+    setLastTaxTab('documents');
     setActiveTab('documents');
     syncBrowserUrl({ tab: 'documents', documentId: docId }, 'push');
   }
@@ -1106,6 +1155,7 @@ export default function App() {
 
   const latestSync = nextcloudConfig?.latest_sync_run || null;
   const syncStats = latestSync?.stats_json || null;
+  const activeWorkspace = getWorkspaceForTab(activeTab);
 
   return (
     <Box
@@ -1130,86 +1180,119 @@ export default function App() {
           <Toolbar
             sx={{
               px: { xs: 1.5, sm: 2.5 },
-              py: 1,
-              gap: 1.5,
-              flexWrap: 'wrap',
-              justifyContent: 'space-between',
+              py: { xs: 0.75, md: 1 },
+              display: 'grid',
+              gridTemplateColumns: { xs: 'auto 1fr', md: '1fr auto 1fr' },
+              alignItems: 'center',
+              columnGap: 1.5,
+              rowGap: { xs: 0.75, md: 0 },
               minHeight: { xs: 56, sm: 64 },
             }}
           >
-            <Stack
-              direction="row"
-              spacing={1.5}
-              useFlexGap
-              sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
-            >
-              <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <BrandIcon size={34} />
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography
-                    variant="h6"
-                    component="h1"
-                    className="topbar-title"
-                    sx={{ lineHeight: 1.15, fontSize: '1.1rem' }}
-                  >
-                    w2fu
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    color="inherit"
-                    sx={{ display: 'block', opacity: 0.72, lineHeight: 1.2 }}
-                  >
-                    {topbarStatesLabel}
-                  </Typography>
-                </Box>
-              </Stack>
-
-              <Select<number>
-                size="small"
-                value={dashboardYear}
-                onChange={(e) => setDashboardYear(Number(e.target.value))}
-                aria-label="Global tax year"
-                data-testid="topbar-year-select"
-                inputProps={{ 'aria-label': 'Global tax year' }}
+            <Box sx={{ justifySelf: 'start', minWidth: 0 }}>
+              <ButtonBase
+                type="button"
+                onClick={handleBrandClick}
+                aria-label="w2fu Taxes Overview"
+                data-testid="header-brand-btn"
                 sx={{
-                  minWidth: 92,
-                  bgcolor: 'background.paper',
-                  color: 'text.primary',
-                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  borderRadius: 1.5,
+                  px: 0.5,
+                  py: 0.25,
+                  color: 'inherit',
                 }}
               >
-                {yearOptions.map((y) => (
-                  <MenuItem key={y} value={y}>
-                    {y}
-                  </MenuItem>
-                ))}
-              </Select>
+                <BrandIcon size={32} />
+                <Typography
+                  variant="h6"
+                  component="h1"
+                  className="topbar-title"
+                  sx={{ lineHeight: 1.15, fontSize: '1.1rem', fontWeight: 700 }}
+                >
+                  w2fu
+                </Typography>
+              </ButtonBase>
+            </Box>
 
-              <Tooltip title={connTooltip}>
-                <span>
-                  <Chip
-                    clickable
-                    disabled={checkingConn}
-                    onClick={() => loadConfig({ check: true })}
-                    color={connColor}
-                    variant="outlined"
-                    icon={<CircleIcon sx={{ fontSize: '10px !important' }} />}
-                    label={connLabel}
-                    sx={{
-                      bgcolor: 'background.paper',
-                      fontWeight: 600,
-                    }}
-                  />
-                </span>
-              </Tooltip>
-            </Stack>
+            <Box
+              component="nav"
+              aria-label="Primary workspaces"
+              sx={{
+                justifySelf: 'center',
+                gridColumn: { xs: '1 / -1', md: 'auto' },
+                order: { xs: 3, md: 2 },
+                maxWidth: '100%',
+              }}
+            >
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                value={activeWorkspace === 'settings' ? null : activeWorkspace}
+                onChange={(_e, next: 'taxes' | 'wealth' | 'spends' | null) => {
+                  if (next) {
+                    handleWorkspaceChange(next);
+                  }
+                }}
+                aria-label="Primary workspaces"
+                sx={{
+                  p: 0.375,
+                  borderRadius: 999,
+                  bgcolor: 'rgba(128, 128, 128, 0.14)',
+                  border: 1,
+                  borderColor: 'divider',
+                  '& .MuiToggleButtonGroup-grouped': {
+                    border: 0,
+                    borderRadius: '999px !important',
+                    px: { xs: 1.5, sm: 2.25 },
+                    py: 0.5,
+                    fontWeight: 600,
+                    fontSize: '0.85rem',
+                    lineHeight: 1.35,
+                    color: 'inherit',
+                    opacity: 0.84,
+                    textTransform: 'none',
+                    '&:hover': {
+                      opacity: 1,
+                      bgcolor: 'rgba(128, 128, 128, 0.16)',
+                    },
+                    '&.Mui-selected': {
+                      opacity: 1,
+                      bgcolor: 'primary.main',
+                      color: 'primary.contrastText',
+                      '&:hover': {
+                        bgcolor: 'primary.dark',
+                      },
+                    },
+                  },
+                }}
+              >
+                <ToggleButton value="taxes" data-testid="workspace-pill-taxes">
+                  Taxes
+                </ToggleButton>
+                <ToggleButton value="wealth" data-testid="workspace-pill-wealth">
+                  Wealth
+                </ToggleButton>
+                <ToggleButton value="spends" data-testid="workspace-pill-spends">
+                  Spends
+                </ToggleButton>
+              </ToggleButtonGroup>
+            </Box>
 
             <Stack
               direction="row"
-              spacing={1}
+              spacing={0.75}
               useFlexGap
               className="topbar-actions"
-              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+              sx={{
+                justifySelf: 'end',
+                order: { xs: 2, md: 3 },
+                alignItems: 'center',
+                flexWrap: 'nowrap',
+                minWidth: 0,
+              }}
             >
               {revealUnmasked ? (
                 <Button
@@ -1221,22 +1304,29 @@ export default function App() {
                   startIcon={<VisibilityOffIcon />}
                   onClick={() => setRevealUnmasked(false)}
                   title="Click to re-mask SSNs and account numbers"
+                  sx={{ whiteSpace: 'nowrap' }}
                 >
-                  PII Unmasked · Mask
+                  <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                    PII Unmasked · Mask
+                  </Box>
+                  <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>
+                    Mask PII
+                  </Box>
                 </Button>
               ) : null}
 
               <Button
                 type="button"
-                variant="contained"
+                variant={activeWorkspace === 'settings' ? 'contained' : 'text'}
+                color={activeWorkspace === 'settings' ? 'primary' : 'inherit'}
                 size="small"
-                startIcon={<CloudUploadIcon />}
-                onClick={() => {
-                  setActionsMenuAnchorEl(null);
-                  setShowUploadModal(true);
-                }}
+                startIcon={<SettingsOutlinedIcon />}
+                data-testid="header-settings-btn"
+                aria-current={activeWorkspace === 'settings' ? 'page' : undefined}
+                onClick={() => navigateToTab('settings')}
+                sx={{ whiteSpace: 'nowrap', minWidth: 0, px: { xs: 1, sm: 1.5 } }}
               >
-                Upload PDF
+                Settings
               </Button>
 
               <Button
@@ -1244,84 +1334,60 @@ export default function App() {
                 variant="outlined"
                 color="inherit"
                 size="small"
+                startIcon={<AccountCircleOutlinedIcon />}
                 endIcon={<KeyboardArrowDownIcon />}
-                aria-controls={actionsMenuOpen ? 'topbar-actions-menu' : undefined}
+                data-testid="header-user-menu-btn"
+                aria-controls={userMenuOpen ? 'header-user-menu' : undefined}
                 aria-haspopup="menu"
-                aria-expanded={actionsMenuOpen ? 'true' : undefined}
-                onClick={(e) => setActionsMenuAnchorEl(e.currentTarget)}
+                aria-expanded={userMenuOpen ? 'true' : undefined}
+                onClick={(e) => setUserMenuAnchorEl(e.currentTarget)}
+                sx={{
+                  minWidth: 0,
+                  maxWidth: { xs: 120, sm: 180 },
+                  px: { xs: 1, sm: 1.25 },
+                  borderColor: 'divider',
+                }}
               >
-                Actions
+                <Box
+                  component="span"
+                  sx={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {user.username}
+                </Box>
               </Button>
 
               <Menu
-                id="topbar-actions-menu"
-                anchorEl={actionsMenuAnchorEl}
-                open={actionsMenuOpen}
-                onClose={() => setActionsMenuAnchorEl(null)}
+                id="header-user-menu"
+                anchorEl={userMenuAnchorEl}
+                open={userMenuOpen}
+                onClose={() => setUserMenuAnchorEl(null)}
                 anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
                 transformOrigin={{ vertical: 'top', horizontal: 'right' }}
               >
-                <MenuItem
-                  disabled={syncing}
-                  onClick={() => {
-                    setActionsMenuAnchorEl(null);
-                    handleSyncNow();
-                  }}
-                >
-                  <ListItemIcon>
-                    <SyncIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>
-                    {syncing ? 'Syncing Nextcloud...' : 'Sync Nextcloud Now'}
-                  </ListItemText>
-                </MenuItem>
-                <MenuItem
-                  disabled={parsingAll}
-                  onClick={() => {
-                    setActionsMenuAnchorEl(null);
-                    handleParseAll();
-                  }}
-                >
-                  <ListItemIcon>
-                    <AutoFixHighIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>
-                    {parsingAll ? 'Parsing Docs...' : `Parse ${dashboardYear} Docs`}
-                  </ListItemText>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => {
-                    setActionsMenuAnchorEl(null);
-                    setShowAutoFilingModal(true);
-                  }}
-                >
-                  <ListItemIcon>
-                    <DriveFileMoveIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>Auto-File Nextcloud</ListItemText>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => {
-                    setActionsMenuAnchorEl(null);
-                    setShowDuplicatesModal(true);
-                  }}
-                >
-                  <ListItemIcon>
-                    <ContentCopyIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>
-                    Review Duplicates{duplicateCount > 0 ? ` (${duplicateCount})` : ''}
-                  </ListItemText>
-                </MenuItem>
-                <Divider />
                 <Box sx={{ px: 2, py: 0.75 }}>
                   <Typography variant="caption" color="text.secondary">
                     Signed in as {user.username}
                   </Typography>
                 </Box>
+                <Divider />
                 <MenuItem
                   onClick={() => {
-                    setActionsMenuAnchorEl(null);
+                    setUserMenuAnchorEl(null);
+                    navigateToTab('settings');
+                  }}
+                >
+                  <ListItemIcon>
+                    <SettingsOutlinedIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>Settings</ListItemText>
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    setUserMenuAnchorEl(null);
                     handleLogout();
                   }}
                 >
@@ -1336,31 +1402,6 @@ export default function App() {
         </Container>
       </AppBar>
 
-      <Box
-        component="nav"
-        aria-label="Primary sections"
-        sx={{
-          bgcolor: 'background.paper',
-          borderBottom: 1,
-          borderColor: 'divider',
-        }}
-      >
-        <Container maxWidth="xl" disableGutters>
-          <Tabs
-            value={activeTab}
-            onChange={(_e, nextTab: AppTab) => navigateToTab(nextTab)}
-            variant="scrollable"
-            scrollButtons="auto"
-            aria-label="Primary sections"
-            sx={{ px: { xs: 1, sm: 2 } }}
-          >
-            {APP_TABS.map((tab) => (
-              <Tab key={tab.id} value={tab.id} label={tab.label} className="nav-tab" />
-            ))}
-          </Tabs>
-        </Container>
-      </Box>
-
       {banner ? (
         <Container maxWidth="xl" sx={{ pt: 2 }}>
           <Alert severity={banner.type} onClose={() => setBanner(null)} role="status">
@@ -1370,6 +1411,196 @@ export default function App() {
       ) : null}
 
       <Container maxWidth="xl" sx={{ py: 2.5, flex: 1, minWidth: 0 }}>
+        {activeWorkspace === 'taxes' ? (
+          <Paper
+            component="section"
+            aria-label="Taxes navigation and actions"
+            data-testid="taxes-subnav-card"
+            sx={{ px: 1.5, pt: 0.5, pb: { xs: 1, lg: 0.5 }, mb: 2, minWidth: 0 }}
+          >
+            <Stack
+              direction={{ xs: 'column', lg: 'row' }}
+              spacing={1}
+              sx={{
+                alignItems: { xs: 'stretch', lg: 'center' },
+                justifyContent: 'space-between',
+                minWidth: 0,
+              }}
+            >
+              <Tabs
+                value={activeTab}
+                onChange={(_e, nextTab: TaxAppTab) => navigateToTab(nextTab)}
+                variant="scrollable"
+                scrollButtons="auto"
+                aria-label="Taxes workspace sections"
+                sx={{ minWidth: 0 }}
+              >
+                {TAX_SUB_TABS.map((taxTab) => (
+                  <Tab
+                    key={taxTab.id}
+                    value={taxTab.id}
+                    label={taxTab.label}
+                    className="nav-tab taxes-subtab"
+                    data-testid={`tax-subtab-${taxTab.subTab}`}
+                  />
+                ))}
+              </Tabs>
+
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  justifyContent: { xs: 'flex-start', lg: 'flex-end' },
+                  minWidth: 0,
+                }}
+              >
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-testid="taxes-states-label"
+                  sx={{ fontWeight: 500 }}
+                >
+                  {topbarStatesLabel}
+                </Typography>
+
+                <Select<number>
+                  size="small"
+                  value={dashboardYear}
+                  onChange={(e) => setDashboardYear(Number(e.target.value))}
+                  aria-label="Global tax year"
+                  data-testid="topbar-year-select"
+                  inputProps={{ 'aria-label': 'Global tax year' }}
+                  sx={{
+                    minWidth: 88,
+                    bgcolor: 'background.paper',
+                    color: 'text.primary',
+                    fontWeight: 600,
+                  }}
+                >
+                  {yearOptions.map((y) => (
+                    <MenuItem key={y} value={y}>
+                      {y}
+                    </MenuItem>
+                  ))}
+                </Select>
+
+                <Tooltip title={connTooltip}>
+                  <span>
+                    <Chip
+                      clickable
+                      disabled={checkingConn}
+                      onClick={() => loadConfig({ check: true })}
+                      color={connColor}
+                      variant="outlined"
+                      data-testid="taxes-nextcloud-chip"
+                      icon={<CircleIcon sx={{ fontSize: '10px !important' }} />}
+                      label={connLabel}
+                      sx={{
+                        bgcolor: 'background.paper',
+                        fontWeight: 600,
+                      }}
+                    />
+                  </span>
+                </Tooltip>
+
+                <Button
+                  type="button"
+                  variant="contained"
+                  size="small"
+                  data-testid="taxes-upload-btn"
+                  startIcon={<CloudUploadIcon />}
+                  onClick={() => {
+                    setActionsMenuAnchorEl(null);
+                    setShowUploadModal(true);
+                  }}
+                >
+                  Upload PDF
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outlined"
+                  color="inherit"
+                  size="small"
+                  data-testid="taxes-actions-btn"
+                  endIcon={<KeyboardArrowDownIcon />}
+                  aria-controls={actionsMenuOpen ? 'taxes-actions-menu' : undefined}
+                  aria-haspopup="menu"
+                  aria-expanded={actionsMenuOpen ? 'true' : undefined}
+                  onClick={(e) => setActionsMenuAnchorEl(e.currentTarget)}
+                >
+                  Actions
+                </Button>
+
+                <Menu
+                  id="taxes-actions-menu"
+                  anchorEl={actionsMenuAnchorEl}
+                  open={actionsMenuOpen}
+                  onClose={() => setActionsMenuAnchorEl(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                  transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+                >
+                  <MenuItem
+                    disabled={syncing}
+                    onClick={() => {
+                      setActionsMenuAnchorEl(null);
+                      handleSyncNow();
+                    }}
+                  >
+                    <ListItemIcon>
+                      <SyncIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>
+                      {syncing ? 'Syncing Nextcloud...' : 'Sync Nextcloud Now'}
+                    </ListItemText>
+                  </MenuItem>
+                  <MenuItem
+                    disabled={parsingAll}
+                    onClick={() => {
+                      setActionsMenuAnchorEl(null);
+                      handleParseAll();
+                    }}
+                  >
+                    <ListItemIcon>
+                      <AutoFixHighIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>
+                      {parsingAll ? 'Parsing Docs...' : `Parse ${dashboardYear} Docs`}
+                    </ListItemText>
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() => {
+                      setActionsMenuAnchorEl(null);
+                      setShowAutoFilingModal(true);
+                    }}
+                  >
+                    <ListItemIcon>
+                      <DriveFileMoveIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>Auto-File Nextcloud</ListItemText>
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() => {
+                      setActionsMenuAnchorEl(null);
+                      setShowDuplicatesModal(true);
+                    }}
+                  >
+                    <ListItemIcon>
+                      <ContentCopyIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>
+                      Review Duplicates{duplicateCount > 0 ? ` (${duplicateCount})` : ''}
+                    </ListItemText>
+                  </MenuItem>
+                </Menu>
+              </Stack>
+            </Stack>
+          </Paper>
+        ) : null}
+
         {activeTab === 'dashboard' ? (
           <Box component="main">
             <TaxDashboardView
@@ -1390,6 +1621,14 @@ export default function App() {
               onSelectAccount={handleSelectWealthAccount}
               ownerLabels={ownerLabels}
               onNavigateAccounts={handleNavigateAccountsManagement}
+              onNavigateIntegrations={() => handleSettingsSectionChange('integrations')}
+              onUnauthorized={() => handleUnauthorized()}
+            />
+          </Box>
+        ) : activeTab === 'spends' ? (
+          <Box component="main">
+            <SpendsView
+              ownerLabels={ownerLabels}
               onNavigateIntegrations={() => handleSettingsSectionChange('integrations')}
               onUnauthorized={() => handleUnauthorized()}
             />

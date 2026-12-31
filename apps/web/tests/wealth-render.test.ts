@@ -1194,7 +1194,14 @@ test('Wealth page renders Command Center, Accounts Tree, Account Detail routing,
 
   const snapshot = await cdp.call('Runtime.evaluate', {
     expression: `(() => ({
-      tabs: Array.from(document.querySelectorAll('.nav-tab')).map((el) => (el.textContent || '').trim()),
+      taxesPillText: (document.querySelector('[data-testid="workspace-pill-taxes"]')?.textContent || '').trim(),
+      wealthPillText: (document.querySelector('[data-testid="workspace-pill-wealth"]')?.textContent || '').trim(),
+      spendsPillText: (document.querySelector('[data-testid="workspace-pill-spends"]')?.textContent || '').trim(),
+      wealthPillActive: document.querySelector('[data-testid="workspace-pill-wealth"]')?.getAttribute('aria-pressed') === 'true',
+      hasSettingsBtn: Boolean(document.querySelector('[data-testid="header-settings-btn"]')),
+      hasTaxesSubnavCard: Boolean(document.querySelector('[data-testid="taxes-subnav-card"]')),
+      hasTaxYearSelect: Boolean(document.querySelector('[data-testid="topbar-year-select"]')),
+      hasNextcloudChip: Boolean(document.querySelector('[data-testid="taxes-nextcloud-chip"]')),
       controlText: document.querySelector('[data-testid="wealth-control-bar"]')?.textContent || '',
       hasPendingReview: Boolean(document.querySelector('[data-testid="wealth-pending-review-alert"]')),
       hasNonUsdWarning: (document.querySelector('#root')?.textContent || '').includes('CAD'),
@@ -1214,8 +1221,14 @@ test('Wealth page renders Command Center, Accounts Tree, Account Detail routing,
     returnByValue: true,
   });
   const val = (snapshot.result as { value?: Record<string, any> })?.value ?? {};
-  assert.equal(val.tabs?.[0], 'Overview');
-  assert.equal(val.tabs?.[1], 'Wealth');
+  assert.equal(val.taxesPillText, 'Taxes');
+  assert.equal(val.wealthPillText, 'Wealth');
+  assert.equal(val.spendsPillText, 'Spends');
+  assert.equal(val.wealthPillActive, true, 'Wealth workspace pill must be active on /wealth');
+  assert.equal(val.hasSettingsBtn, true, 'Header must expose dedicated Settings button');
+  assert.equal(val.hasTaxesSubnavCard, false, 'Wealth page must not render Taxes sub-tab card');
+  assert.equal(val.hasTaxYearSelect, false, 'Wealth page must not render tax year selector');
+  assert.equal(val.hasNextcloudChip, false, 'Wealth page must not render Nextcloud status chip');
   assert.equal(val.hasPendingReview, true, 'Expected pending_review alert card');
   assert.equal(val.hasNonUsdWarning, true, 'Expected non-USD warning banner');
   assert.equal(val.hasChartSvg, true, 'Expected pure SVG net worth trend chart');
