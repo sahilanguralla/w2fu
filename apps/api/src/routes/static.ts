@@ -134,6 +134,13 @@ function sendStaticResponse(res: Response, data: Buffer, contentType: string): v
 
 export const SPA_ROUTE_PATTERNS: readonly RegExp[] = [
   /^\/$/,
+  /^\/taxes\/?$/,
+  /^\/taxes\/overview\/?$/,
+  /^\/taxes\/overview\/(?:summary|quarterly|waterfall)\/?$/,
+  /^\/taxes\/documents\/?$/,
+  /^\/taxes\/documents\/[A-Za-z0-9_-]{1,64}\/?$/,
+  /^\/taxes\/rsu\/?$/,
+  /^\/taxes\/planner\/?$/,
   /^\/overview\/?$/,
   /^\/overview\/(?:summary|quarterly|waterfall)\/?$/,
   /^\/documents\/?$/,
@@ -143,6 +150,7 @@ export const SPA_ROUTE_PATTERNS: readonly RegExp[] = [
   /^\/wealth\/?$/,
   /^\/wealth\/projection\/?$/,
   /^\/wealth\/accounts\/[A-Za-z0-9_-]{1,64}\/?$/,
+  /^\/spends\/?$/,
   /^\/settings\/?$/,
   /^\/settings\/(?:household|accounts|prior|config|mappings|integrations|connections)\/?$/,
 ];
@@ -157,6 +165,15 @@ export function createStaticRouter(ctx: AppContext): Router {
   router.get(
     [
       '/',
+      '/taxes',
+      '/taxes/overview',
+      '/taxes/overview/summary',
+      '/taxes/overview/quarterly',
+      '/taxes/overview/waterfall',
+      '/taxes/documents',
+      '/taxes/documents/:doc_id',
+      '/taxes/rsu',
+      '/taxes/planner',
       '/overview',
       '/overview/summary',
       '/overview/quarterly',
@@ -168,6 +185,7 @@ export function createStaticRouter(ctx: AppContext): Router {
       '/wealth',
       '/wealth/projection',
       '/wealth/accounts/:account_id',
+      '/spends',
       '/settings',
       '/settings/household',
       '/settings/accounts',

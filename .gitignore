@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 .superpowers/
+.worktrees/
 docs/superpowers/
 node_modules/
 dist/

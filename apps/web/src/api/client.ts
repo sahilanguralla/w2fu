@@ -4,6 +4,10 @@ import type {
   AccountsListResponse,
   AccountSourceKind,
   AccountSubtype,
+  ActualBudgetConfigResponse,
+  ActualBudgetConnectionRecord,
+  ActualBudgetDeleteResponse,
+  ActualBudgetSyncResponse,
   ArchiveAccountResponse,
   AuthSessionResponse,
   AutoFilingApplyResponse,
@@ -44,10 +48,24 @@ import type {
   RsuBalanceMode,
   RsuGrantRecord,
   RsuPricesResponse,
+  RsuVestingPdfConfirmRequest,
+  RsuVestingPdfConfirmResponse,
+  RsuVestingPdfPreviewResponse,
   RsuVestRecord,
   SimpleFinClaimAsyncAcceptedResponse,
   SingleRsuQuoteResponse,
   SourcePriority,
+  SpendCategoriesResponse,
+  SpendCategorizationRuleRecord,
+  SpendCategoryRecord,
+  SpendCategoryUpdateResponse,
+  SpendOverviewResponse,
+  SpendPeriod,
+  SpendRecategorizeResponse,
+  SpendRuleCondition,
+  SpendRuleConditionsOp,
+  SpendRulesResponse,
+  SpendTransactionsResponse,
   SyncRunResult,
   TaxConfig,
   TaxConfigResponse,
@@ -784,6 +802,29 @@ export async function fetchSingleRsuQuote(payload: {
   return postJson<SingleRsuQuoteResponse>('/api/rsu/prices/quote', payload);
 }
 
+export async function previewRsuVestingPdf(file: File): Promise<RsuVestingPdfPreviewResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  return request<RsuVestingPdfPreviewResponse>('/api/rsu/import-vesting-pdf/preview', {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function previewRsuVestingDocument(
+  documentId: string,
+): Promise<RsuVestingPdfPreviewResponse> {
+  return postJson<RsuVestingPdfPreviewResponse>('/api/rsu/import-vesting-pdf/preview-document', {
+    document_id: documentId,
+  });
+}
+
+export async function confirmRsuVestingImport(
+  payload: RsuVestingPdfConfirmRequest,
+): Promise<RsuVestingPdfConfirmResponse> {
+  return postJson<RsuVestingPdfConfirmResponse>('/api/rsu/import-vesting-pdf/confirm', payload);
+}
+
 export interface RunWithholdingPlanPayload {
   target_year: number;
   user_annual_salary_cents?: number;
@@ -1246,4 +1287,154 @@ export async function getWealthProjection(
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request<WealthProjectionResponse>(`/api/wealth/projection${suffix}`);
+}
+
+// --- Spends & Actual Budget Rules ---
+
+export interface SpendsOverviewQueryParams {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  period?: SpendPeriod;
+}
+
+export async function getSpendsOverview(
+  query: SpendsOverviewQueryParams = {},
+): Promise<SpendOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.period) qs.set('period', query.period);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<SpendOverviewResponse>(`/api/spends/overview${suffix}`);
+}
+
+export interface SpendsTransactionsQueryParams {
+  owner?: WealthOwnerScope;
+  include_half_joint?: boolean;
+  period?: SpendPeriod;
+  category_id?: number | 'uncategorized' | null;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export async function getSpendsTransactions(
+  query: SpendsTransactionsQueryParams = {},
+): Promise<SpendTransactionsResponse> {
+  const qs = new URLSearchParams();
+  if (query.owner) qs.set('owner', query.owner);
+  if (query.include_half_joint !== undefined) {
+    qs.set('include_half_joint', query.include_half_joint ? '1' : '0');
+  }
+  if (query.period) qs.set('period', query.period);
+  if (query.category_id === 'uncategorized') {
+    qs.set('category_id', 'uncategorized');
+  } else if (typeof query.category_id === 'number' && Number.isInteger(query.category_id)) {
+    qs.set('category_id', String(query.category_id));
+  }
+  if (query.q !== undefined && query.q !== '') qs.set('q', query.q);
+  if (typeof query.limit === 'number' && Number.isInteger(query.limit)) {
+    qs.set('limit', String(query.limit));
+  }
+  if (typeof query.offset === 'number' && Number.isInteger(query.offset)) {
+    qs.set('offset', String(query.offset));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return request<SpendTransactionsResponse>(`/api/spends/transactions${suffix}`);
+}
+
+export interface UpdateSpendTransactionCategoryPayload {
+  category_id?: number | null;
+  reset_to_auto?: boolean;
+  create_rule?: { match_text: string } | null;
+}
+
+export async function updateSpendTransactionCategory(
+  txId: number,
+  payload: UpdateSpendTransactionCategoryPayload,
+): Promise<SpendCategoryUpdateResponse> {
+  return postJson<SpendCategoryUpdateResponse>(
+    `/api/spends/transactions/${encodeURIComponent(txId)}/category`,
+    payload,
+  );
+}
+
+export async function getSpendCategories(): Promise<SpendCategoriesResponse> {
+  return request<SpendCategoriesResponse>('/api/spends/categories');
+}
+
+export async function createSpendCategory(payload: {
+  name: string;
+  group_name?: string;
+  color?: string;
+}): Promise<{ category: SpendCategoryRecord }> {
+  return postJson<{ category: SpendCategoryRecord }>('/api/spends/categories', payload);
+}
+
+export async function getSpendRules(): Promise<SpendRulesResponse> {
+  return request<SpendRulesResponse>('/api/spends/rules');
+}
+
+export interface CreateSpendRulePayload {
+  target_category_id: number;
+  match_text?: string;
+  conditions_op?: SpendRuleConditionsOp;
+  conditions?: SpendRuleCondition[];
+  priority?: number;
+  enabled?: boolean;
+  apply_now?: boolean;
+}
+
+export async function createSpendRule(payload: CreateSpendRulePayload): Promise<{
+  rule: SpendCategorizationRuleRecord;
+  recategorized: SpendRecategorizeResponse | null;
+}> {
+  return postJson<{
+    rule: SpendCategorizationRuleRecord;
+    recategorized: SpendRecategorizeResponse | null;
+  }>('/api/spends/rules', payload);
+}
+
+export async function deleteSpendRule(ruleId: number): Promise<{ deleted: boolean }> {
+  return postJson<{ deleted: boolean }>(
+    `/api/spends/rules/${encodeURIComponent(ruleId)}/delete`,
+    {},
+  );
+}
+
+export async function recategorizeSpends(): Promise<SpendRecategorizeResponse> {
+  return postJson<SpendRecategorizeResponse>('/api/spends/recategorize', {});
+}
+
+export async function getActualBudgetConfig(): Promise<ActualBudgetConfigResponse> {
+  return request<ActualBudgetConfigResponse>('/api/spends/actual/config');
+}
+
+export interface SaveActualBudgetConfigPayload {
+  label?: string;
+  server_url: string;
+  server_password?: string;
+  budget_sync_id: string;
+  encryption_password?: string | null;
+  sync_now?: boolean;
+}
+
+export async function saveActualBudgetConfig(payload: SaveActualBudgetConfigPayload): Promise<{
+  connection: ActualBudgetConnectionRecord;
+  sync_result?: ActualBudgetSyncResponse;
+}> {
+  return postJson<{
+    connection: ActualBudgetConnectionRecord;
+    sync_result?: ActualBudgetSyncResponse;
+  }>('/api/spends/actual/config', payload);
+}
+
+export async function syncActualBudgetRules(): Promise<ActualBudgetSyncResponse> {
+  return postJson<ActualBudgetSyncResponse>('/api/spends/actual/sync', {});
+}
+
+export async function deleteActualBudgetConnection(): Promise<ActualBudgetDeleteResponse> {
+  return postJson<ActualBudgetDeleteResponse>('/api/spends/actual/delete', {});
 }

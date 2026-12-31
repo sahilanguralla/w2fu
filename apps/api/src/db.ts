@@ -7,6 +7,8 @@ import type {
   AccountKind,
   AccountRecord,
   AccountSubtype,
+  ActualBudgetConnectionRecord,
+  ActualBudgetPayeeRecord,
   ArchiveAccountResponse,
   DocumentPageRecord,
   DocumentRecord,
@@ -24,6 +26,8 @@ import type {
   RestoreAccountResponse,
   RsuGrantRecord,
   RsuVestRecord,
+  SpendCategorizationRuleRecord,
+  SpendCategoryRecord,
   SyncRunRecord,
   SyncRunStats,
   TaxConfig,
@@ -40,7 +44,11 @@ import type {
 import {
   AccountRestoreConflictError,
   type ActiveSessionRecord,
+  ActualBudgetConnectionWithCredentialsRecord,
+  BatchUpdateWealthTransactionCategoryInput,
   CreateEstimatedPaymentInput,
+  CreateSpendCategorizationRuleInput,
+  CreateSpendCategoryInput,
   CreateWealthConnectionInput,
   CreateWealthSyncRunInput,
   DatabasePort,
@@ -49,6 +57,8 @@ import {
   LineItemInsertInput,
   ListDocumentsOptions,
   ListLineItemsOptions,
+  ListSpendCategoriesOptions,
+  ListSpendCategorizationRulesOptions,
   ListWealthBalanceSnapshotsOptions,
   ListWealthConnectionsOptions,
   ListWealthHoldingSnapshotsOptions,
@@ -62,16 +72,22 @@ import {
   SaveDocumentParseInput,
   SchemaReadinessResult,
   SessionRecord,
+  SyncActualBudgetSnapshotInput,
+  SyncActualBudgetSnapshotResult,
   TaxConfigRow,
   UpdateAccountInput,
+  UpdateActualBudgetConnectionSyncStateInput,
   UpdateDocumentPathInput,
   UpdateRsuGrantInput,
   UpdateRsuVestInput,
+  UpdateSpendCategorizationRuleInput,
   UpdateWealthConnectionSyncStateInput,
   UpdateWealthHoldingInput,
   UpdateWealthProviderAccountLinkInput,
+  UpdateWealthTransactionCategoryInput,
   UpdateWealthTransactionInput,
   UpsertAccountInput,
+  UpsertActualBudgetConnectionInput,
   UpsertDocumentInput,
   UpsertLabelMappingInput,
   UpsertPriorYearInput,
@@ -86,6 +102,7 @@ import {
   UserWithPasswordRecord,
   WealthConnectionWithCredentialsRecord,
 } from './types/db.js';
+import { SpendsRepository } from './spends/spends-repository.js';
 import { WealthRepository } from './wealth/wealth-repository.js';
 import {
   HOUSEHOLD_SETTINGS_KEY,
@@ -132,6 +149,10 @@ export const REQUIRED_SCHEMA_TABLES: readonly string[] = Object.freeze([
   'wealth_holding_snapshots',
   'wealth_transactions',
   'wealth_sync_runs',
+  'actual_budget_connections',
+  'spend_categories',
+  'actual_budget_payees',
+  'spend_categorization_rules',
 ]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -282,6 +303,8 @@ export class PostgresDatabase implements DatabasePort {
 
   private readonly wealthRepo: WealthRepository;
 
+  private readonly spendsRepo: SpendsRepository;
+
   private pool: PoolLike | null = null;
 
   constructor(dsn: string, opts?: PostgresDatabaseOptions) {
@@ -289,10 +312,12 @@ export class PostgresDatabase implements DatabasePort {
     this.minSize = opts?.minSize ?? 1;
     this.maxSize = opts?.maxSize ?? 10;
     this.poolFactory = opts?.poolFactory ?? defaultPoolFactory;
-    this.wealthRepo = new WealthRepository({
-      withClient: (fn) => this.withClient(fn),
-      withTransaction: (fn) => this.withTransaction(fn),
-    });
+    const executor = {
+      withClient: <T>(fn: (client: PoolClientLike) => Promise<T>) => this.withClient(fn),
+      withTransaction: <T>(fn: (client: PoolClientLike) => Promise<T>) => this.withTransaction(fn),
+    };
+    this.wealthRepo = new WealthRepository(executor);
+    this.spendsRepo = new SpendsRepository(executor);
   }
 
   private ensurePool(): PoolLike {
@@ -2487,6 +2512,51 @@ export class PostgresDatabase implements DatabasePort {
     });
   }
 
+  async deleteProjectedRsuVests(grantId: number, afterDate: string): Promise<number> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        DELETE FROM rsu_vests
+        WHERE grant_id = $1
+          AND status = 'projected'
+          AND vest_date > $2
+        `,
+        [Math.trunc(grantId), afterDate],
+      );
+      return res.rowCount ?? 0;
+    });
+  }
+
+  async upsertProjectedRsuVest(input: {
+    grant_id: number;
+    vest_date: string;
+    shares: string;
+  }): Promise<RsuVestRecord | null> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        INSERT INTO rsu_vests (grant_id, vest_date, shares, status)
+        VALUES ($1, $2, $3, 'projected')
+        ON CONFLICT (grant_id, vest_date) DO UPDATE SET
+            shares = EXCLUDED.shares,
+            updated_at = NOW()
+        WHERE rsu_vests.status = 'projected'
+        RETURNING *
+        `,
+        [Math.trunc(input.grant_id), input.vest_date, input.shares],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        return null;
+      }
+      const item = normalizeRow(row);
+      if (item.reconciled_document_id !== undefined && item.reconciled_document_id !== null) {
+        item.reconciled_document_id = String(item.reconciled_document_id);
+      }
+      return item as unknown as RsuVestRecord;
+    });
+  }
+
   async listEstimatedPayments(taxYear: number): Promise<EstimatedPaymentRecord[]> {
     return this.withClient(async (client) => {
       const res = await client.query(
@@ -2906,6 +2976,96 @@ export class PostgresDatabase implements DatabasePort {
 
   listWealthSyncRuns(opts?: ListWealthSyncRunsOptions): Promise<WealthSyncRunRecord[]> {
     return this.wealthRepo.listWealthSyncRuns(opts);
+  }
+
+  // --- Spends & Actual Budget Rules ---
+
+  getActualBudgetConnection(): Promise<ActualBudgetConnectionRecord | null> {
+    return this.spendsRepo.getActualBudgetConnection();
+  }
+
+  getActualBudgetConnectionWithCredentials(
+    connectionId?: number,
+  ): Promise<ActualBudgetConnectionWithCredentialsRecord | null> {
+    return this.spendsRepo.getActualBudgetConnectionWithCredentials(connectionId);
+  }
+
+  upsertActualBudgetConnection(
+    input: UpsertActualBudgetConnectionInput,
+  ): Promise<ActualBudgetConnectionRecord> {
+    return this.spendsRepo.upsertActualBudgetConnection(input);
+  }
+
+  updateActualBudgetConnectionSyncState(
+    connectionId: number,
+    input: UpdateActualBudgetConnectionSyncStateInput,
+  ): Promise<ActualBudgetConnectionRecord | null> {
+    return this.spendsRepo.updateActualBudgetConnectionSyncState(connectionId, input);
+  }
+
+  deleteActualBudgetConnection(
+    connectionId: number,
+  ): Promise<{ deleted: boolean; promotedLockedCategoriesCount: number }> {
+    return this.spendsRepo.deleteActualBudgetConnection(connectionId);
+  }
+
+  listSpendCategories(opts?: ListSpendCategoriesOptions): Promise<SpendCategoryRecord[]> {
+    return this.spendsRepo.listSpendCategories(opts);
+  }
+
+  getSpendCategory(categoryId: number): Promise<SpendCategoryRecord | null> {
+    return this.spendsRepo.getSpendCategory(categoryId);
+  }
+
+  createSpendCategory(input: CreateSpendCategoryInput): Promise<SpendCategoryRecord> {
+    return this.spendsRepo.createSpendCategory(input);
+  }
+
+  syncActualBudgetSnapshot(
+    connectionId: number,
+    snapshot: SyncActualBudgetSnapshotInput,
+  ): Promise<SyncActualBudgetSnapshotResult> {
+    return this.spendsRepo.syncActualBudgetSnapshot(connectionId, snapshot);
+  }
+
+  listActualBudgetPayees(connectionId?: number | null): Promise<ActualBudgetPayeeRecord[]> {
+    return this.spendsRepo.listActualBudgetPayees(connectionId);
+  }
+
+  listSpendCategorizationRules(
+    opts?: ListSpendCategorizationRulesOptions,
+  ): Promise<SpendCategorizationRuleRecord[]> {
+    return this.spendsRepo.listSpendCategorizationRules(opts);
+  }
+
+  createSpendCategorizationRule(
+    input: CreateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord> {
+    return this.spendsRepo.createSpendCategorizationRule(input);
+  }
+
+  updateSpendCategorizationRule(
+    ruleId: number,
+    input: UpdateSpendCategorizationRuleInput,
+  ): Promise<SpendCategorizationRuleRecord | null> {
+    return this.spendsRepo.updateSpendCategorizationRule(ruleId, input);
+  }
+
+  deleteSpendCategorizationRule(ruleId: number): Promise<boolean> {
+    return this.spendsRepo.deleteSpendCategorizationRule(ruleId);
+  }
+
+  updateWealthTransactionCategory(
+    txId: number,
+    input: UpdateWealthTransactionCategoryInput,
+  ): Promise<WealthTransactionRecord | null> {
+    return this.spendsRepo.updateWealthTransactionCategory(txId, input);
+  }
+
+  batchUpdateWealthTransactionCategories(
+    updates: BatchUpdateWealthTransactionCategoryInput[],
+  ): Promise<number> {
+    return this.spendsRepo.batchUpdateWealthTransactionCategories(updates);
   }
 }
 

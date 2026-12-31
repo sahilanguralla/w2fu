@@ -36,6 +36,7 @@ import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import type {
+  ActualBudgetConfigResponse,
   OwnerRole,
   WealthConnectionRecord,
   WealthConnectionsResponse,
@@ -45,12 +46,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   claimSimpleFinConnection,
   createSnapTradePortalUrl,
+  deleteActualBudgetConnection,
   deleteWealthConnection,
+  getActualBudgetConfig,
   getErrorMessage,
   getWealthConnections,
   getWealthSyncStatus,
   type OwnerLabels,
   registerSnapTradeConnection,
+  saveActualBudgetConfig,
+  syncActualBudgetRules,
   triggerWealthSync,
 } from '../../api/client';
 import { ResponsiveTableBox, StatusChip } from '../../shared/components/UiPrimitives';
@@ -130,6 +135,17 @@ export default function IntegrationsSection({
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
   const [allowForceLocalDelete, setAllowForceLocalDelete] = useState(false);
 
+  // Actual Budget (read-only categorization rules) state
+  const [actualConfig, setActualConfig] = useState<ActualBudgetConfigResponse | null>(null);
+  const [actualLabel, setActualLabel] = useState('Actual Budget');
+  const [actualServerUrl, setActualServerUrl] = useState('');
+  const [actualServerPassword, setActualServerPassword] = useState('');
+  const [actualSyncId, setActualSyncId] = useState('');
+  const [actualEncryptionPassword, setActualEncryptionPassword] = useState('');
+  const [savingActual, setSavingActual] = useState(false);
+  const [syncingActual, setSyncingActual] = useState(false);
+  const [deletingActual, setDeletingActual] = useState(false);
+
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -204,6 +220,21 @@ export default function IntegrationsSection({
     await refreshConnections();
   }, [refreshConnections]);
 
+  const loadActualConfig = useCallback(async () => {
+    try {
+      const cfg = await getActualBudgetConfig();
+      if (!mountedRef.current) return;
+      setActualConfig(cfg);
+      if (cfg.connection) {
+        setActualLabel(cfg.connection.label || 'Actual Budget');
+        setActualServerUrl(cfg.connection.server_url || '');
+        setActualSyncId(cfg.connection.budget_sync_id || '');
+      }
+    } catch {
+      // Non-fatal if spends endpoint is unavailable in a stubbed test harness
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     getWealthConnections()
@@ -223,6 +254,19 @@ export default function IntegrationsSection({
         if (!cancelled) {
           setLoading(false);
         }
+      });
+    getActualBudgetConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setActualConfig(cfg);
+        if (cfg.connection) {
+          setActualLabel(cfg.connection.label || 'Actual Budget');
+          setActualServerUrl(cfg.connection.server_url || '');
+          setActualSyncId(cfg.connection.budget_sync_id || '');
+        }
+      })
+      .catch(() => {
+        // Non-fatal if spends endpoint is unavailable in a stubbed test harness
       });
     return () => {
       cancelled = true;
@@ -399,6 +443,102 @@ export default function IntegrationsSection({
       });
     } finally {
       setSyncingConnId(null);
+    }
+  }
+
+  async function handleSaveAndSyncActual(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const url = actualServerUrl.trim();
+    const syncId = actualSyncId.trim();
+    const password = actualServerPassword;
+    const encPassword = actualEncryptionPassword;
+    // Clear passwords from form state immediately on submit
+    setActualServerPassword('');
+    setActualEncryptionPassword('');
+
+    if (!url || !syncId) {
+      setBanner({
+        type: 'error',
+        text: 'Actual Budget Server URL and Budget Sync ID are required.',
+      });
+      return;
+    }
+
+    setSavingActual(true);
+    setBanner(null);
+    try {
+      const res = await saveActualBudgetConfig({
+        label: actualLabel.trim() || 'Actual Budget',
+        server_url: url,
+        ...(password ? { server_password: password } : {}),
+        budget_sync_id: syncId,
+        ...(encPassword ? { encryption_password: encPassword } : {}),
+        sync_now: true,
+      });
+      await loadActualConfig();
+      const sr = res.sync_result;
+      setBanner({
+        type: 'success',
+        text: sr
+          ? `Connected Actual Budget and synced ${sr.categories_synced} categories, ${sr.rules_synced} rules, and ${sr.payees_synced} payees (read-only).`
+          : `Saved Actual Budget connection "${res.connection.label}".`,
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to connect and sync Actual Budget rules.'),
+      });
+      await loadActualConfig();
+    } finally {
+      setSavingActual(false);
+    }
+  }
+
+  async function handleSyncActualNow() {
+    setSyncingActual(true);
+    setBanner(null);
+    try {
+      const res = await syncActualBudgetRules();
+      await loadActualConfig();
+      setBanner({
+        type: 'success',
+        text: `Synced Actual Budget rules: ${res.categories_synced} categories, ${res.rules_synced} rules, ${res.recategorized.updated_count} transaction(s) updated.`,
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to sync Actual Budget rules.'),
+      });
+      await loadActualConfig();
+    } finally {
+      setSyncingActual(false);
+    }
+  }
+
+  async function handleDisconnectActual() {
+    setDeletingActual(true);
+    setBanner(null);
+    try {
+      const res = await deleteActualBudgetConnection();
+      setActualServerUrl('');
+      setActualSyncId('');
+      setActualServerPassword('');
+      setActualEncryptionPassword('');
+      await loadActualConfig();
+      setBanner({
+        type: 'success',
+        text:
+          res.promoted_locked_categories_count > 0
+            ? `Disconnected Actual Budget. Preserved ${res.promoted_locked_categories_count} manually locked category override(s) as custom categories.`
+            : 'Disconnected Actual Budget and cleared synced rules.',
+      });
+    } catch (err: unknown) {
+      setBanner({
+        type: 'error',
+        text: getErrorMessage(err, 'Failed to disconnect Actual Budget.'),
+      });
+    } finally {
+      setDeletingActual(false);
     }
   }
 
@@ -1004,6 +1144,219 @@ export default function IntegrationsSection({
                 })}
               </Stack>
             )}
+          </Stack>
+        </CardContent>
+      </Card>
+
+      {/* Actual Budget (Read-Only Categorization Rules) Card */}
+      <Card aria-labelledby="actual-budget-heading" data-testid="actual-budget-card">
+        <CardHeader
+          title={
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+                flexWrap: 'wrap',
+              }}
+            >
+              <Typography id="actual-budget-heading" variant="subtitle1">
+                Actual Budget (Categorization Rules)
+              </Typography>
+              <StatusChip
+                label={
+                  actualConfig?.connection
+                    ? `${actualConfig.connection.rules_synced_count} rules synced`
+                    : 'Not Connected'
+                }
+                color={
+                  actualConfig?.connection
+                    ? actualConfig.connection.status === 'active'
+                      ? 'success'
+                      : 'error'
+                    : 'default'
+                }
+                testId="actual-budget-status-chip"
+              />
+            </Box>
+          }
+          subheader="Strictly read-only sync of categories, payees, and rules from your self-hosted Actual Budget server (never imports or mutates transactions)"
+          sx={{ pb: 1 }}
+        />
+        <Divider />
+        <CardContent>
+          <Stack spacing={2.5}>
+            <Box component="form" onSubmit={handleSaveAndSyncActual}>
+              <Stack spacing={1.5}>
+                <Box
+                  sx={{
+                    display: 'grid',
+                    gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
+                    gap: 1.5,
+                  }}
+                >
+                  <TextField
+                    id="actual-server-url"
+                    label="Server URL"
+                    placeholder="https://actual.example.com"
+                    value={actualServerUrl}
+                    onChange={(e) => setActualServerUrl(e.target.value)}
+                    disabled={savingActual}
+                    size="small"
+                    fullWidth
+                  />
+                  <TextField
+                    id="actual-sync-id"
+                    label="Budget Sync ID"
+                    placeholder="e.g. 1a2b3c4d-5e6f-..."
+                    value={actualSyncId}
+                    onChange={(e) => setActualSyncId(e.target.value)}
+                    disabled={savingActual}
+                    size="small"
+                    fullWidth
+                  />
+                  <TextField
+                    id="actual-server-password"
+                    label={
+                      actualConfig?.connection
+                        ? 'Server Password (leave blank to keep existing)'
+                        : 'Server Password'
+                    }
+                    type="password"
+                    value={actualServerPassword}
+                    onChange={(e) => setActualServerPassword(e.target.value)}
+                    disabled={savingActual}
+                    size="small"
+                    fullWidth
+                    slotProps={{ htmlInput: { autoComplete: 'off' } }}
+                  />
+                  <TextField
+                    id="actual-encryption-password"
+                    label="Budget Encryption Password (Optional)"
+                    type="password"
+                    value={actualEncryptionPassword}
+                    onChange={(e) => setActualEncryptionPassword(e.target.value)}
+                    disabled={savingActual}
+                    size="small"
+                    fullWidth
+                    slotProps={{ htmlInput: { autoComplete: 'off' } }}
+                  />
+                </Box>
+
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 1.5,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <Typography variant="caption" color="text.secondary">
+                    Passwords are encrypted at rest with AES-256-GCM and never displayed back.
+                    {actualConfig && !actualConfig.allow_http
+                      ? ' HTTPS required (set ACTUAL_ALLOW_HTTP=true for local HTTP).'
+                      : ''}
+                  </Typography>
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    size="small"
+                    startIcon={<AddLinkIcon />}
+                    data-testid="actual-connect-sync-btn"
+                    disabled={savingActual || !encryptionKeyConfigured}
+                  >
+                    {savingActual ? 'Connecting & Syncing...' : 'Connect & Sync Rules'}
+                  </Button>
+                </Box>
+              </Stack>
+            </Box>
+
+            {actualConfig?.connection ? (
+              <Box
+                sx={{
+                  p: 2,
+                  border: 1,
+                  borderColor: 'divider',
+                  borderRadius: 1.5,
+                }}
+              >
+                <Stack spacing={1.25}>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1.5,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      useFlexGap
+                      sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                    >
+                      <Typography variant="subtitle2">{actualConfig.connection.label}</Typography>
+                      <StatusChip
+                        label={actualConfig.connection.status}
+                        color={
+                          actualConfig.connection.status === 'active'
+                            ? 'success'
+                            : actualConfig.connection.status === 'error'
+                              ? 'error'
+                              : 'default'
+                        }
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        {actualConfig.connection.categories_synced_count} categories ·{' '}
+                        {actualConfig.connection.rules_synced_count} rules ·{' '}
+                        {actualConfig.connection.payees_synced_count} payees
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Last sync: {formatTimestamp(actualConfig.connection.last_synced_at)}
+                      </Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={1}>
+                      <Button
+                        type="button"
+                        variant="outlined"
+                        size="small"
+                        startIcon={<SyncIcon />}
+                        disabled={syncingActual || deletingActual}
+                        data-testid="actual-sync-now-btn"
+                        onClick={() => {
+                          void handleSyncActualNow();
+                        }}
+                      >
+                        {syncingActual ? 'Syncing...' : 'Sync Now'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outlined"
+                        color="error"
+                        size="small"
+                        startIcon={<LinkOffIcon />}
+                        disabled={deletingActual || syncingActual}
+                        data-testid="actual-disconnect-btn"
+                        onClick={() => {
+                          void handleDisconnectActual();
+                        }}
+                      >
+                        {deletingActual ? 'Disconnecting...' : 'Disconnect'}
+                      </Button>
+                    </Stack>
+                  </Box>
+
+                  {actualConfig.connection.last_error ? (
+                    <Alert severity="warning" variant="outlined">
+                      {actualConfig.connection.last_error}
+                    </Alert>
+                  ) : null}
+                </Stack>
+              </Box>
+            ) : null}
           </Stack>
         </CardContent>
       </Card>

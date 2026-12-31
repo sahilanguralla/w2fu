@@ -135,7 +135,12 @@ function validateUrl(raw: string, name: string, allowedSchemes: readonly string[
   return cleaned;
 }
 
-function parseAllowedHosts(raw: string | undefined, defaultHosts: readonly string[]): string[] {
+function parseAllowedHosts(
+  raw: string | undefined,
+  defaultHosts: readonly string[],
+  envName = 'SIMPLEFIN_ALLOWED_HOSTS',
+  allowEmpty = false,
+): string[] {
   if (raw === undefined || raw.trim() === '') {
     return [...defaultHosts];
   }
@@ -144,7 +149,10 @@ function parseAllowedHosts(raw: string | undefined, defaultHosts: readonly strin
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry.length > 0);
   if (hosts.length === 0) {
-    throw new Error('SIMPLEFIN_ALLOWED_HOSTS must contain at least one host');
+    if (allowEmpty) {
+      return [];
+    }
+    throw new Error(`${envName} must contain at least one host`);
   }
   for (const host of hosts) {
     if (
@@ -155,7 +163,7 @@ function parseAllowedHosts(raw: string | undefined, defaultHosts: readonly strin
       host.includes('@') ||
       /\s/.test(host)
     ) {
-      throw new Error(`Invalid host in SIMPLEFIN_ALLOWED_HOSTS: ${host}`);
+      throw new Error(`Invalid host in ${envName}: ${host}`);
     }
   }
   return hosts;
@@ -283,6 +291,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowHttpWealth ? ['https', 'http'] : ['https'],
   );
 
+  const actualAllowHttp = parseBool(env.ACTUAL_ALLOW_HTTP, false, 'ACTUAL_ALLOW_HTTP');
+  const actualAllowedHosts = parseAllowedHosts(
+    env.ACTUAL_ALLOWED_HOSTS,
+    [],
+    'ACTUAL_ALLOWED_HOSTS',
+    true,
+  );
+
   const adminUsername =
     (env.ADMIN_USERNAME ?? '').trim() || (env.APP_ADMIN_USERNAME ?? '').trim() || null;
   const adminPassword = env.ADMIN_PASSWORD || env.APP_ADMIN_PASSWORD || null;
@@ -333,6 +349,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     snaptradeConsumerKey,
     snaptradeSyncIntervalSeconds,
     snaptradeBaseUrl,
+    actualAllowHttp,
+    actualAllowedHosts,
   };
 
   Object.defineProperty(config, inspect.custom, {

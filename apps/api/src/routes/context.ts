@@ -16,6 +16,7 @@ import { redactUrlCredentials } from '../crypto-secrets.js';
 import { Decimal, type DecimalValue } from '../decimal.js';
 import { maskPii, SlidingWindowRateLimiter } from '../security.js';
 import { TaxSummaryService } from '../tax-summary-service.js';
+import type { SpendsService } from '../spends/spends-service.js';
 
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
 export const MAX_MULTIPART_FIELD_BYTES = 4096;
@@ -33,6 +34,7 @@ export interface AppContext {
   wealthSyncService: WealthSyncServicePort;
   wealthAnalyticsService: WealthAnalyticsServicePort;
   wealthProjectionService?: WealthProjectionServicePort;
+  spendsService?: SpendsService;
   pdfCache: SafePdfCachePort;
   nextcloudClient: NextcloudClientPort;
   staticRoot: string;

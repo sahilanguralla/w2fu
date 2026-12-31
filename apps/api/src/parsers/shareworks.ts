@@ -61,7 +61,7 @@ const ACCT_NUMBER_LAST4_RE =
 const LAST4_RE = /(?:CS)?\*+(\d{4})/;
 const YEAR_RE = /\b(20\d{2})\b/;
 const SUMMARY_GRANT_ROW_RE =
-  /^(.+?)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+([A-Za-z][A-Za-z0-9_-]{3,})\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)/;
+  /^(.+?)\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s+([A-Za-z0-9][A-Za-z0-9_-]{2,})\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)(?:\s+([\d,]+(?:\.\d+)?))?(?:\s+\$?([\d,]+\.\d{2})(?:\s*USD)?)?/;
 
 const OPENING_SHARES_RE = /Opening\s+(?:Value|Balance|Shares)[^\n]*?(?<!\$)\b([\d,]+\.\d{3,4})\b/i;
 const CLOSING_SHARES_RE = /Closing\s+(?:Value|Balance|Shares)[^\n]*?(?<!\$)\b([\d,]+\.\d{3,4})\b/i;
@@ -692,25 +692,56 @@ export class ShareworksQuarterlyParser implements BaseParser {
       grantDate: string;
       granted: number;
       released: number;
+      unvestedStr: string;
+      unvestedDec: InstanceType<typeof Decimal>;
+      unvestedValueCents: number | null;
     }
     const grantsByDate = new Map<string, GrantSummaryEntry[]>();
+    const unvestedGrants: {
+      grant_label: string;
+      grant_date: string;
+      unvested_shares: string;
+      unvested_value_cents: number | null;
+    }[] = [];
     const page1Text = norm[0]?.[1] ?? '';
     for (const rawLine of page1Text.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
       const gm = SUMMARY_GRANT_ROW_RE.exec(line);
-      if (!gm || !gm[2] || !gm[3] || !gm[4] || !gm[5]) continue;
+      if (!gm || !gm[2] || !gm[3] || !gm[4] || !gm[5] || !gm[7]) continue;
       const grantDateIso = parseDdMonYyyy(gm[2]);
       if (!grantDateIso) continue;
+      const unvestedPair = toDecimalPair(gm[7]);
+      const unvestedDec = unvestedPair ? unvestedPair[0] : new Decimal(0);
+      const unvestedStr = unvestedPair ? unvestedPair[1] : '0';
+      let unvestedValueCents: number | null = null;
+      if (gm[9]) {
+        try {
+          unvestedValueCents = Math.abs(parseDollarsToCents(gm[9]));
+        } catch {
+          unvestedValueCents = null;
+        }
+      }
       const entry: GrantSummaryEntry = {
         grantNo: gm[3].trim(),
         grantDate: grantDateIso,
         granted: Number(gm[4].replaceAll(',', '')),
         released: Number(gm[5].replaceAll(',', '')),
+        unvestedStr,
+        unvestedDec,
+        unvestedValueCents,
       };
       const existing = grantsByDate.get(grantDateIso);
       if (existing) existing.push(entry);
       else grantsByDate.set(grantDateIso, [entry]);
+      if (unvestedDec.gt(0)) {
+        unvestedGrants.push({
+          grant_label: entry.grantNo,
+          grant_date: entry.grantDate,
+          unvested_shares: entry.unvestedStr,
+          unvested_value_cents: entry.unvestedValueCents,
+        });
+      }
     }
     for (const list of grantsByDate.values()) {
       list.sort(
@@ -978,6 +1009,8 @@ export class ShareworksQuarterlyParser implements BaseParser {
         period_end: periodEnd,
         total_taxes_cents: releases.reduce((acc, r) => acc + r.totalTaxesCents, 0),
         release_count: releases.length,
+        unvested_grants: unvestedGrants,
+        has_unvested_rsu_grants: unvestedGrants.length > 0,
       },
       warnings,
       arithmeticChecks,

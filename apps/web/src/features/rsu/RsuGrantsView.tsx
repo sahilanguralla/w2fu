@@ -1,5 +1,6 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
+import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import Alert from '@mui/material/Alert';
@@ -60,6 +61,7 @@ import {
   formatPercent,
   parseDollarsToCents,
 } from '../../shared/formatters';
+import ImportVestingPdfModal from './ImportVestingPdfModal';
 
 type ExtendedVest = RsuVestRecord & {
   tax_year?: number | null;
@@ -305,6 +307,7 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
   const [pullingGrantId, setPullingGrantId] = useState<number | null>(null);
   const [fetchingNewQuote, setFetchingNewQuote] = useState(false);
   const [fetchingEditQuoteId, setFetchingEditQuoteId] = useState<number | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const loadGrants = useCallback(async () => {
     setLoading(true);
@@ -867,6 +870,16 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
                 {filterByTaxYear ? `Showing ${activeTaxYearNum} Only` : 'Showing All Years'}
               </Button>
             ) : null}
+            <Button
+              type="button"
+              data-testid="import-shareworks-vesting-btn"
+              variant="outlined"
+              size="small"
+              startIcon={<CloudUploadIcon />}
+              onClick={() => setImportModalOpen(true)}
+            >
+              Import Shareworks PDF
+            </Button>
             <Button
               type="button"
               data-testid="refresh-rsu-prices"
@@ -1780,6 +1793,23 @@ export default function RsuGrantsView({ taxYear, ownerLabels, onDataChanged }: R
           })}
         </Stack>
       )}
+
+      <ImportVestingPdfModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        ownerLabels={ownerLabels}
+        onImported={async (res) => {
+          setImportModalOpen(false);
+          const skippedSuffix =
+            res.skipped_vested_count > 0
+              ? ` (${res.skipped_vested_count} existing vested row${res.skipped_vested_count === 1 ? '' : 's'} preserved)`
+              : '';
+          setNotice(
+            `Imported ${res.imported_vests_count} projected vest${res.imported_vests_count === 1 ? '' : 's'} across ${res.imported_grants_count} grant${res.imported_grants_count === 1 ? '' : 's'} (${res.total_unvested_shares} shares)${skippedSuffix}.`,
+          );
+          await notifyChanged();
+        }}
+      />
     </Stack>
   );
 }

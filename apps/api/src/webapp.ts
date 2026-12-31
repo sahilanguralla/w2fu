@@ -47,6 +47,7 @@ import {
 import { createDocumentsRouter } from './routes/documents.js';
 import { createRsuRouter } from './routes/rsu.js';
 import { createSettingsRouter } from './routes/settings.js';
+import { createSpendsRouter } from './routes/spends.js';
 import { createStaticRouter, SPA_ROUTE_PATTERNS } from './routes/static.js';
 import { createTaxRouter } from './routes/tax.js';
 import { createWealthRouter } from './routes/wealth.js';
@@ -60,6 +61,7 @@ import {
   validatePasswordPolicy,
 } from './security.js';
 import { StockPriceService } from './stock-price-service.js';
+import { SpendsService } from './spends/spends-service.js';
 import { SyncService } from './sync-service.js';
 import { TaxSummaryService } from './tax-summary-service.js';
 import { SimpleFinClient } from './wealth/simplefin-client.js';
@@ -122,6 +124,9 @@ const ROUTE_ALLOWED_METHODS: { pattern: RegExp; methods: ReadonlySet<string> }[]
   { pattern: /^\/api\/rsu\/prices$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/rsu\/prices\/refresh$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/rsu\/prices\/quote$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/rsu\/import-vesting-pdf\/preview$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/rsu\/import-vesting-pdf\/preview-document$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/rsu\/import-vesting-pdf\/confirm$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/withholding\/plan$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/wealth\/overview$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/wealth\/holdings$/, methods: new Set(['GET']) },
@@ -146,6 +151,16 @@ const ROUTE_ALLOWED_METHODS: { pattern: RegExp; methods: ReadonlySet<string> }[]
   { pattern: /^\/api\/wealth\/sync$/, methods: new Set(['POST']) },
   { pattern: /^\/api\/wealth\/sync\/status$/, methods: new Set(['GET']) },
   { pattern: /^\/api\/wealth\/projection$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/spends\/overview$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/spends\/transactions$/, methods: new Set(['GET']) },
+  { pattern: /^\/api\/spends\/transactions\/[^/]+\/category$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/spends\/categories$/, methods: new Set(['GET', 'POST']) },
+  { pattern: /^\/api\/spends\/rules$/, methods: new Set(['GET', 'POST']) },
+  { pattern: /^\/api\/spends\/rules\/[^/]+\/delete$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/spends\/recategorize$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/spends\/actual\/config$/, methods: new Set(['GET', 'POST']) },
+  { pattern: /^\/api\/spends\/actual\/sync$/, methods: new Set(['POST']) },
+  { pattern: /^\/api\/spends\/actual\/delete$/, methods: new Set(['POST']) },
   ...SPA_ROUTE_PATTERNS.map((pattern) => ({ pattern, methods: new Set(['GET']) })),
   { pattern: /^\/favicon\.ico$/, methods: new Set(['GET']) },
   { pattern: /^\/static\/.*$/, methods: new Set(['GET']) },
@@ -249,6 +264,7 @@ export interface CreateAppOptions {
   wealthSyncService?: WealthSyncServicePort;
   wealthAnalyticsService?: WealthAnalyticsServicePort;
   wealthProjectionService?: WealthProjectionServicePort;
+  spendsService?: SpendsService;
   logError?: (msg: string) => void;
 }
 
@@ -312,6 +328,16 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
         })
       : null;
 
+  const spendsService =
+    opts.spendsService ??
+    new SpendsService({
+      db: opts.db,
+      cacheDir: opts.config.cacheDir,
+      encryptionKey: opts.config.wealthEncryptionKey ?? null,
+      actualAllowHttp: opts.config.actualAllowHttp ?? false,
+      actualAllowedHosts: opts.config.actualAllowedHosts ?? [],
+    });
+
   const wealthSyncService =
     opts.wealthSyncService ??
     new WealthSyncService({
@@ -326,6 +352,9 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
       simplefinInitialLookbackDays: opts.config.simplefinInitialLookbackDays,
       simplefinIncrementalLookbackDays: opts.config.simplefinIncrementalLookbackDays,
       snaptradeSyncIntervalSeconds: opts.config.snaptradeSyncIntervalSeconds,
+      onTransactionsUpserted: async (txs) => {
+        await spendsService.categorizeTransactions(txs);
+      },
     });
   const wealthAnalyticsService =
     opts.wealthAnalyticsService ??
@@ -363,6 +392,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
     wealthSyncService,
     wealthAnalyticsService,
     wealthProjectionService,
+    spendsService,
     pdfCache: opts.pdfCache,
     nextcloudClient: opts.nextcloudClient,
     staticRoot: resolvedStaticRoot,
@@ -460,6 +490,7 @@ export function createApp(opts: CreateAppOptions): WebAppInstance {
   app.use(createSettingsRouter(ctx));
   app.use(createAutoFilingRouter(ctx));
   app.use(createWealthRouter(ctx));
+  app.use(createSpendsRouter(ctx));
   app.use(createStaticRouter(ctx));
 
   // 7. Method mismatch (405) & unknown route (404)

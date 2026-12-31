@@ -1436,6 +1436,11 @@ export interface WealthTransactionRecord {
   user_edited: boolean;
   tag: string;
   raw_metadata_json: Record<string, unknown>;
+  spend_category_id?: number | null;
+  spend_category_source?: SpendCategorySource;
+  spend_category_locked?: boolean;
+  normalized_payee?: string;
+  mcc_code?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1832,6 +1837,268 @@ export interface WealthProjectionResponse {
   expense_provenance: WealthProjectionExpenseProvenance;
   rsu_schedule_base: WealthProjectionRsuYearInput[];
   rsu_beyond_horizon_after_tax_cents: number;
+  rsu_unscheduled_simplefin_cents: number;
+  rsu_unscheduled_accounts: {
+    account_id: number;
+    account_label: string;
+    unvested_cents: number;
+  }[];
   points: WealthProjectionYearPoint[];
   has_cash_flow_deficit: boolean;
+}
+
+// --- RSU Vesting PDF Import ---
+export type RsuVestingImportSource = 'exact_pdf' | 'inferred_cadence' | 'llm_extracted';
+export type RsuVestingPdfFormat = 'vesting_schedule' | 'account_summary' | 'llm_extracted' | 'none';
+export type RsuVestingCadenceHint = 'monthly' | 'quarterly' | 'annual' | 'unknown';
+
+export interface RsuVestingPdfPreviewVest {
+  vest_date: string;
+  shares: string;
+}
+
+export interface RsuVestingPdfPreviewGrant {
+  grant_label: string;
+  grant_date: string | null;
+  owner: GrantOwnerRole;
+  ticker: string;
+  existing_grant_id: number | null;
+  unvested_shares: string;
+  implied_price_cents: number | null;
+  live_price_cents: number | null;
+  source: RsuVestingImportSource;
+  cadence_hint: RsuVestingCadenceHint;
+  vests: RsuVestingPdfPreviewVest[];
+}
+
+export interface RsuVestingPdfPreviewResponse {
+  filename: string;
+  format_detected: RsuVestingPdfFormat;
+  as_of_date: string;
+  grants: RsuVestingPdfPreviewGrant[];
+  warnings: string[];
+}
+
+export interface RsuVestingPdfConfirmGrantInput {
+  grant_label: string;
+  grant_date?: string | null;
+  owner: GrantOwnerRole;
+  ticker?: string;
+  assumed_share_price_cents?: number | null;
+  replace_projected?: boolean;
+  vests: RsuVestingPdfPreviewVest[];
+}
+
+export interface RsuVestingPdfConfirmRequest {
+  grants: RsuVestingPdfConfirmGrantInput[];
+  replace_projected?: boolean;
+}
+
+export interface RsuVestingPdfConfirmResponse {
+  imported_grants_count: number;
+  imported_vests_count: number;
+  skipped_vested_count: number;
+  total_unvested_shares: string;
+}
+
+// --- Spends & Actual Budget Rules ---
+export type SpendPeriod = '1M' | '3M' | 'YTD' | '1Y';
+export type SpendCategorySource =
+  'none' | 'manual' | 'custom_rule' | 'actual_rule' | 'mcc' | 'keyword';
+export type SpendCategoryOrigin = 'builtin' | 'actual' | 'custom';
+export type SpendRuleSource = 'custom' | 'actual';
+export type SpendRuleStage = 'pre' | 'main' | 'post';
+export type SpendRuleConditionsOp = 'and' | 'or';
+export type ActualBudgetConnectionStatus = 'active' | 'error' | 'disabled';
+
+export interface SpendRuleCondition {
+  field: string;
+  op: string;
+  value: unknown;
+  options?: Record<string, unknown>;
+}
+
+export interface SpendRuleAction {
+  op: string;
+  field?: string;
+  value?: unknown;
+  options?: Record<string, unknown>;
+}
+
+export interface ActualBudgetConnectionRecord {
+  id: number;
+  label: string;
+  server_url: string;
+  budget_sync_id: string;
+  has_encryption_password: boolean;
+  status: ActualBudgetConnectionStatus;
+  last_synced_at: string | null;
+  last_error: string | null;
+  categories_synced_count: number;
+  rules_synced_count: number;
+  payees_synced_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpendCategoryRecord {
+  id: number;
+  connection_id: number | null;
+  name: string;
+  group_name: string;
+  color: string;
+  source: SpendCategoryOrigin;
+  external_id: string | null;
+  is_income: boolean;
+  is_hidden: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActualBudgetPayeeRecord {
+  id: number;
+  connection_id: number;
+  external_id: string;
+  name: string;
+  transfer_acct: string | null;
+  updated_at: string;
+}
+
+export interface SpendCategorizationRuleRecord {
+  id: number;
+  connection_id: number | null;
+  source: SpendRuleSource;
+  external_id: string | null;
+  stage: SpendRuleStage;
+  conditions_op: SpendRuleConditionsOp;
+  conditions_json: SpendRuleCondition[];
+  actions_json: SpendRuleAction[];
+  target_category_id: number | null;
+  target_category_name?: string | null;
+  priority: number;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpendCategoryBreakdownItem {
+  category_id: number | null;
+  name: string;
+  group_name: string;
+  color: string;
+  source: SpendCategoryOrigin | 'uncategorized';
+  total_cents: number;
+  pct: number;
+  tx_count: number;
+}
+
+export interface SpendMonthlyTrendSlice {
+  category_id: number | null;
+  name: string;
+  color: string;
+  total_cents: number;
+}
+
+export interface SpendMonthlyTrendPoint {
+  month: string;
+  label: string;
+  total_cents: number;
+  slices: SpendMonthlyTrendSlice[];
+}
+
+export interface SpendOverviewResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  period: SpendPeriod;
+  as_of_date: string;
+  window_start: string;
+  window_end: string;
+  gross_spend_cents: number;
+  refund_offset_cents: number;
+  total_spend_cents: number;
+  prior_period_spend_cents: number;
+  delta_pct: number | null;
+  monthly_avg_cents: number;
+  observed_days: number;
+  transaction_count: number;
+  categorized_count: number;
+  uncategorized_count: number;
+  coverage_pct: number;
+  excluded_count: number;
+  top_category: SpendCategoryBreakdownItem | null;
+  by_category: SpendCategoryBreakdownItem[];
+  monthly_trend: SpendMonthlyTrendPoint[];
+  actual_connection: ActualBudgetConnectionRecord | null;
+}
+
+export interface SpendTransactionItem extends WealthTransactionItem {
+  spend_category_id: number | null;
+  spend_category_source: SpendCategorySource;
+  spend_category_locked: boolean;
+  normalized_payee: string;
+  mcc_code: string;
+  category_name: string | null;
+  category_group_name: string | null;
+  category_color: string | null;
+  category_source: SpendCategoryOrigin | null;
+  effective_amount_cents: number;
+}
+
+export interface SpendTransactionsResponse {
+  owner: WealthOwnerScope;
+  include_half_joint: boolean;
+  period: SpendPeriod;
+  as_of_date: string;
+  category_id: number | 'uncategorized' | null;
+  total_count: number;
+  limit: number;
+  offset: number;
+  transactions: SpendTransactionItem[];
+}
+
+export interface SpendCategoryUpdateResponse {
+  transaction: SpendTransactionItem;
+  rule_created: SpendCategorizationRuleRecord | null;
+  rule_applied_count: number;
+}
+
+export interface SpendCategoriesResponse {
+  categories: SpendCategoryRecord[];
+}
+
+export interface SpendRulesResponse {
+  actual_connection: ActualBudgetConnectionRecord | null;
+  categories: SpendCategoryRecord[];
+  actual_rules: SpendCategorizationRuleRecord[];
+  custom_rules: SpendCategorizationRuleRecord[];
+}
+
+export interface SpendRecategorizeResponse {
+  evaluated_count: number;
+  updated_count: number;
+  locked_skipped_count: number;
+  counts_by_source: Record<SpendCategorySource, number>;
+}
+
+export interface ActualBudgetConfigResponse {
+  encryption_key_configured: boolean;
+  allow_http: boolean;
+  allowed_hosts: string[];
+  connection: ActualBudgetConnectionRecord | null;
+}
+
+export interface ActualBudgetSyncResponse {
+  connection: ActualBudgetConnectionRecord;
+  categories_synced: number;
+  payees_synced: number;
+  rules_synced: number;
+  promoted_locked_categories_count: number;
+  recategorized: SpendRecategorizeResponse;
+}
+
+export interface ActualBudgetDeleteResponse {
+  deleted: boolean;
+  promoted_locked_categories_count: number;
+  recategorized: SpendRecategorizeResponse;
 }

@@ -1254,6 +1254,157 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     },
     '/api/auto-filing/preview': { previews: [] },
     '/api/auto-filing/history': { moves: [] },
+    '/api/spends/overview': {
+      owner: 'overall',
+      include_half_joint: false,
+      period: '3M',
+      window_start: '2026-10-01',
+      window_end: '2026-12-31',
+      observed_days: 92,
+      gross_spend_cents: 1842000,
+      refund_offset_cents: 0,
+      total_spend_cents: 1842000,
+      prior_period_spend_cents: 1920000,
+      delta_pct: -4.1,
+      monthly_avg_cents: 609400,
+      transaction_count: 24,
+      categorized_count: 22,
+      uncategorized_count: 2,
+      coverage_pct: 91.7,
+      excluded_count: 3,
+      top_category: {
+        category_id: 1,
+        name: 'Groceries',
+        group_name: 'Everyday',
+        color: '#0f766e',
+        total_cents: 942000,
+        pct: 51.1,
+        tx_count: 14,
+      },
+      by_category: [
+        {
+          category_id: 1,
+          name: 'Groceries',
+          group_name: 'Everyday',
+          color: '#0f766e',
+          total_cents: 942000,
+          pct: 51.1,
+          tx_count: 14,
+        },
+        {
+          category_id: 2,
+          name: 'Dining & Coffee',
+          group_name: 'Everyday',
+          color: '#0369a1',
+          total_cents: 650000,
+          pct: 35.3,
+          tx_count: 8,
+        },
+        {
+          category_id: null,
+          name: 'Uncategorized',
+          group_name: 'Needs Review',
+          color: '#b45309',
+          total_cents: 250000,
+          pct: 13.6,
+          tx_count: 2,
+        },
+      ],
+      monthly_trend: [
+        {
+          month: '2026-10',
+          label: 'Oct',
+          total_cents: 600000,
+          slices: [
+            { category_id: 1, name: 'Groceries', color: '#0f766e', total_cents: 350000 },
+            { category_id: 2, name: 'Dining & Coffee', color: '#0369a1', total_cents: 250000 },
+          ],
+        },
+        {
+          month: '2026-11',
+          label: 'Nov',
+          total_cents: 620000,
+          slices: [
+            { category_id: 1, name: 'Groceries', color: '#0f766e', total_cents: 320000 },
+            { category_id: 2, name: 'Dining & Coffee', color: '#0369a1', total_cents: 300000 },
+          ],
+        },
+      ],
+      actual_connection: null,
+    },
+    '/api/spends/categories': {
+      categories: [
+        {
+          id: 1,
+          connection_id: null,
+          name: 'Groceries',
+          group_name: 'Everyday',
+          color: '#0f766e',
+          source: 'builtin',
+          external_id: null,
+          is_income: false,
+          is_hidden: false,
+          sort_order: 1,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 2,
+          connection_id: null,
+          name: 'Dining & Coffee',
+          group_name: 'Everyday',
+          color: '#0369a1',
+          source: 'builtin',
+          external_id: null,
+          is_income: false,
+          is_hidden: false,
+          sort_order: 2,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    },
+    '/api/spends/transactions': {
+      owner: 'overall',
+      include_half_joint: false,
+      period: '3M',
+      total_count: 1,
+      limit: 50,
+      offset: 0,
+      transactions: [
+        {
+          id: 501,
+          account_id: 1,
+          account_label: 'Chase Sapphire Reserve',
+          account_owner: 'joint',
+          posted_date: '2026-12-20',
+          amount_cents: -14250,
+          spend_cents: 14250,
+          currency: 'USD',
+          payee: 'TRADER JOES #142',
+          normalized_payee: "Trader Joe's",
+          description: 'TRADER JOES #142 SAN FRANCISCO CA',
+          mcc_code: '5411',
+          spend_category_id: 1,
+          spend_category_name: 'Groceries',
+          spend_category_group: 'Everyday',
+          spend_category_color: '#0f766e',
+          spend_category_source: 'mcc',
+          spend_category_locked: false,
+        },
+      ],
+    },
+    '/api/spends/rules': {
+      actual_rules: [],
+      custom_rules: [],
+      actual_connection: null,
+    },
+    '/api/spends/actual/config': {
+      connection: null,
+      encryption_key_configured: true,
+      allow_http: false,
+      allowed_hosts: [],
+    },
   };
 
   const recordedApiCalls: string[] = [];
@@ -1266,6 +1417,8 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
 
     if (
       path === '/' ||
+      path.startsWith('/taxes') ||
+      path.startsWith('/spends') ||
       path.startsWith('/overview') ||
       path.startsWith('/wealth') ||
       path.startsWith('/documents') ||
@@ -1466,6 +1619,12 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
         title: document.querySelector('.topbar-title')?.textContent || '',
         brandIconViewBox: document.querySelector('[data-testid="brand-icon"]')?.getAttribute('viewBox') || '',
         tabs: document.querySelectorAll('.nav-tab').length,
+        hasWorkspacePills:
+          Boolean(document.querySelector('[data-testid="workspace-pill-taxes"]')) &&
+          Boolean(document.querySelector('[data-testid="workspace-pill-wealth"]')) &&
+          Boolean(document.querySelector('[data-testid="workspace-pill-spends"]')),
+        hasHeaderSettingsBtn: Boolean(document.querySelector('[data-testid="header-settings-btn"]')),
+        hasUserMenuBtn: Boolean(document.querySelector('[data-testid="header-user-menu-btn"]')),
         rootLen: (document.querySelector('#root')?.textContent || '').trim().length,
         summaryLoaded: Boolean(document.querySelector('.review-callout')) && document.querySelectorAll('.coverage-progress[role="progressbar"]').length > 0,
       }))()`,
@@ -1477,6 +1636,9 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
             title?: string;
             brandIconViewBox?: string;
             tabs?: number;
+            hasWorkspacePills?: boolean;
+            hasHeaderSettingsBtn?: boolean;
+            hasUserMenuBtn?: boolean;
             rootLen?: number;
             summaryLoaded?: boolean;
           };
@@ -1487,7 +1649,10 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
       val &&
       val.title === 'w2fu' &&
       val.brandIconViewBox === '0 0 64 64' &&
-      val.tabs === 6 &&
+      val.tabs === 4 &&
+      val.hasWorkspacePills &&
+      val.hasHeaderSettingsBtn &&
+      val.hasUserMenuBtn &&
       (val.rootLen ?? 0) > 50 &&
       val.summaryLoaded
     ) {
@@ -1554,8 +1719,8 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
   });
   assert.equal(
     (routeInitCheck.result as { value?: string })?.value,
-    '/overview/summary',
-    'Initial Overview route should normalize to /overview/summary',
+    '/taxes/overview/summary',
+    'Initial Overview route should normalize to /taxes/overview/summary',
   );
 
   // Verify Earner Breakdown panel supports switching Both / Primary / Spouse
@@ -2037,10 +2202,13 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     'Switching to Full Accounting Table should render .quarterly-mode-card',
   );
 
-  // Task 3: Streamlined topbar, conditional PII warning button, Documents slim sync bar
+  // Task 3: Option 1C header pills + Taxes in-page sub-tabs, conditional PII warning button, Documents slim sync bar
   const topbarInit = await cdp.call('Runtime.evaluate', {
     expression: `(() => ({
       tabLabels: Array.from(document.querySelectorAll('.nav-tab')).map((el) => (el.textContent || '').trim()),
+      taxesPillSelected: document.querySelector('[data-testid="workspace-pill-taxes"]')?.getAttribute('aria-pressed') === 'true',
+      hasTaxesSubnavCard: Boolean(document.querySelector('[data-testid="taxes-subnav-card"]')),
+      hasYearInAppBar: Boolean(document.querySelector('header [data-testid="topbar-year-select"]')),
       hasPiiWarningInitially: Boolean(document.querySelector('.pii-warning-btn')),
       hasPermanentPiiBadge: (document.querySelector('.topbar-actions')?.textContent || '').includes('PII Masked'),
     }))()`,
@@ -2050,6 +2218,9 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     topbarInit.result as {
       value?: {
         tabLabels?: string[];
+        taxesPillSelected?: boolean;
+        hasTaxesSubnavCard?: boolean;
+        hasYearInAppBar?: boolean;
         hasPiiWarningInitially?: boolean;
         hasPermanentPiiBadge?: boolean;
       };
@@ -2065,13 +2236,26 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     false,
     'Permanent PII Masked badge should be removed from topbar',
   );
-  assert.equal(topbarVal?.tabLabels?.[0], 'Overview', 'First tab should be labeled Overview');
-  assert.equal(topbarVal?.tabLabels?.[1], 'Wealth', 'Second tab should be labeled Wealth');
-  assert.equal(topbarVal?.tabLabels?.[5], 'Settings', 'Sixth tab should be labeled Settings');
+  assert.equal(topbarVal?.taxesPillSelected, true, 'Taxes workspace pill should be active');
+  assert.equal(
+    topbarVal?.hasTaxesSubnavCard,
+    true,
+    'Taxes workspace should render in-page sub-tab and action card',
+  );
+  assert.equal(
+    topbarVal?.hasYearInAppBar,
+    false,
+    'Global AppBar must not contain tax-year selector',
+  );
+  assert.deepEqual(
+    topbarVal?.tabLabels,
+    ['Overview', 'Documents', 'RSU Grants', 'Withholding Planner'],
+    'Taxes sub-tab card should render the 4 tax sections',
+  );
 
   // Open Documents tab: slim sync bar, grouped series list, owner filter, Aggregated Overview, missing-period ignore, sub-list -> PdfInspector, archive & delete confirmation dialog
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[2].click()`,
+    expression: `document.querySelector('[data-testid="tax-subtab-documents"]')?.click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 250));
   const docsCheck = await cdp.call('Runtime.evaluate', {
@@ -2296,7 +2480,7 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
   });
   await new Promise((resolve) => setTimeout(resolve, 120));
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[0].click()`,
+    expression: `document.querySelector('[data-testid="tax-subtab-overview"]')?.click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 120));
   const piiActiveCheck = await cdp.call('Runtime.evaluate', {
@@ -2326,7 +2510,7 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
 
   // Task 4: RSU Grants collapsible Add Vest & Withholding Planner 2-column split + disclosures
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[3].click()`,
+    expression: `document.querySelector('[data-testid="tax-subtab-rsu"]')?.click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 200));
   const rsuCheck = await cdp.call('Runtime.evaluate', {
@@ -2378,7 +2562,7 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
   );
 
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[4].click()`,
+    expression: `document.querySelector('[data-testid="tax-subtab-planner"]')?.click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 220));
   const plannerCheck = await cdp.call('Runtime.evaluate', {
@@ -2442,13 +2626,16 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     'Selecting Compare Both should auto-open Detailed Jurisdiction Breakdown',
   );
 
-  // Task 5: Settings 5-section left nav (no All Sections) & Custom State disclosure
+  // Task 5: Settings via header button (zero tax chrome) & 6-section left nav
   await cdp.call('Runtime.evaluate', {
-    expression: `document.querySelectorAll('.nav-tab')[5].click()`,
+    expression: `document.querySelector('[data-testid="header-settings-btn"]')?.click()`,
   });
   await new Promise((resolve) => setTimeout(resolve, 250));
   const settingsCheck = await cdp.call('Runtime.evaluate', {
     expression: `(() => ({
+      pathname: window.location.pathname,
+      hasTaxesSubnavCard: Boolean(document.querySelector('[data-testid="taxes-subnav-card"]')),
+      hasYearSelect: Boolean(document.querySelector('[data-testid="topbar-year-select"]')),
       navItems: Array.from(document.querySelectorAll('.settings-nav .settings-nav-item')).map((el) => (el.textContent || '').trim()),
       hasAllSections: (document.querySelector('#root')?.textContent || '').includes('All Sections'),
       customStateClosed: document.querySelector('[data-testid="custom-state-disclosure"] [aria-expanded]')?.getAttribute('aria-expanded') === 'false',
@@ -2457,9 +2644,30 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
   });
   const settingsVal = (
     settingsCheck.result as {
-      value?: { navItems?: string[]; hasAllSections?: boolean; customStateClosed?: boolean };
+      value?: {
+        pathname?: string;
+        hasTaxesSubnavCard?: boolean;
+        hasYearSelect?: boolean;
+        navItems?: string[];
+        hasAllSections?: boolean;
+        customStateClosed?: boolean;
+      };
     }
   )?.value;
+  assert.ok(
+    (settingsVal?.pathname || '').startsWith('/settings/'),
+    `Expected /settings/* path, got: ${settingsVal?.pathname}`,
+  );
+  assert.equal(
+    settingsVal?.hasTaxesSubnavCard,
+    false,
+    'Settings page must not render Taxes sub-tab card',
+  );
+  assert.equal(
+    settingsVal?.hasYearSelect,
+    false,
+    'Settings page must not render tax-year selector',
+  );
   assert.equal(
     settingsVal?.navItems?.length,
     6,
@@ -2569,7 +2777,86 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
     );
   }
 
-  for (let idx = 0; idx < 6; idx += 1) {
+  // Verify Option 1C top-level workspace switching: Wealth, Spends, back to Taxes (remembers Planner sub-tab), and User menu
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="workspace-pill-wealth"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  const wealthSwitchCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      pathname: window.location.pathname,
+      hasTaxesSubnavCard: Boolean(document.querySelector('[data-testid="taxes-subnav-card"]')),
+      hasYearSelect: Boolean(document.querySelector('[data-testid="topbar-year-select"]')),
+      rootLen: (document.querySelector('#root')?.textContent || '').trim().length,
+    }))()`,
+    returnByValue: true,
+  });
+  const wealthSwitchVal = (
+    wealthSwitchCheck.result as {
+      value?: {
+        pathname?: string;
+        hasTaxesSubnavCard?: boolean;
+        hasYearSelect?: boolean;
+        rootLen?: number;
+      };
+    }
+  )?.value;
+  assert.equal(wealthSwitchVal?.pathname, '/wealth');
+  assert.equal(wealthSwitchVal?.hasTaxesSubnavCard, false, 'Wealth must not render tax sub-tabs');
+  assert.equal(wealthSwitchVal?.hasYearSelect, false, 'Wealth must not render tax year select');
+  assert.ok((wealthSwitchVal?.rootLen ?? 0) > 50, 'Wealth view rendered empty');
+
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="workspace-pill-spends"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const spendsSwitchCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      pathname: window.location.pathname,
+      hasSpendsView: Boolean(document.querySelector('[data-testid="spends-view"]')),
+      hasTaxesSubnavCard: Boolean(document.querySelector('[data-testid="taxes-subnav-card"]')),
+      hasYearSelect: Boolean(document.querySelector('[data-testid="topbar-year-select"]')),
+    }))()`,
+    returnByValue: true,
+  });
+  const spendsSwitchVal = (
+    spendsSwitchCheck.result as {
+      value?: {
+        pathname?: string;
+        hasSpendsView?: boolean;
+        hasTaxesSubnavCard?: boolean;
+        hasYearSelect?: boolean;
+      };
+    }
+  )?.value;
+  assert.equal(spendsSwitchVal?.pathname, '/spends');
+  assert.equal(spendsSwitchVal?.hasSpendsView, true, 'Spends workspace must render SpendsView');
+  assert.equal(spendsSwitchVal?.hasTaxesSubnavCard, false, 'Spends must not render tax sub-tabs');
+  assert.equal(spendsSwitchVal?.hasYearSelect, false, 'Spends must not render tax year select');
+
+  // Switch back to Taxes -> should remember Withholding Planner (/taxes/planner) and show 4 tax sub-tabs
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="workspace-pill-taxes"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const taxesReturnCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => ({
+      pathname: window.location.pathname,
+      tabsCount: document.querySelectorAll('.nav-tab').length,
+    }))()`,
+    returnByValue: true,
+  });
+  const taxesReturnVal = (
+    taxesReturnCheck.result as { value?: { pathname?: string; tabsCount?: number } }
+  )?.value;
+  assert.equal(
+    taxesReturnVal?.pathname,
+    '/taxes/planner',
+    'Returning to Taxes pill should restore last active Taxes sub-tab',
+  );
+  assert.equal(taxesReturnVal?.tabsCount, 4, 'Taxes workspace should render 4 .nav-tab sub-tabs');
+
+  for (let idx = 0; idx < 4; idx += 1) {
     await cdp.call('Runtime.evaluate', {
       expression: `document.querySelectorAll('.nav-tab')[${idx}].click()`,
     });
@@ -2579,8 +2866,27 @@ test('production ui.js renders authenticated shell and all 6 tabs with zero unca
       returnByValue: true,
     });
     const checkVal = (checkRes.result as { value?: number } | undefined)?.value ?? 0;
-    assert.ok(checkVal > 50, `Tab ${idx} rendered empty root`);
+    assert.ok(checkVal > 50, `Tax sub-tab ${idx} rendered empty root`);
   }
+
+  // Verify User menu opens and shows username + Sign Out
+  await cdp.call('Runtime.evaluate', {
+    expression: `document.querySelector('[data-testid="header-user-menu-btn"]')?.click()`,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const userMenuCheck = await cdp.call('Runtime.evaluate', {
+    expression: `(() => {
+      const text = document.querySelector('#header-user-menu')?.textContent || '';
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return text;
+    })()`,
+    returnByValue: true,
+  });
+  const userMenuText = String((userMenuCheck.result as { value?: string })?.value ?? '');
+  assert.ok(
+    userMenuText.includes('Signed in as demo') && userMenuText.includes('Sign Out'),
+    `Expected user menu to show Signed in as demo and Sign Out, got: ${userMenuText}`,
+  );
 
   const cspCheck = await cdp.call('Runtime.evaluate', {
     expression: `window.__w2fuCspViolations || []`,

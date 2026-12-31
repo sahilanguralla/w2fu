@@ -83,6 +83,8 @@ export interface AppConfig {
   readonly snaptradeConsumerKey?: string | null;
   readonly snaptradeSyncIntervalSeconds?: number;
   readonly snaptradeBaseUrl?: string;
+  readonly actualAllowHttp?: boolean;
+  readonly actualAllowedHosts?: string[];
 }
 
 export interface StockPriceServicePort {

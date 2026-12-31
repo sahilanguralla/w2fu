@@ -2,6 +2,7 @@ import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
+import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DownloadIcon from '@mui/icons-material/Download';
@@ -62,6 +63,7 @@ import {
   getReconciliationBadge,
 } from '../../shared/formatters';
 import { formatDocumentStatusBadge } from './document-list-helpers';
+import ImportVestingPdfModal from '../rsu/ImportVestingPdfModal';
 
 const OWNER_LABELS: Record<string, string> = {
   user: 'Primary',
@@ -135,6 +137,7 @@ export default function PdfInspector({
   const [parsingMode, setParsingMode] = useState<ParsingMode>(null);
   const [confirmingItemId, setConfirmingItemId] = useState<number | null>(null);
   const [parseNotice, setParseNotice] = useState<ParseNotice | null>(null);
+  const [importRsuModalOpen, setImportRsuModalOpen] = useState(false);
 
   const doc = detail?.document || null;
   const pages = Array.isArray(detail?.pages) ? detail.pages : [];
@@ -323,6 +326,7 @@ export default function PdfInspector({
     doc.parse_metadata_json && typeof doc.parse_metadata_json === 'object'
       ? doc.parse_metadata_json
       : {};
+  const hasUnvestedRsuGrants = parseMeta.has_unvested_rsu_grants === true;
   const persistedErrorWarnings = (
     Array.isArray(parseMeta.warnings) ? parseMeta.warnings : []
   ).filter(
@@ -425,6 +429,19 @@ export default function PdfInspector({
         </Box>
 
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          {hasUnvestedRsuGrants ? (
+            <Button
+              size="small"
+              variant="outlined"
+              color="primary"
+              startIcon={<CloudUploadIcon />}
+              onClick={() => setImportRsuModalOpen(true)}
+              disabled={loading}
+              data-testid="inspector-import-rsu-schedule-btn"
+            >
+              Import Unvested Schedule
+            </Button>
+          ) : null}
           <Button
             size="small"
             variant="outlined"
@@ -1020,6 +1037,22 @@ export default function PdfInspector({
           </Box>
         </Stack>
       )}
+
+      <ImportVestingPdfModal
+        open={importRsuModalOpen}
+        onClose={() => setImportRsuModalOpen(false)}
+        initialDocumentId={importRsuModalOpen ? doc.id : null}
+        onImported={async (res) => {
+          setImportRsuModalOpen(false);
+          setParseNotice({
+            type: 'success',
+            text: `Imported ${res.imported_vests_count} projected RSU vest${res.imported_vests_count === 1 ? '' : 's'} across ${res.imported_grants_count} grant${res.imported_grants_count === 1 ? '' : 's'} (${res.total_unvested_shares} shares).`,
+          });
+          if (onParsed) {
+            await onParsed();
+          }
+        }}
+      />
     </Paper>
   );
 }
