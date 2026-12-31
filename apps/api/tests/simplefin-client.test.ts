@@ -585,4 +585,142 @@ describe('SimpleFinClient.fetchAccounts', () => {
     assert.equal(parsed.searchParams.has('start-date'), false);
     assert.equal(parsed.searchParams.has('pending'), false);
   });
+
+  it('follows same-origin HTTP 307 temporary redirects on fetchAccounts (relative and absolute) while preserving Basic Auth', async () => {
+    const calls: { url: string; auth: string | null }[] = [];
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      redirectDelayMs: 0,
+      fetchFn: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({ url: String(input), auth: headers.get('authorization') });
+        if (calls.length === 1) {
+          return new Response(
+            JSON.stringify({
+              errlist: [],
+              accounts: [],
+              'x-api-message': ['Response not ready yet.'],
+            }),
+            {
+              status: 307,
+              headers: {
+                location: '/simplefin/accounts?start-date=1700000000&pending=1',
+                'retry-after': '0',
+              },
+            },
+          );
+        }
+        if (calls.length === 2) {
+          return new Response(null, {
+            status: 307,
+            headers: {
+              location: 'https://bridge.simplefin.org/simplefin/accounts?version=2',
+            },
+          });
+        }
+        return makeJsonResponse({
+          errors: [],
+          accounts: [
+            {
+              org: { name: 'Shareworks' },
+              id: 'SW-1',
+              name: 'Equity Plan',
+              currency: 'USD',
+              balance: '1000.00',
+            },
+          ],
+        });
+      },
+    });
+
+    const result = await client.fetchAccounts('https://u:p@bridge.simplefin.org/simplefin', {
+      startDateUnix: 1700000000,
+    });
+    assert.equal(calls.length, 3);
+    const expectedAuth = `Basic ${Buffer.from('u:p', 'utf8').toString('base64')}`;
+    assert.equal(calls[0]!.auth, expectedAuth);
+    assert.equal(
+      calls[1]!.url,
+      'https://bridge.simplefin.org/simplefin/accounts?start-date=1700000000&pending=1',
+    );
+    assert.equal(calls[1]!.auth, expectedAuth);
+    assert.equal(calls[2]!.url, 'https://bridge.simplefin.org/simplefin/accounts?version=2');
+    assert.equal(calls[2]!.auth, expectedAuth);
+    assert.equal(result.accounts.length, 1);
+    assert.equal(result.accounts[0]!.balanceCents, 100_000);
+  });
+
+  it('rejects cross-origin, private-IP, userinfo, or missing-Location HTTP 307 redirects without following them', async () => {
+    const badLocations: (string | null)[] = [
+      null,
+      'https://evil.example.com/steal-auth',
+      'https://beta-bridge.simplefin.org/simplefin/accounts',
+      'http://bridge.simplefin.org/simplefin/accounts',
+      'https://169.254.169.254/latest/meta-data',
+      'https://attacker:pw@bridge.simplefin.org/simplefin/accounts',
+    ];
+
+    for (const loc of badLocations) {
+      let fetchCount = 0;
+      const client = new SimpleFinClient({
+        allowedHosts: ['bridge.simplefin.org', 'beta-bridge.simplefin.org'],
+        redirectDelayMs: 0,
+        fetchFn: async () => {
+          fetchCount += 1;
+          const headers: Record<string, string> = loc ? { location: loc } : {};
+          return new Response(null, { status: 307, headers });
+        },
+      });
+
+      const err = await client
+        .fetchAccounts('https://user:secretpass@bridge.simplefin.org/simplefin')
+        .catch((e: unknown) => e);
+      assert.ok(
+        err instanceof SimpleFinUpstreamError && !(err instanceof SimpleFinTimeoutError),
+        `Expected non-timeout SimpleFinUpstreamError for Location=${String(loc)}, got ${String(err)}`,
+      );
+      assert.equal(fetchCount, 1, `Must not follow unsafe 307 Location=${String(loc)}`);
+    }
+  });
+
+  it('still rejects HTTP 307 redirects on claimSetupToken (POST)', async () => {
+    let fetchCount = 0;
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      redirectDelayMs: 0,
+      fetchFn: async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://bridge.simplefin.org/simplefin/claim/OTHER' },
+        });
+      },
+    });
+
+    const token = encodeSetupToken('https://bridge.simplefin.org/simplefin/claim/ABC');
+    await assert.rejects(() => client.claimSetupToken(token), SimpleFinUpstreamError);
+    assert.equal(fetchCount, 1);
+  });
+
+  it('raises SimpleFinTimeoutError when HTTP 307 temporary redirects exceed maxTemporaryRedirects', async () => {
+    let fetchCount = 0;
+    const client = new SimpleFinClient({
+      allowedHosts: ['bridge.simplefin.org'],
+      maxTemporaryRedirects: 2,
+      redirectDelayMs: 0,
+      fetchFn: async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 307,
+          headers: { location: '/simplefin/accounts' },
+        });
+      },
+    });
+
+    const err = await client
+      .fetchAccounts('https://u:p@bridge.simplefin.org/simplefin')
+      .catch((e: unknown) => e);
+    assert.ok(err instanceof SimpleFinTimeoutError);
+    assert.equal(fetchCount, 3); // initial + 2 hops
+  });
 });

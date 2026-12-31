@@ -4,6 +4,9 @@ import { Decimal, HUNDRED, roundCents } from '../decimal.js';
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_TEMPORARY_REDIRECTS = 6;
+const DEFAULT_REDIRECT_DELAY_MS = 1_000;
+const MAX_RETRY_AFTER_MS = 10_000;
 const ERROR_BODY_PREVIEW_BYTES = 4096;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 // eslint-disable-next-line no-control-regex
@@ -93,6 +96,8 @@ export interface SimpleFinClientOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  maxTemporaryRedirects?: number;
+  redirectDelayMs?: number;
 }
 
 interface SecretRedactionHints {
@@ -130,6 +135,31 @@ function sanitizeErrorText(text: string, hints?: SecretRedactionHints): string {
   }
 
   return cleaned.slice(0, 400);
+}
+
+function parseRetryAfterMs(headerValue: string | null, fallbackMs: number): number {
+  if (!headerValue) {
+    return fallbackMs;
+  }
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(secs * 1000, MAX_RETRY_AFTER_MS);
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = Math.max(0, dateMs - Date.now());
+    return Math.min(delta, MAX_RETRY_AFTER_MS);
+  }
+  return fallbackMs;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function parseFiniteDecimal(rawAmount: unknown, fieldName: string): InstanceType<typeof Decimal> {
@@ -622,6 +652,10 @@ export class SimpleFinClient {
 
   private readonly maxResponseBytes: number;
 
+  private readonly maxTemporaryRedirects: number;
+
+  private readonly redirectDelayMs: number;
+
   constructor(opts: SimpleFinClientOptions) {
     if (!Array.isArray(opts.allowedHosts) || opts.allowedHosts.length === 0) {
       throw new SimpleFinValidationError('allowedHosts must contain at least one host');
@@ -661,6 +695,32 @@ export class SimpleFinClient {
       throw new SimpleFinValidationError('maxResponseBytes must be a positive safe integer');
     }
     this.maxResponseBytes = maxBytes;
+
+    const maxRedirects = opts.maxTemporaryRedirects ?? DEFAULT_MAX_TEMPORARY_REDIRECTS;
+    if (
+      typeof maxRedirects !== 'number' ||
+      !Number.isSafeInteger(maxRedirects) ||
+      maxRedirects < 0 ||
+      maxRedirects > 20
+    ) {
+      throw new SimpleFinValidationError(
+        'maxTemporaryRedirects must be an integer between 0 and 20',
+      );
+    }
+    this.maxTemporaryRedirects = maxRedirects;
+
+    const redirectDelay = opts.redirectDelayMs ?? DEFAULT_REDIRECT_DELAY_MS;
+    if (
+      typeof redirectDelay !== 'number' ||
+      !Number.isFinite(redirectDelay) ||
+      redirectDelay < 0 ||
+      redirectDelay > MAX_RETRY_AFTER_MS
+    ) {
+      throw new SimpleFinValidationError(
+        `redirectDelayMs must be between 0 and ${MAX_RETRY_AFTER_MS}`,
+      );
+    }
+    this.redirectDelayMs = redirectDelay;
   }
 
   private validateAndParseUrl(
@@ -747,57 +807,140 @@ export class SimpleFinClient {
     return parsed;
   }
 
+  private resolveSafeSameOriginRedirect(
+    locationHeader: string | null,
+    currentUrl: URL,
+    initialOrigin: string,
+  ): URL {
+    if (!locationHeader || CONTROL_CHAR_RE.test(locationHeader)) {
+      throw new SimpleFinUpstreamError(
+        'SimpleFIN request received HTTP 307 redirect without a valid Location header',
+      );
+    }
+    const trimmed = locationHeader.trim();
+    if (!trimmed || WHITESPACE_RE.test(trimmed)) {
+      throw new SimpleFinUpstreamError(
+        'SimpleFIN request received HTTP 307 redirect without a valid Location header',
+      );
+    }
+
+    let resolved: URL;
+    try {
+      resolved = new URL(trimmed, currentUrl);
+    } catch {
+      throw new SimpleFinUpstreamError(
+        'SimpleFIN request received HTTP 307 redirect with an invalid Location URL',
+      );
+    }
+    resolved.hash = '';
+
+    // Re-run full SSRF, scheme, userinfo, IP, port, and allowed-host checks on the redirect target.
+    let validated: URL;
+    try {
+      validated = this.validateAndParseUrl(resolved.toString(), {
+        requireBasicAuth: false,
+        label: 'SimpleFIN redirect target',
+      });
+    } catch {
+      throw new SimpleFinUpstreamError(
+        'SimpleFIN request received HTTP 307 redirect to a disallowed target',
+      );
+    }
+
+    // Strict same-origin enforcement prevents leaking Basic Auth credentials across hosts/ports/schemes.
+    if (validated.origin !== initialOrigin) {
+      throw new SimpleFinUpstreamError('SimpleFIN request received cross-origin HTTP 307 redirect');
+    }
+
+    return validated;
+  }
+
   private async executeFetch(
     cleanUrl: string,
     init: RequestInit,
     hints?: SecretRedactionHints,
+    opts?: { allowSameOrigin307?: boolean },
   ): Promise<string> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      const response = await this.fetchFn(cleanUrl, {
-        ...init,
-        redirect: 'manual',
-        signal: controller.signal,
-      });
+    const initialUrl = new URL(cleanUrl);
+    let currentUrl = initialUrl;
 
-      if (
-        response.redirected ||
-        response.type === 'opaqueredirect' ||
-        (response.status >= 300 && response.status < 400)
-      ) {
-        await response.body?.cancel().catch(() => {});
-        throw new SimpleFinUpstreamError(
-          `SimpleFIN request received unexpected redirect (HTTP ${response.status})`,
-        );
+    for (let hop = 0; hop <= this.maxTemporaryRedirects; hop += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      let nextRedirectUrl: URL | null = null;
+      let redirectDelay = 0;
+
+      try {
+        const response = await this.fetchFn(currentUrl.toString(), {
+          ...init,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        if (response.status === 307 && opts?.allowSameOrigin307 === true) {
+          const retryAfterHeader = response.headers.get('retry-after');
+          const locationHeader = response.headers.get('location');
+          await response.body?.cancel().catch(() => {});
+
+          if (hop >= this.maxTemporaryRedirects) {
+            throw new SimpleFinTimeoutError(
+              'SimpleFIN request timed out after too many temporary redirects (HTTP 307)',
+            );
+          }
+
+          nextRedirectUrl = this.resolveSafeSameOriginRedirect(
+            locationHeader,
+            currentUrl,
+            initialUrl.origin,
+          );
+          redirectDelay = parseRetryAfterMs(retryAfterHeader, this.redirectDelayMs);
+        } else if (
+          response.redirected ||
+          response.type === 'opaqueredirect' ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await response.body?.cancel().catch(() => {});
+          throw new SimpleFinUpstreamError(
+            `SimpleFIN request received unexpected redirect (HTTP ${response.status})`,
+          );
+        } else if (!response.ok) {
+          const detail = await readErrorDetail(response, hints);
+          const suffix = detail ? `: ${detail}` : '';
+          throw new SimpleFinUpstreamError(
+            `SimpleFIN upstream returned HTTP ${response.status}${suffix}`,
+          );
+        } else {
+          return await readResponseTextWithLimit(
+            response,
+            this.maxResponseBytes,
+            hints,
+            controller.signal,
+          );
+        }
+      } catch (err) {
+        if (err instanceof SimpleFinUpstreamError || err instanceof SimpleFinValidationError) {
+          throw err;
+        }
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new SimpleFinTimeoutError('SimpleFIN request timed out');
+        }
+        const message = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
+        throw new SimpleFinUpstreamError(`SimpleFIN request failed: ${message}`);
+      } finally {
+        clearTimeout(timer);
       }
 
-      if (!response.ok) {
-        const detail = await readErrorDetail(response, hints);
-        const suffix = detail ? `: ${detail}` : '';
-        throw new SimpleFinUpstreamError(
-          `SimpleFIN upstream returned HTTP ${response.status}${suffix}`,
-        );
+      if (nextRedirectUrl) {
+        if (redirectDelay > 0) {
+          await sleepMs(redirectDelay);
+        }
+        currentUrl = nextRedirectUrl;
       }
-
-      return await readResponseTextWithLimit(
-        response,
-        this.maxResponseBytes,
-        hints,
-        controller.signal,
-      );
-    } catch (err) {
-      if (err instanceof SimpleFinUpstreamError || err instanceof SimpleFinValidationError) {
-        throw err;
-      }
-      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        throw new SimpleFinTimeoutError('SimpleFIN request timed out');
-      }
-      const message = sanitizeErrorText(err instanceof Error ? err.message : String(err), hints);
-      throw new SimpleFinUpstreamError(`SimpleFIN request failed: ${message}`);
-    } finally {
-      clearTimeout(timer);
     }
+
+    throw new SimpleFinTimeoutError(
+      'SimpleFIN request timed out after too many temporary redirects (HTTP 307)',
+    );
   }
 
   /**
@@ -891,6 +1034,7 @@ export class SimpleFinClient {
         },
       },
       redactionHints,
+      { allowSameOrigin307: true },
     );
 
     let parsedJson: unknown;
