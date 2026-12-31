@@ -5,6 +5,7 @@ import {
   type OwnerRole,
   type StockPriceServicePort,
   type StockQuoteRecord,
+  type WealthDataSource,
   type WealthExpenseConfidence,
   type WealthExpenseMode,
   type WealthOwnerScope,
@@ -613,6 +614,96 @@ export class WealthProjectionService implements WealthProjectionServicePort {
     };
   }
 
+  private async computeUnscheduledSimpleFinRsu(opts: {
+    owner: WealthOwnerScope;
+    includeHalfJoint: boolean;
+    asOfDate: string;
+  }): Promise<{
+    totalCents: number;
+    accounts: { account_id: number; account_label: string; unvested_cents: number }[];
+  }> {
+    const allActiveAccounts = await this.db.listAccounts({ activeOnly: true });
+    const candidateAccounts = allActiveAccounts.filter((acct) => {
+      if (normalizeCurrency(acct.currency) !== 'USD') return false;
+      const weight = getOwnershipMultiplier(acct.owner, opts.owner, opts.includeHalfJoint);
+      if (weight <= 0) return false;
+      const isExcludedRsuVesting =
+        acct.account_subtype === 'rsu_vesting' && acct.include_in_net_worth === false;
+      const isAvailableOnly = acct.rsu_balance_mode === 'available_only';
+      return isExcludedRsuVesting || isAvailableOnly;
+    });
+
+    if (candidateAccounts.length === 0) {
+      return { totalCents: 0, accounts: [] };
+    }
+
+    const snapshots = await this.db.listWealthBalanceSnapshots({
+      accountIds: candidateAccounts.map((a) => a.id),
+      toDate: opts.asOfDate,
+    });
+
+    const latestByAcct = new Map<
+      number,
+      {
+        date: string;
+        rawCents: number;
+        availableCents: number | null;
+        source: WealthDataSource;
+      }
+    >();
+
+    for (const snap of snapshots) {
+      const date = toIsoDate(snap.snapshot_date);
+      if (!date) continue;
+      const prev = latestByAcct.get(snap.account_id);
+      if (!prev || date >= prev.date) {
+        latestByAcct.set(snap.account_id, {
+          date,
+          rawCents: Number(snap.balance_cents),
+          availableCents:
+            snap.available_balance_cents !== null && snap.available_balance_cents !== undefined
+              ? Number(snap.available_balance_cents)
+              : null,
+          source: snap.source,
+        });
+      }
+    }
+
+    let totalCents = 0;
+    const accounts: { account_id: number; account_label: string; unvested_cents: number }[] = [];
+
+    for (const acct of candidateAccounts) {
+      const latest = latestByAcct.get(acct.id);
+      if (!latest) continue;
+      const weight = getOwnershipMultiplier(acct.owner, opts.owner, opts.includeHalfJoint);
+      let rawUnvestedCents = 0;
+      if (acct.account_subtype === 'rsu_vesting' && acct.include_in_net_worth === false) {
+        rawUnvestedCents = Math.max(0, latest.rawCents);
+      } else if (acct.rsu_balance_mode === 'available_only') {
+        const effectiveCents = resolveEffectiveSnapshotBalanceCents(
+          {
+            balance_cents: latest.rawCents,
+            available_balance_cents: latest.availableCents,
+            source: latest.source,
+          },
+          acct,
+        );
+        rawUnvestedCents = Math.max(0, latest.rawCents - effectiveCents);
+      }
+      const weightedUnvested = applyWeight(rawUnvestedCents, weight);
+      if (weightedUnvested > 0) {
+        totalCents += weightedUnvested;
+        accounts.push({
+          account_id: acct.id,
+          account_label: acct.account_label,
+          unvested_cents: weightedUnvested,
+        });
+      }
+    }
+
+    return { totalCents, accounts };
+  }
+
   private async computeExpenseProvenance(opts: {
     owner: WealthOwnerScope;
     includeHalfJoint: boolean;
@@ -930,17 +1021,19 @@ export class WealthProjectionService implements WealthProjectionServicePort {
     const horizonYears = Math.max(1, Math.min(10, Math.trunc(query?.horizonYears ?? 4)));
     const asOfDate = this.resolveAsOfDate(query?.asOfDate);
 
-    const [starting, paycheckProvenance, rsuData, expenseProvenance] = await Promise.all([
-      this.computeStartingBalances({
-        owner,
-        includeHalfJoint,
-        deductCardsFromAccessible,
-        asOfDate,
-      }),
-      this.computePaycheckProvenance(owner, asOfDate),
-      this.computeRsuScheduleBase({ owner, asOfDate, horizonYears }),
-      this.computeExpenseProvenance({ owner, includeHalfJoint, asOfDate }),
-    ]);
+    const [starting, paycheckProvenance, rsuData, expenseProvenance, unscheduledRsu] =
+      await Promise.all([
+        this.computeStartingBalances({
+          owner,
+          includeHalfJoint,
+          deductCardsFromAccessible,
+          asOfDate,
+        }),
+        this.computePaycheckProvenance(owner, asOfDate),
+        this.computeRsuScheduleBase({ owner, asOfDate, horizonYears }),
+        this.computeExpenseProvenance({ owner, includeHalfJoint, asOfDate }),
+        this.computeUnscheduledSimpleFinRsu({ owner, includeHalfJoint, asOfDate }),
+      ]);
 
     const annualNetPaycheckCents =
       query?.annualNetPaycheckCents !== undefined && query.annualNetPaycheckCents !== null
@@ -1032,6 +1125,8 @@ export class WealthProjectionService implements WealthProjectionServicePort {
       expense_provenance: expenseProvenance,
       rsu_schedule_base: rsuData.schedule,
       rsu_beyond_horizon_after_tax_cents: rsuData.beyondHorizonAfterTaxCents,
+      rsu_unscheduled_simplefin_cents: unscheduledRsu.totalCents,
+      rsu_unscheduled_accounts: unscheduledRsu.accounts,
       points: computed.points,
       has_cash_flow_deficit: computed.hasCashFlowDeficit,
     };

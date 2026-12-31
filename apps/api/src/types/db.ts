@@ -666,8 +666,14 @@ export interface DatabasePort {
   updateRsuGrant(grantId: number, data: UpdateRsuGrantInput): Promise<RsuGrantRecord | null>;
   listRsuVests(grantId?: number | null): Promise<RsuVestRecord[]>;
   upsertRsuVest(data: UpsertRsuVestInput): Promise<RsuVestRecord>;
+  upsertProjectedRsuVest(input: {
+    grant_id: number;
+    vest_date: string;
+    shares: string;
+  }): Promise<RsuVestRecord | null>;
   updateRsuVest(vestId: number, data: UpdateRsuVestInput): Promise<RsuVestRecord | null>;
   deleteRsuVest(vestId: number): Promise<boolean>;
+  deleteProjectedRsuVests(grantId: number, afterDate: string): Promise<number>;
 
   listEstimatedPayments(taxYear: number): Promise<EstimatedPaymentRecord[]>;
   createEstimatedPayment(input: CreateEstimatedPaymentInput): Promise<EstimatedPaymentRecord>;

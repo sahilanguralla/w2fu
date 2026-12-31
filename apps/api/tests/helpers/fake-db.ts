@@ -1480,6 +1480,62 @@ export class FakeDatabase implements DatabasePort {
     return this.rsuVests.delete(vestId);
   }
 
+  async deleteProjectedRsuVests(grantId: number, afterDate: string): Promise<number> {
+    let deleted = 0;
+    for (const [id, v] of this.rsuVests.entries()) {
+      if (v.grant_id === grantId && v.status === 'projected' && v.vest_date > afterDate) {
+        this.rsuVests.delete(id);
+        deleted += 1;
+      }
+    }
+    return deleted;
+  }
+
+  async upsertProjectedRsuVest(input: {
+    grant_id: number;
+    vest_date: string;
+    shares: string;
+  }): Promise<RsuVestRecord | null> {
+    const vestDate = toIsoDate(input.vest_date)!;
+    const now = new Date().toISOString();
+
+    let existing: RsuVestRecord | undefined;
+    for (const v of this.rsuVests.values()) {
+      if (v.grant_id === input.grant_id && v.vest_date === vestDate) {
+        existing = v;
+        break;
+      }
+    }
+
+    if (existing) {
+      if (existing.status !== 'projected') {
+        return null;
+      }
+      existing.shares = String(input.shares);
+      existing.updated_at = now;
+      return clone(existing);
+    }
+
+    const row: RsuVestRecord = {
+      id: this.nextVestId++,
+      grant_id: input.grant_id,
+      vest_date: vestDate,
+      shares: String(input.shares),
+      status: 'projected',
+      actual_fmv_cents: null,
+      actual_gross_cents: null,
+      tax_shares_sold: null,
+      net_shares: null,
+      sale_price_cents: null,
+      total_taxes_cents: null,
+      reconciled_document_id: null,
+      created_at: now,
+      updated_at: now,
+    };
+    this.rsuVests.set(row.id, row);
+    return clone(row);
+  }
+
   async listEstimatedPayments(taxYear: number): Promise<EstimatedPaymentRecord[]> {
     const rows = Array.from(this.estimatedPayments.values()).filter((p) => p.tax_year === taxYear);
     rows.sort((a, b) => {

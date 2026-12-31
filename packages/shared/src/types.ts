@@ -1832,6 +1832,66 @@ export interface WealthProjectionResponse {
   expense_provenance: WealthProjectionExpenseProvenance;
   rsu_schedule_base: WealthProjectionRsuYearInput[];
   rsu_beyond_horizon_after_tax_cents: number;
+  rsu_unscheduled_simplefin_cents: number;
+  rsu_unscheduled_accounts: {
+    account_id: number;
+    account_label: string;
+    unvested_cents: number;
+  }[];
   points: WealthProjectionYearPoint[];
   has_cash_flow_deficit: boolean;
+}
+
+// --- RSU Vesting PDF Import ---
+export type RsuVestingImportSource = 'exact_pdf' | 'inferred_cadence' | 'llm_extracted';
+export type RsuVestingPdfFormat = 'vesting_schedule' | 'account_summary' | 'llm_extracted' | 'none';
+export type RsuVestingCadenceHint = 'monthly' | 'quarterly' | 'annual' | 'unknown';
+
+export interface RsuVestingPdfPreviewVest {
+  vest_date: string;
+  shares: string;
+}
+
+export interface RsuVestingPdfPreviewGrant {
+  grant_label: string;
+  grant_date: string | null;
+  owner: GrantOwnerRole;
+  ticker: string;
+  existing_grant_id: number | null;
+  unvested_shares: string;
+  implied_price_cents: number | null;
+  live_price_cents: number | null;
+  source: RsuVestingImportSource;
+  cadence_hint: RsuVestingCadenceHint;
+  vests: RsuVestingPdfPreviewVest[];
+}
+
+export interface RsuVestingPdfPreviewResponse {
+  filename: string;
+  format_detected: RsuVestingPdfFormat;
+  as_of_date: string;
+  grants: RsuVestingPdfPreviewGrant[];
+  warnings: string[];
+}
+
+export interface RsuVestingPdfConfirmGrantInput {
+  grant_label: string;
+  grant_date?: string | null;
+  owner: GrantOwnerRole;
+  ticker?: string;
+  assumed_share_price_cents?: number | null;
+  replace_projected?: boolean;
+  vests: RsuVestingPdfPreviewVest[];
+}
+
+export interface RsuVestingPdfConfirmRequest {
+  grants: RsuVestingPdfConfirmGrantInput[];
+  replace_projected?: boolean;
+}
+
+export interface RsuVestingPdfConfirmResponse {
+  imported_grants_count: number;
+  imported_vests_count: number;
+  skipped_vested_count: number;
+  total_unvested_shares: string;
 }

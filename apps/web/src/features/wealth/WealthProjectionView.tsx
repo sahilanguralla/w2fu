@@ -1,3 +1,4 @@
+import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -35,6 +36,7 @@ import {
 import { ResponsiveTableBox } from '../../shared/components/UiPrimitives';
 import { formatCurrency, formatDollarsInput, parseDollarsToCents } from '../../shared/formatters';
 import { formatCompactCurrency } from './wealth-helpers';
+import ImportVestingPdfModal from '../rsu/ImportVestingPdfModal';
 import WealthProjectionChart from './WealthProjectionChart';
 
 export interface WealthProjectionViewProps {
@@ -66,6 +68,8 @@ export default function WealthProjectionView({
   const [customMonthlyExpInput, setCustomMonthlyExpInput] = useState('0');
 
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const reqRef = useRef(0);
 
   const applyBaselineToControls = useCallback((res: WealthProjectionResponse) => {
@@ -236,8 +240,42 @@ export default function WealthProjectionView({
       ? 'Overall Household'
       : `${ownerLabels[owner] || owner}${includeHalfJoint && (owner === 'user' || owner === 'spouse') ? ` + 50% ${ownerLabels.joint}` : ''}`;
 
+  const showUnscheduledRsuCallout =
+    baseline.rsu_unscheduled_simplefin_cents > 0 &&
+    baseline.starting.unvested_rsu_after_tax_cents === 0;
+
   return (
     <Stack spacing={2} data-testid="wealth-projection-view" sx={{ minWidth: 0 }}>
+      {importNotice ? (
+        <Alert severity="success" onClose={() => setImportNotice(null)}>
+          {importNotice}
+        </Alert>
+      ) : null}
+
+      {showUnscheduledRsuCallout ? (
+        <Alert
+          severity="warning"
+          data-testid="unscheduled-rsu-callout"
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              variant="outlined"
+              startIcon={<CloudUploadIcon />}
+              onClick={() => setImportModalOpen(true)}
+              data-testid="unscheduled-rsu-upload-btn"
+            >
+              Upload Shareworks PDF
+            </Button>
+          }
+        >
+          <strong>{formatCurrency(baseline.rsu_unscheduled_simplefin_cents)}</strong> in unvested
+          RSUs detected in synced Shareworks accounts, but no future vesting schedule is loaded.
+          Upload a Shareworks Vesting Schedule or Account Summary PDF to include future vests in
+          your {baseline.horizon_years}-year forecast.
+        </Alert>
+      ) : null}
+
       {computed.hasCashFlowDeficit ? (
         <Alert severity="warning" data-testid="wealth-projection-deficit-alert">
           Projected annual expenses exceed net take-home paychecks + vested RSUs in at least one
@@ -325,10 +363,20 @@ export default function WealthProjectionView({
                   onChange={(_e, val) => setRsuMultiplierPct(Number(val))}
                   aria-label="RSU stock price scenario percent"
                 />
-                <Typography variant="caption" color="text.secondary">
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                   {formatCompactCurrency(totalVestedRsuNetCents)} after-tax RSUs vesting over{' '}
                   {baseline.horizon_years} years
                 </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<CloudUploadIcon />}
+                  onClick={() => setImportModalOpen(true)}
+                  sx={{ mt: 1 }}
+                  data-testid="projection-import-rsu-btn"
+                >
+                  Import Shareworks PDF
+                </Button>
               </Box>
 
               <Box>
@@ -659,6 +707,20 @@ export default function WealthProjectionView({
           </Card>
         </Stack>
       </Box>
+
+      <ImportVestingPdfModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        ownerLabels={ownerLabels}
+        onUnauthorized={onUnauthorized}
+        onImported={(res) => {
+          setImportModalOpen(false);
+          setImportNotice(
+            `Imported ${res.imported_vests_count} projected vest${res.imported_vests_count === 1 ? '' : 's'} across ${res.imported_grants_count} grant${res.imported_grants_count === 1 ? '' : 's'} (${res.total_unvested_shares} shares).`,
+          );
+          setReloadNonce((n) => n + 1);
+        }}
+      />
     </Stack>
   );
 }

@@ -793,6 +793,8 @@ const PROJECTION_STUB: WealthProjectionResponse = {
     },
   ],
   rsu_beyond_horizon_after_tax_cents: 0,
+  rsu_unscheduled_simplefin_cents: 0,
+  rsu_unscheduled_accounts: [],
   points: [
     {
       year_index: 1,

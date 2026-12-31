@@ -44,6 +44,9 @@ import type {
   RsuBalanceMode,
   RsuGrantRecord,
   RsuPricesResponse,
+  RsuVestingPdfConfirmRequest,
+  RsuVestingPdfConfirmResponse,
+  RsuVestingPdfPreviewResponse,
   RsuVestRecord,
   SimpleFinClaimAsyncAcceptedResponse,
   SingleRsuQuoteResponse,
@@ -782,6 +785,29 @@ export async function fetchSingleRsuQuote(payload: {
   force_refresh?: boolean;
 }): Promise<SingleRsuQuoteResponse> {
   return postJson<SingleRsuQuoteResponse>('/api/rsu/prices/quote', payload);
+}
+
+export async function previewRsuVestingPdf(file: File): Promise<RsuVestingPdfPreviewResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  return request<RsuVestingPdfPreviewResponse>('/api/rsu/import-vesting-pdf/preview', {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export async function previewRsuVestingDocument(
+  documentId: string,
+): Promise<RsuVestingPdfPreviewResponse> {
+  return postJson<RsuVestingPdfPreviewResponse>('/api/rsu/import-vesting-pdf/preview-document', {
+    document_id: documentId,
+  });
+}
+
+export async function confirmRsuVestingImport(
+  payload: RsuVestingPdfConfirmRequest,
+): Promise<RsuVestingPdfConfirmResponse> {
+  return postJson<RsuVestingPdfConfirmResponse>('/api/rsu/import-vesting-pdf/confirm', payload);
 }
 
 export interface RunWithholdingPlanPayload {

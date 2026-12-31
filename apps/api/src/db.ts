@@ -2487,6 +2487,51 @@ export class PostgresDatabase implements DatabasePort {
     });
   }
 
+  async deleteProjectedRsuVests(grantId: number, afterDate: string): Promise<number> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        DELETE FROM rsu_vests
+        WHERE grant_id = $1
+          AND status = 'projected'
+          AND vest_date > $2
+        `,
+        [Math.trunc(grantId), afterDate],
+      );
+      return res.rowCount ?? 0;
+    });
+  }
+
+  async upsertProjectedRsuVest(input: {
+    grant_id: number;
+    vest_date: string;
+    shares: string;
+  }): Promise<RsuVestRecord | null> {
+    return this.withClient(async (client) => {
+      const res = await client.query(
+        `
+        INSERT INTO rsu_vests (grant_id, vest_date, shares, status)
+        VALUES ($1, $2, $3, 'projected')
+        ON CONFLICT (grant_id, vest_date) DO UPDATE SET
+            shares = EXCLUDED.shares,
+            updated_at = NOW()
+        WHERE rsu_vests.status = 'projected'
+        RETURNING *
+        `,
+        [Math.trunc(input.grant_id), input.vest_date, input.shares],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        return null;
+      }
+      const item = normalizeRow(row);
+      if (item.reconciled_document_id !== undefined && item.reconciled_document_id !== null) {
+        item.reconciled_document_id = String(item.reconciled_document_id);
+      }
+      return item as unknown as RsuVestRecord;
+    });
+  }
+
   async listEstimatedPayments(taxYear: number): Promise<EstimatedPaymentRecord[]> {
     return this.withClient(async (client) => {
       const res = await client.query(
