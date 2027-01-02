@@ -31,6 +31,7 @@ import {
   resolvePrimaryDataSource,
   type AccountManagementSummary,
   type AccountRecord,
+  type AddonCardSuggestion,
   type PrimaryDataSource,
   type WealthConnectionsResponse,
   type WealthProviderAccountWithAccount,
@@ -44,6 +45,7 @@ import {
   listAccounts,
   type OwnerLabels,
   restoreAccount,
+  updateAccount,
 } from '../../api/client';
 import {
   ResponsiveTableBox,
@@ -106,6 +108,7 @@ export default function AccountsManagementSection({
 }: AccountsManagementSectionProps) {
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
   const [summariesById, setSummariesById] = useState<Record<number, AccountManagementSummary>>({});
+  const [addonSuggestions, setAddonSuggestions] = useState<AddonCardSuggestion[]>([]);
   const [connectionsData, setConnectionsData] = useState<WealthConnectionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<BannerState | null>(null);
@@ -135,6 +138,7 @@ export default function AccountsManagementSection({
       const nextSummaries = acctRes?.summaries_by_id ?? {};
       setAccounts(nextAccounts);
       setSummariesById(nextSummaries);
+      setAddonSuggestions(acctRes?.addon_card_suggestions ?? []);
       setConnectionsData(connRes);
 
       const activeCount = nextAccounts.filter((a) => a.is_active).length;
@@ -251,27 +255,37 @@ export default function AccountsManagementSection({
   const displayedAccounts = useMemo(() => {
     const base = showRemoved ? [...activeAccounts, ...archivedAccounts] : activeAccounts;
     const q = searchQuery.trim().toLowerCase();
-    return base.filter((acct) => {
-      const summary = getSummaryFor(acct);
-      if (sourceFilter !== 'all' && summary.primary_source !== sourceFilter) {
-        return false;
-      }
-      if (q) {
-        const haystack = [
-          acct.account_label,
-          acct.institution,
-          acct.account_last4,
-          ownerLabels[acct.owner] || acct.owner,
-          formatTaxWrapperLabel(acct.tax_wrapper),
-          getAccountNotes(acct),
-          formatPrimarySourceBadge(summary.primary_source).label,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      return true;
-    });
+    return base
+      .filter((acct) => {
+        const summary = getSummaryFor(acct);
+        if (sourceFilter !== 'all' && summary.primary_source !== sourceFilter) {
+          return false;
+        }
+        if (q) {
+          const haystack = [
+            acct.account_label,
+            acct.institution,
+            acct.account_last4,
+            ownerLabels[acct.owner] || acct.owner,
+            formatTaxWrapperLabel(acct.tax_wrapper),
+            getAccountNotes(acct),
+            formatPrimarySourceBadge(summary.primary_source).label,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aRoot = a.parent_account_id ?? a.id;
+        const bRoot = b.parent_account_id ?? b.id;
+        if (aRoot === bRoot)
+          return (
+            Number(a.parent_account_id != null) - Number(b.parent_account_id != null) || a.id - b.id
+          );
+        return aRoot - bRoot;
+      });
   }, [
     activeAccounts,
     archivedAccounts,
@@ -426,6 +440,82 @@ export default function AccountsManagementSection({
         <Alert severity={banner.type} onClose={() => setBanner(null)} role="status">
           {banner.text}
         </Alert>
+      ) : null}
+
+      {addonSuggestions.length > 0 ? (
+        <Card sx={{ borderColor: 'info.main' }}>
+          <CardHeader title="Possible add-on credit cards" />
+          <CardContent>
+            <Stack spacing={1.5}>
+              {addonSuggestions.map((suggestion) => {
+                const addon = accounts.find(
+                  (account) => account.id === suggestion.addon_account_id,
+                );
+                const primary = accounts.find(
+                  (account) => account.id === suggestion.primary_account_id,
+                );
+                if (!addon || !primary) return null;
+                return (
+                  <Stack
+                    key={`${addon.id}-${primary.id}`}
+                    direction={{ xs: 'column', sm: 'row' }}
+                    spacing={1}
+                    sx={{ alignItems: { sm: 'center' } }}
+                  >
+                    <Typography sx={{ flex: 1 }}>
+                      {addon.account_label} → {primary.account_label} ·{' '}
+                      {suggestion.matched_tx_count} matching transactions
+                    </Typography>
+                    <Button
+                      size="small"
+                      onClick={async () => {
+                        try {
+                          await updateAccount(addon.id, { parent_account_id: primary.id });
+                          await loadAll();
+                        } catch (error) {
+                          setBanner({
+                            type: 'error',
+                            text: getErrorMessage(error, 'Could not link cards.'),
+                          });
+                        }
+                      }}
+                    >
+                      Link as Add-on Card
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={async () => {
+                        try {
+                          await updateAccount(addon.id, {
+                            assumptions_json: {
+                              ...addon.assumptions_json,
+                              addon_suggestion_dismissed_primary_ids: [
+                                ...(Array.isArray(
+                                  addon.assumptions_json.addon_suggestion_dismissed_primary_ids,
+                                )
+                                  ? addon.assumptions_json.addon_suggestion_dismissed_primary_ids
+                                  : []),
+                                primary.id,
+                              ],
+                            },
+                          });
+                          await loadAll();
+                        } catch (error) {
+                          setBanner({
+                            type: 'error',
+                            text: getErrorMessage(error, 'Could not dismiss suggestion.'),
+                          });
+                        }
+                      }}
+                    >
+                      Dismiss
+                    </Button>
+                  </Stack>
+                );
+              })}
+            </Stack>
+          </CardContent>
+        </Card>
       ) : null}
 
       {/* Needs Review Queue (discovered duplicate / unlinked provider feeds) */}
@@ -754,8 +844,12 @@ export default function AccountsManagementSection({
                             sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                           >
                             <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                              {acct.parent_account_id != null ? '↳ ' : ''}
                               {acct.account_label}
                             </Typography>
+                            {acct.parent_account_id != null ? (
+                              <Chip label="Add-on" size="small" variant="outlined" />
+                            ) : null}
                             {isRemoved ? (
                               <Chip
                                 label="Removed"
@@ -769,7 +863,9 @@ export default function AccountsManagementSection({
                             {acct.institution}
                             {acct.account_last4 ? ` · ${getAccountMaskDisplay(acct)}` : ''}
                             {acct.include_in_net_worth === false
-                              ? ' · Excluded from Net Worth'
+                              ? acct.parent_account_id != null
+                                ? ' · Balance in primary'
+                                : ' · Excluded from Net Worth'
                               : ''}
                           </Typography>
                         </Stack>

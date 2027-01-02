@@ -97,6 +97,7 @@ jobs:
       - name: Build and run TypeScript test suites
         run: |
           npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
           npm run typecheck
           npm run build
           npm test

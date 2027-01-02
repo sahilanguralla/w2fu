@@ -295,143 +295,182 @@ export default function AccountsTreeRail({
                   </Typography>
                 ) : (
                   <List disablePadding dense sx={{ mt: 0.25 }}>
-                    {group.items.map((item) => {
-                      const acct = item.account;
-                      const selected = selectedAccountId === acct.id;
-                      const nonUsd = !isUsdCurrency(acct.currency);
-                      const sourceBadge = formatSourceBadge(
-                        item.sources,
-                        acct.source_kind,
-                        item.primary_source,
-                        acct.balance_source_priority,
-                      );
-                      const inActiveScope = isAccountInWealthScope(
-                        acct,
-                        wealthScope,
-                        deductCardsFromAccessible,
-                      );
-                      const rowDeltaColor =
-                        item.delta_cents === null
-                          ? 'text.secondary'
-                          : item.delta_cents > 0
-                            ? 'success.main'
-                            : item.delta_cents < 0
-                              ? 'error.main'
-                              : 'text.secondary';
+                    {[...group.items]
+                      .sort((a, b) => {
+                        const aRoot = a.account.parent_account_id ?? a.account.id;
+                        const bRoot = b.account.parent_account_id ?? b.account.id;
+                        if (aRoot === bRoot)
+                          return (
+                            Number(a.account.parent_account_id != null) -
+                              Number(b.account.parent_account_id != null) ||
+                            a.account.id - b.account.id
+                          );
+                        return aRoot - bRoot;
+                      })
+                      .map((item) => {
+                        const acct = item.account;
+                        const parent = accounts.find(
+                          (candidate) => candidate.account.id === acct.parent_account_id,
+                        )?.account;
+                        const parentVisible = group.items.some(
+                          (candidate) => candidate.account.id === acct.parent_account_id,
+                        );
+                        const selected = selectedAccountId === acct.id;
+                        const nonUsd = !isUsdCurrency(acct.currency);
+                        const sourceBadge = formatSourceBadge(
+                          item.sources,
+                          acct.source_kind,
+                          item.primary_source,
+                          acct.balance_source_priority,
+                        );
+                        const inActiveScope = isAccountInWealthScope(
+                          acct,
+                          wealthScope,
+                          deductCardsFromAccessible,
+                        );
+                        const rowDeltaColor =
+                          item.delta_cents === null
+                            ? 'text.secondary'
+                            : item.delta_cents > 0
+                              ? 'success.main'
+                              : item.delta_cents < 0
+                                ? 'error.main'
+                                : 'text.secondary';
 
-                      return (
-                        <ListItemButton
-                          key={acct.id}
-                          selected={selected}
-                          onClick={() => handleChooseAccount(acct.id)}
-                          data-testid={`wealth-account-row-${acct.id}`}
-                          sx={{
-                            borderRadius: 1,
-                            px: 1,
-                            py: 0.75,
-                            mb: 0.25,
-                            display: 'block',
-                            borderLeft: 3,
-                            borderColor: selected ? 'primary.main' : 'transparent',
-                            opacity: inActiveScope || selected ? 1 : 0.55,
-                          }}
-                        >
-                          <Stack
-                            direction="row"
-                            spacing={1}
-                            sx={{ justifyContent: 'space-between', alignItems: 'flex-start' }}
+                        return (
+                          <ListItemButton
+                            key={acct.id}
+                            selected={selected}
+                            onClick={() => handleChooseAccount(acct.id)}
+                            data-testid={`wealth-account-row-${acct.id}`}
+                            sx={{
+                              borderRadius: 1,
+                              px: 1,
+                              py: 0.75,
+                              mb: 0.25,
+                              display: 'block',
+                              borderLeft: 3,
+                              borderColor: selected ? 'primary.main' : 'transparent',
+                              ml: parentVisible ? 2 : 0,
+                              opacity: inActiveScope || selected ? 1 : 0.55,
+                            }}
                           >
-                            <Box sx={{ minWidth: 0, flex: 1 }}>
-                              <Typography
-                                variant="body2"
-                                sx={{ fontWeight: 600, lineHeight: 1.25 }}
-                                noWrap
-                              >
-                                {acct.account_label}
-                              </Typography>
-                              <Typography variant="caption" color="text.secondary" noWrap>
-                                {acct.institution}
-                                {acct.account_last4 ? ` · ••••${acct.account_last4}` : ''}
-                              </Typography>
-                            </Box>
-                            <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
-                              <Typography
-                                variant="body2"
-                                className="mono-value"
-                                sx={{ fontWeight: 700, lineHeight: 1.25 }}
-                              >
-                                {formatNativeOrUsd(item.balance_cents, acct.currency)}
-                              </Typography>
+                            <Stack
+                              direction="row"
+                              spacing={1}
+                              sx={{ justifyContent: 'space-between', alignItems: 'flex-start' }}
+                            >
+                              <Box sx={{ minWidth: 0, flex: 1 }}>
+                                <Typography
+                                  variant="body2"
+                                  sx={{ fontWeight: 600, lineHeight: 1.25 }}
+                                  noWrap
+                                >
+                                  {acct.account_label}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary" noWrap>
+                                  {acct.institution}
+                                  {acct.account_last4 ? ` · ••••${acct.account_last4}` : ''}
+                                </Typography>
+                              </Box>
+                              <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
+                                <Typography
+                                  variant="body2"
+                                  className="mono-value"
+                                  sx={{ fontWeight: 700, lineHeight: 1.25 }}
+                                >
+                                  {formatNativeOrUsd(item.balance_cents, acct.currency)}
+                                </Typography>
+                                <Typography
+                                  variant="caption"
+                                  className="mono-value"
+                                  sx={{
+                                    display: 'block',
+                                    color: rowDeltaColor,
+                                    fontSize: '0.7rem',
+                                  }}
+                                >
+                                  {item.delta_cents !== null
+                                    ? formatNativeOrUsd(item.delta_cents, acct.currency, {
+                                        showSign: true,
+                                      })
+                                    : '—'}
+                                </Typography>
+                              </Box>
+                            </Stack>
+                            <Stack
+                              direction="row"
+                              spacing={0.5}
+                              useFlexGap
+                              sx={{ mt: 0.5, flexWrap: 'wrap' }}
+                            >
+                              <Chip
+                                label={ownerLabels[acct.owner] || acct.owner}
+                                variant="outlined"
+                                sx={{ height: 18, fontSize: '0.68rem' }}
+                              />
+                              {parent ? (
+                                <Chip
+                                  label={
+                                    parentVisible ? 'Add-on' : `Add-on of ${parent.account_label}`
+                                  }
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              ) : null}
+                              {parent && acct.include_in_net_worth === false ? (
+                                <Chip
+                                  label="Included in primary"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              ) : null}
+                              <Chip
+                                label={sourceBadge.label}
+                                color={sourceBadge.color}
+                                variant="outlined"
+                                sx={{ height: 18, fontSize: '0.68rem' }}
+                              />
+                              {nonUsd ? (
+                                <Chip
+                                  label={(acct.currency || '').toUpperCase()}
+                                  color="warning"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              ) : null}
+                              {acct.include_in_net_worth === false ? (
+                                <Chip
+                                  label="Excluded"
+                                  color="default"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              ) : null}
+                              {item.rsu_balance_mode === 'available_only' ? (
+                                <Chip
+                                  label="Vested Only"
+                                  color="info"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              ) : null}
+                            </Stack>
+                            {item.rsu_balance_mode === 'available_only' &&
+                            typeof item.unvested_excluded_cents === 'number' &&
+                            item.unvested_excluded_cents > 0 ? (
                               <Typography
                                 variant="caption"
-                                className="mono-value"
-                                sx={{ display: 'block', color: rowDeltaColor, fontSize: '0.7rem' }}
+                                color="text.secondary"
+                                sx={{ display: 'block', mt: 0.35, fontSize: '0.68rem' }}
                               >
-                                {item.delta_cents !== null
-                                  ? formatNativeOrUsd(item.delta_cents, acct.currency, {
-                                      showSign: true,
-                                    })
-                                  : '—'}
+                                {formatNativeOrUsd(item.unvested_excluded_cents, acct.currency)}{' '}
+                                unvested excluded
                               </Typography>
-                            </Box>
-                          </Stack>
-                          <Stack
-                            direction="row"
-                            spacing={0.5}
-                            useFlexGap
-                            sx={{ mt: 0.5, flexWrap: 'wrap' }}
-                          >
-                            <Chip
-                              label={ownerLabels[acct.owner] || acct.owner}
-                              variant="outlined"
-                              sx={{ height: 18, fontSize: '0.68rem' }}
-                            />
-                            <Chip
-                              label={sourceBadge.label}
-                              color={sourceBadge.color}
-                              variant="outlined"
-                              sx={{ height: 18, fontSize: '0.68rem' }}
-                            />
-                            {nonUsd ? (
-                              <Chip
-                                label={(acct.currency || '').toUpperCase()}
-                                color="warning"
-                                variant="outlined"
-                                sx={{ height: 18, fontSize: '0.68rem' }}
-                              />
                             ) : null}
-                            {acct.include_in_net_worth === false ? (
-                              <Chip
-                                label="Excluded"
-                                color="default"
-                                variant="outlined"
-                                sx={{ height: 18, fontSize: '0.68rem' }}
-                              />
-                            ) : null}
-                            {item.rsu_balance_mode === 'available_only' ? (
-                              <Chip
-                                label="Vested Only"
-                                color="info"
-                                variant="outlined"
-                                sx={{ height: 18, fontSize: '0.68rem' }}
-                              />
-                            ) : null}
-                          </Stack>
-                          {item.rsu_balance_mode === 'available_only' &&
-                          typeof item.unvested_excluded_cents === 'number' &&
-                          item.unvested_excluded_cents > 0 ? (
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                              sx={{ display: 'block', mt: 0.35, fontSize: '0.68rem' }}
-                            >
-                              {formatNativeOrUsd(item.unvested_excluded_cents, acct.currency)}{' '}
-                              unvested excluded
-                            </Typography>
-                          ) : null}
-                        </ListItemButton>
-                      );
-                    })}
+                          </ListItemButton>
+                        );
+                      })}
                   </List>
                 )}
               </Collapse>

@@ -95,6 +95,7 @@ export default function TransactionsCashFlowCard({
   const [editTag, setEditTag] = useState('');
   const [editType, setEditType] = useState<WealthTxType>('other');
   const [editIsTransfer, setEditIsTransfer] = useState(false);
+  const [editIgnoreAddonDuplicate, setEditIgnoreAddonDuplicate] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -103,6 +104,7 @@ export default function TransactionsCashFlowCard({
     setEditTag(tx.tag || '');
     setEditType(tx.tx_type);
     setEditIsTransfer(tx.is_transfer);
+    setEditIgnoreAddonDuplicate(tx.duplicate_of_tx_id != null);
     setEditError(null);
   };
 
@@ -133,6 +135,9 @@ export default function TransactionsCashFlowCard({
         tag: editTag.trim(),
         tx_type: editType,
         is_transfer: editIsTransfer,
+        ...(editTx.duplicate_of_tx_id != null || editTx.addon_dedup_overridden
+          ? { ignore_addon_duplicate: editIgnoreAddonDuplicate }
+          : {}),
       });
       setEditTx(null);
       await onTransactionUpdated();
@@ -231,7 +236,7 @@ export default function TransactionsCashFlowCard({
                   onChange={(e) => onToggleTradesAndTransfers(e.target.checked)}
                 />
               }
-              label="Show Trades & Transfers"
+              label="Show Excluded, Trades & Transfers"
             />
           </Stack>
 
@@ -332,6 +337,18 @@ export default function TransactionsCashFlowCard({
                                 sx={{ height: 18, fontSize: '0.68rem' }}
                               />
                             ) : null}
+                            {tx.duplicate_of_tx_id != null ? (
+                              <Tooltip
+                                title={`Matched on ${tx.duplicate_of_account_label || 'add-on card'} — ignored from cash flow and spends`}
+                              >
+                                <Chip
+                                  label="Add-on duplicate"
+                                  color="default"
+                                  variant="outlined"
+                                  sx={{ height: 18, fontSize: '0.68rem' }}
+                                />
+                              </Tooltip>
+                            ) : null}
                           </Stack>
                         </TableCell>
                         {showAccountColumn ? (
@@ -343,13 +360,14 @@ export default function TransactionsCashFlowCard({
                           sx={{
                             whiteSpace: 'nowrap',
                             fontWeight: 700,
-                            color: tx.is_transfer
-                              ? 'text.secondary'
-                              : isPositive
-                                ? 'success.main'
-                                : isNegative
-                                  ? 'text.primary'
-                                  : 'text.secondary',
+                            color:
+                              tx.is_transfer || tx.duplicate_of_tx_id != null
+                                ? 'text.secondary'
+                                : isPositive
+                                  ? 'success.main'
+                                  : isNegative
+                                    ? 'text.primary'
+                                    : 'text.secondary',
                           }}
                         >
                           {formatNativeOrUsd(tx.amount_cents, tx.currency, {
@@ -479,6 +497,17 @@ export default function TransactionsCashFlowCard({
                 }
                 label="Exclude from cash flow (internal transfer)"
               />
+              {editTx && (editTx.duplicate_of_tx_id != null || editTx.addon_dedup_overridden) ? (
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      checked={editIgnoreAddonDuplicate}
+                      onChange={(e) => setEditIgnoreAddonDuplicate(e.target.checked)}
+                    />
+                  }
+                  label="Ignore as add-on card duplicate"
+                />
+              ) : null}
             </Stack>
           </DialogContent>
           <DialogActions>

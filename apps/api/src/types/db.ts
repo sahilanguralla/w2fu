@@ -174,6 +174,7 @@ export class AccountRestoreConflictError extends Error {
 }
 
 export interface UpdateAccountInput {
+  parent_account_id?: number | null;
   account_label?: string | null;
   owner?: OwnerRole | null;
   tax_wrapper?: TaxWrapper | null;
@@ -362,6 +363,7 @@ export interface ListWealthTransactionsResult {
 }
 
 export interface UpdateWealthTransactionInput {
+  ignore_addon_duplicate?: boolean;
   is_transfer?: boolean | null;
   tag?: string | null;
   tx_type?: WealthTxType | null;
@@ -888,6 +890,11 @@ export interface DatabasePort {
     txId: number,
     input: UpdateWealthTransactionInput,
   ): Promise<WealthTransactionRecord | null>;
+  applyAddonCardDuplicateLinks(
+    primaryAccountId: number,
+    clearIds: number[],
+    pairs: [number, number][],
+  ): Promise<void>;
 
   // Wealth Sync Runs
   createWealthSyncRun(input: CreateWealthSyncRunInput): Promise<WealthSyncRunRecord>;

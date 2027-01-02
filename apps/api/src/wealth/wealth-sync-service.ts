@@ -30,6 +30,7 @@ import {
   redactUrlCredentials,
 } from '../crypto-secrets.js';
 import { Decimal, ZERO, roundCents } from '../decimal.js';
+import { reconcileAllAddonCardDuplicates } from './addon-card-dedup.js';
 import {
   SimpleFinTimeoutError,
   SimpleFinUpstreamError,
@@ -2265,7 +2266,12 @@ export class WealthSyncService implements WealthSyncServicePort {
     const accountIds = Array.from(new Set(allTxs.map((tx) => tx.account_id)));
     const winningSources = await this.getWinningTransactionSources(accountIds);
     const candidates = allTxs.filter((tx) => {
-      if (tx.amount_cents === 0 || tx.user_edited || tx.tx_type === 'trade') {
+      if (
+        tx.amount_cents === 0 ||
+        tx.user_edited ||
+        tx.tx_type === 'trade' ||
+        tx.duplicate_of_tx_id != null
+      ) {
         return false;
       }
       const allowed = winningSources.get(tx.account_id);
@@ -2887,6 +2893,7 @@ export class WealthSyncService implements WealthSyncServicePort {
         }
 
         if (acc.minTxDate && acc.maxTxDate) {
+          await reconcileAllAddonCardDuplicates(this.db);
           await this.detectCrossAccountTransfers(acc.minTxDate, acc.maxTxDate);
         }
 

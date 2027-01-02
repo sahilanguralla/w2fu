@@ -1023,6 +1023,56 @@ export class PostgresDatabase implements DatabasePort {
         input.transactions_source_priority !== null
           ? input.transactions_source_priority
           : (existing.transactions_source_priority ?? 'snaptrade_first');
+      const nextParentId: number | null =
+        input.parent_account_id === undefined
+          ? existing.parent_account_id == null
+            ? null
+            : Number(existing.parent_account_id)
+          : input.parent_account_id;
+      const isCard = (row: { tax_wrapper?: string; account_subtype?: string }) =>
+        row.tax_wrapper === 'credit_card' || row.account_subtype === 'credit_card';
+      const children = await client.query(
+        'SELECT id FROM accounts WHERE parent_account_id = $1 AND is_active = TRUE LIMIT 1',
+        [accountId],
+      );
+      if (
+        children.rows.length &&
+        !isCard({ tax_wrapper: String(nextWrapper), account_subtype: String(nextSubtype) })
+      ) {
+        throw new Error('A primary card with add-on cards must remain a credit card');
+      }
+      if (nextParentId != null) {
+        if (
+          !Number.isSafeInteger(nextParentId) ||
+          nextParentId <= 0 ||
+          nextParentId === accountId ||
+          children.rows.length ||
+          !isCard({ tax_wrapper: String(nextWrapper), account_subtype: String(nextSubtype) })
+        ) {
+          throw new Error('Invalid primary credit card');
+        }
+        const parentRes = await client.query('SELECT * FROM accounts WHERE id = $1 FOR UPDATE', [
+          nextParentId,
+        ]);
+        const parent = parentRes.rows[0];
+        if (
+          !parent ||
+          !parent.is_active ||
+          parent.parent_account_id != null ||
+          !isCard(parent) ||
+          String(parent.currency).toUpperCase() !== nextCurrency
+        ) {
+          throw new Error(
+            'Primary card must be an active top-level credit card in the same currency',
+          );
+        }
+      }
+      const finalIncludeInNetWorth =
+        input.include_in_net_worth == null &&
+        nextParentId !==
+          (existing.parent_account_id == null ? null : Number(existing.parent_account_id))
+          ? nextParentId == null
+          : nextIncludeInNetWorth;
 
       const res = await client.query(
         `
@@ -1039,6 +1089,7 @@ export class PostgresDatabase implements DatabasePort {
             disambiguator = $10,
             source_kind = $11,
             include_in_net_worth = $12,
+            parent_account_id = $18,
             currency = $13,
             balance_source_priority = $14,
             holdings_source_priority = $15,
@@ -1059,12 +1110,13 @@ export class PostgresDatabase implements DatabasePort {
           nextRsuBalanceMode,
           nextDisambiguator,
           nextSourceKind,
-          nextIncludeInNetWorth,
+          finalIncludeInNetWorth,
           nextCurrency,
           nextBalancePriority,
           nextHoldingsPriority,
           nextTransactionsPriority,
           Math.trunc(accountId),
+          nextParentId,
         ],
       );
       const row = res.rows[0];
@@ -1098,12 +1150,21 @@ export class PostgresDatabase implements DatabasePort {
         `
         UPDATE accounts
         SET is_active = FALSE,
+            parent_account_id = NULL,
             assumptions_json = $1::jsonb,
             updated_at = NOW()
         WHERE id = $2
         RETURNING *
         `,
         [jsonParam(nextAssumptions), id],
+      );
+      await client.query(
+        'UPDATE accounts SET parent_account_id = NULL, include_in_net_worth = TRUE, updated_at = NOW() WHERE parent_account_id = $1 AND is_active = TRUE',
+        [id],
+      );
+      await client.query(
+        'UPDATE wealth_transactions SET duplicate_of_tx_id = NULL, updated_at = NOW() WHERE account_id = $1 OR duplicate_of_tx_id IN (SELECT id FROM wealth_transactions WHERE account_id = $1)',
+        [id],
       );
 
       const ignoredRes = await client.query(
@@ -2961,6 +3022,14 @@ export class PostgresDatabase implements DatabasePort {
     input: UpdateWealthTransactionInput,
   ): Promise<WealthTransactionRecord | null> {
     return this.wealthRepo.updateWealthTransaction(txId, input);
+  }
+
+  applyAddonCardDuplicateLinks(
+    primaryAccountId: number,
+    clearIds: number[],
+    pairs: [number, number][],
+  ): Promise<void> {
+    return this.wealthRepo.applyAddonCardDuplicateLinks(primaryAccountId, clearIds, pairs);
   }
 
   createWealthSyncRun(input: CreateWealthSyncRunInput): Promise<WealthSyncRunRecord> {

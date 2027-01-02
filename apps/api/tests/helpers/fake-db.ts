@@ -781,6 +781,28 @@ export class FakeDatabase implements DatabasePort {
   async updateAccount(accountId: number, input: UpdateAccountInput): Promise<AccountRecord | null> {
     const existing = this.accounts.get(accountId);
     if (!existing) return null;
+    if (input.parent_account_id !== undefined) {
+      if (input.parent_account_id != null) {
+        const parent = this.accounts.get(input.parent_account_id);
+        const card = (account: AccountRecord) =>
+          account.tax_wrapper === 'credit_card' || account.account_subtype === 'credit_card';
+        if (
+          !parent?.is_active ||
+          parent.parent_account_id != null ||
+          !card(parent) ||
+          !card(existing) ||
+          parent.id === accountId ||
+          parent.currency !== existing.currency
+        )
+          throw new Error('Invalid primary credit card');
+      }
+      if (
+        input.include_in_net_worth == null &&
+        input.parent_account_id !== (existing.parent_account_id ?? null)
+      )
+        existing.include_in_net_worth = input.parent_account_id == null;
+      existing.parent_account_id = input.parent_account_id;
+    }
     if (input.account_label !== undefined && input.account_label !== null) {
       existing.account_label = stripNul(input.account_label.trim());
     }
@@ -843,6 +865,19 @@ export class FakeDatabase implements DatabasePort {
 
     const now = new Date().toISOString();
     existing.is_active = false;
+    existing.parent_account_id = null;
+    for (const account of this.accounts.values())
+      if (account.parent_account_id === id) {
+        account.parent_account_id = null;
+        account.include_in_net_worth = true;
+      }
+    for (const tx of this.wealthTransactions.values())
+      if (
+        tx.account_id === id ||
+        (tx.duplicate_of_tx_id != null &&
+          this.wealthTransactions.get(tx.duplicate_of_tx_id)?.account_id === id)
+      )
+        tx.duplicate_of_tx_id = null;
     existing.assumptions_json = {
       ...(existing.assumptions_json ?? {}),
       archived_at: now,
@@ -2253,6 +2288,11 @@ export class FakeDatabase implements DatabasePort {
     }
 
     const now = new Date().toISOString();
+    if (target.parent_account_id === sourceId) target.parent_account_id = null;
+    for (const account of this.accounts.values())
+      if (account.parent_account_id === sourceId && account.id !== targetId)
+        account.parent_account_id = targetId;
+    source.parent_account_id = null;
 
     // 1. Repoint provider accounts
     for (const pa of this.wealthProviderAccounts.values()) {
@@ -2813,6 +2853,22 @@ export class FakeDatabase implements DatabasePort {
     return row ? clone(row) : null;
   }
 
+  async applyAddonCardDuplicateLinks(
+    primaryAccountId: number,
+    clearIds: number[],
+    pairs: [number, number][],
+  ): Promise<void> {
+    for (const id of clearIds) {
+      const tx = this.wealthTransactions.get(id);
+      if (tx?.account_id === primaryAccountId) tx.duplicate_of_tx_id = null;
+    }
+    for (const [id, addonId] of pairs) {
+      const tx = this.wealthTransactions.get(id);
+      if (tx?.account_id === primaryAccountId && !tx.addon_dedup_overridden)
+        tx.duplicate_of_tx_id = addonId;
+    }
+  }
+
   async updateWealthTransaction(
     txId: number,
     input: UpdateWealthTransactionInput,
@@ -2827,6 +2883,10 @@ export class FakeDatabase implements DatabasePort {
     }
     if (input.tx_type !== undefined && input.tx_type !== null) {
       existing.tx_type = input.tx_type;
+    }
+    if (input.ignore_addon_duplicate !== undefined) {
+      existing.duplicate_of_tx_id = null;
+      existing.addon_dedup_overridden = !input.ignore_addon_duplicate;
     }
     existing.user_edited =
       input.user_edited !== undefined && input.user_edited !== null

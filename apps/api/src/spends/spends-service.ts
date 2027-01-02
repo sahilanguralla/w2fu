@@ -278,6 +278,7 @@ export class SpendsService {
     let lockedSkipped = 0;
 
     for (const tx of transactions) {
+      if (tx.duplicate_of_tx_id != null) continue;
       const outcome = engine.categorize(tx);
       countsBySource[outcome.source] = (countsBySource[outcome.source] ?? 0) + 1;
       if (outcome.skippedLocked) {

@@ -83,8 +83,16 @@ function priorityOrder(priority: SourcePriority | undefined): WealthDataSource[]
   return ['snaptrade', 'simplefin', 'manual'];
 }
 
-export function isSpendingAccount(acct: AccountRecord | undefined): boolean {
-  if (!acct || acct.include_in_net_worth === false) return false;
+export function isSpendingAccount(
+  acct: AccountRecord | undefined,
+  allowLinkedAddon = false,
+): boolean {
+  if (
+    !acct ||
+    (acct.include_in_net_worth === false &&
+      !(allowLinkedAddon && acct.parent_account_id != null && isSpendingCreditCardAccount(acct)))
+  )
+    return false;
   if (normalizeCurrency(acct.currency) !== 'USD') return false;
   if (
     acct.account_subtype === 'brokerage' ||
@@ -200,9 +208,18 @@ export async function filterSpendingWindow(
   const scopedAccounts: { account: AccountRecord; weight: number }[] = [];
   const accountById = new Map<number, AccountRecord>();
   const weightByAccountId = new Map<number, number>();
+  const activeAccountById = new Map(allActiveAccounts.map((acct) => [acct.id, acct]));
 
   for (const acct of allActiveAccounts) {
-    if (acct.include_in_net_worth === false) continue;
+    if (
+      acct.include_in_net_worth === false &&
+      !(
+        acct.parent_account_id != null &&
+        activeAccountById.has(acct.parent_account_id) &&
+        isSpendingCreditCardAccount(acct)
+      )
+    )
+      continue;
     if (normalizeCurrency(acct.currency) !== 'USD') continue;
     const weight = getOwnershipMultiplier(acct.owner, opts.owner, opts.includeHalfJoint);
     if (weight > 0) {
@@ -285,6 +302,7 @@ export async function filterSpendingWindow(
     (tx) =>
       winningProviderByAccount.get(tx.account_id) === tx.provider &&
       tx.tx_type !== 'trade' &&
+      tx.duplicate_of_tx_id == null &&
       normalizeCurrency(tx.currency) === 'USD',
   );
 
@@ -370,7 +388,12 @@ export async function filterSpendingWindow(
       continue;
     }
 
-    if (!isSpendingAccount(acct)) {
+    if (
+      !isSpendingAccount(
+        acct,
+        acct.parent_account_id != null && activeAccountById.has(acct.parent_account_id),
+      )
+    ) {
       if (isOutflow) excludedCount += 1;
       continue;
     }

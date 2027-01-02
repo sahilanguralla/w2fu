@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import { fileURLToPath } from 'node:url';
 import { buildHtmlCspHeader, generateCspNonce } from '../../api/src/security.js';
 
@@ -13,8 +14,7 @@ const distDirUrl = new URL('../dist/', import.meta.url);
 const indexHtmlUrl = new URL('index.html', distDirUrl);
 const uiCssUrl = new URL('static/ui.css', distDirUrl);
 const frontendSrcDir = fileURLToPath(new URL('../src/', import.meta.url));
-const chromeBin =
-  process.env.GOOGLE_CHROME_BIN || process.env.CHROME_BIN || '/usr/bin/google-chrome';
+const chromeBin = chromium.executablePath();
 
 interface CdpMessage {
   id?: number;

@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import type {
   AccountRecord,
   WealthHoldingsResponse,
@@ -17,8 +18,7 @@ import { buildHtmlCspHeader, generateCspNonce } from '../../api/src/security.js'
 
 const distDirUrl = new URL('../dist/', import.meta.url);
 const indexHtmlUrl = new URL('index.html', distDirUrl);
-const chromeBin =
-  process.env.GOOGLE_CHROME_BIN || process.env.CHROME_BIN || '/usr/bin/google-chrome';
+const chromeBin = chromium.executablePath();
 
 const STATIC_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',

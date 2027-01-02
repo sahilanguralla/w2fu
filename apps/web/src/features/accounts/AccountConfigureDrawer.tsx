@@ -108,6 +108,7 @@ export default function AccountConfigureDrawer({
   const [accountSubtype, setAccountSubtype] = useState<AccountSubtype>('general');
   const [rsuBalanceMode, setRsuBalanceMode] = useState<RsuBalanceMode>('full_balance');
   const [includeInNetWorth, setIncludeInNetWorth] = useState(true);
+  const [parentAccountId, setParentAccountId] = useState<number | null>(null);
   const [initialPrimarySource, setInitialPrimarySource] = useState<PrimaryDataSource>('manual');
   const [selectedPrimarySource, setSelectedPrimarySource] = useState<PrimaryDataSource>('manual');
 
@@ -135,6 +136,7 @@ export default function AccountConfigureDrawer({
       setAccountSubtype(account.account_subtype ?? 'general');
       setRsuBalanceMode(account.rsu_balance_mode ?? 'full_balance');
       setIncludeInNetWorth(account.include_in_net_worth !== false);
+      setParentAccountId(account.parent_account_id ?? null);
       const initSource = summary?.primary_source ?? 'manual';
       setInitialPrimarySource(initSource);
       setSelectedPrimarySource(initSource);
@@ -202,6 +204,7 @@ export default function AccountConfigureDrawer({
         account_subtype: accountSubtype,
         rsu_balance_mode: rsuBalanceMode,
         include_in_net_worth: includeInNetWorth,
+        parent_account_id: parentAccountId,
         ...(nextPriority ? { primary_source_priority: nextPriority } : {}),
       });
       await onSaved(`Updated settings for "${trimmedLabel}".`);
@@ -416,6 +419,53 @@ export default function AccountConfigureDrawer({
                 </>
               ) : activeTab === 'wealth' ? (
                 <>
+                  {allActiveAccounts.some((other) => other.parent_account_id === account.id) ? (
+                    <Alert severity="info">
+                      Linked add-on cards:{' '}
+                      {allActiveAccounts
+                        .filter((other) => other.parent_account_id === account.id)
+                        .map((other) => other.account_label)
+                        .join(', ')}
+                      . Matching transactions on this primary card are excluded from spending
+                      totals.
+                    </Alert>
+                  ) : null}
+                  {(taxWrapper === 'credit_card' || accountSubtype === 'credit_card') &&
+                  !allActiveAccounts.some((other) => other.parent_account_id === account.id) ? (
+                    <FormControl fullWidth disabled={saving}>
+                      <InputLabel id="drawer-card-parent-label">Primary Card</InputLabel>
+                      <Select<number | ''>
+                        labelId="drawer-card-parent-label"
+                        label="Primary Card"
+                        value={parentAccountId ?? ''}
+                        onChange={(e) => {
+                          const next = e.target.value === '' ? null : Number(e.target.value);
+                          if (next !== parentAccountId) setIncludeInNetWorth(next === null);
+                          setParentAccountId(next);
+                        }}
+                      >
+                        <MenuItem value="">None (Primary or standalone card)</MenuItem>
+                        {allActiveAccounts
+                          .filter(
+                            (other) =>
+                              other.id !== account.id &&
+                              other.parent_account_id == null &&
+                              (other.tax_wrapper === 'credit_card' ||
+                                other.account_subtype === 'credit_card') &&
+                              other.currency === account.currency,
+                          )
+                          .map((other) => (
+                            <MenuItem key={other.id} value={other.id}>
+                              {formatCanonicalAccountOption(other, ownerLabels)}
+                            </MenuItem>
+                          ))}
+                      </Select>
+                      <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                        Matching charges and refunds stay on this add-on card and are excluded from
+                        the primary card’s spending totals.
+                      </Typography>
+                    </FormControl>
+                  ) : null}
                   <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                     <FormControl fullWidth disabled={saving}>
                       <InputLabel id="drawer-acct-kind-label">Account Kind</InputLabel>

@@ -95,7 +95,7 @@ By default (`mode: "auto"`), `w2fu` does not assume any state residency until do
 
 ## Development & Testing
 
-`w2fu` runs on Node.js 24+ with an Express.js + PostgreSQL strict TypeScript backend (`src/`) and a React 19 + TypeScript UI bundled via `esbuild` (`frontend/src/` -> `static/ui.js`). Headless browser UI checks require Google Chrome (`/usr/bin/google-chrome` or `GOOGLE_CHROME_BIN`).
+`w2fu` runs on Node.js 24+ with an Express.js + PostgreSQL strict TypeScript backend (`src/`) and a React 19 + TypeScript UI bundled via `esbuild` (`frontend/src/` -> `static/ui.js`). Browser UI checks use Playwright's Chromium, downloaded by `npm install`. On a minimal Linux image, install the browser's system libraries with `npx playwright install --with-deps chromium`.
 
 ```bash
 npm ci

@@ -470,6 +470,7 @@ export interface LineItemProvenanceResponse {
 // --- Accounts & Label Mappings ---
 export interface AccountRecord {
   id: number;
+  parent_account_id?: number | null;
   institution: string;
   account_label: string;
   account_last4: string;
@@ -505,6 +506,15 @@ export interface AccountManagementSummary {
 export interface AccountsListResponse {
   accounts: AccountRecord[];
   summaries_by_id?: Record<number, AccountManagementSummary>;
+  addon_card_suggestions?: AddonCardSuggestion[];
+}
+
+export interface AddonCardSuggestion {
+  addon_account_id: number;
+  primary_account_id: number;
+  matched_tx_count: number;
+  addon_tx_count: number;
+  reason: 'transaction_overlap' | 'name_and_overlap';
 }
 
 export interface ArchiveAccountResponse {
@@ -1421,6 +1431,9 @@ export interface WealthHoldingSnapshotRecord {
 
 export interface WealthTransactionRecord {
   id: number;
+  duplicate_of_tx_id?: number | null;
+  addon_dedup_overridden?: boolean;
+  duplicate_of_account_label?: string | null;
   account_id: number;
   provider: WealthDataSource;
   external_tx_id: string;
