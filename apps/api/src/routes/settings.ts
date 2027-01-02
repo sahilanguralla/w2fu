@@ -35,6 +35,7 @@ import {
   validateHouseholdSettingsPayload,
 } from '../state-registry.js';
 import { AccountRestoreConflictError } from '../types/db.js';
+import { detectAddonCardSuggestions } from '../wealth/addon-card-dedup.js';
 import {
   type AppContext,
   parseOptionalDate,
@@ -90,7 +91,12 @@ export function createSettingsRouter(ctx: AppContext): Router {
       });
       if (withSummaries) {
         const summariesById = await buildAccountManagementSummaries(ctx.db, accounts);
-        sendJson(res, { accounts, summaries_by_id: summariesById });
+        const addonCardSuggestions = await detectAddonCardSuggestions(ctx.db, accounts);
+        sendJson(res, {
+          accounts,
+          summaries_by_id: summariesById,
+          addon_card_suggestions: addonCardSuggestions,
+        });
         return;
       }
       sendJson(res, { accounts });
@@ -351,6 +357,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
       let includeInNetWorth: boolean | null = null;
       let nextAssumptions: Record<string, unknown> | null = null;
       let lockstepPriority: SourcePriority | null = null;
+      let parentAccountId: number | null | undefined;
 
       if (payload.is_active === true && !existing.is_active) {
         const prevMeta =
@@ -368,6 +375,15 @@ export function createSettingsRouter(ctx: AppContext): Router {
       }
 
       try {
+        if ('parent_account_id' in payload) {
+          if (
+            payload.parent_account_id !== null &&
+            (!Number.isSafeInteger(payload.parent_account_id) ||
+              Number(payload.parent_account_id) <= 0)
+          )
+            throw new Error('parent_account_id must be a positive integer or null');
+          parentAccountId = payload.parent_account_id as number | null;
+        }
         if (payload.account_label !== undefined && payload.account_label !== null) {
           accountLabel = parseBoundedAccountText(payload.account_label, 'account_label', 160, {
             required: true,
@@ -472,6 +488,7 @@ export function createSettingsRouter(ctx: AppContext): Router {
           balance_source_priority: lockstepPriority,
           holdings_source_priority: lockstepPriority,
           transactions_source_priority: lockstepPriority,
+          parent_account_id: parentAccountId,
         });
       } catch (err) {
         const pgCode = (err as { code?: string } | null)?.code;
@@ -481,6 +498,13 @@ export function createSettingsRouter(ctx: AppContext): Router {
             { error: 'An account with that institution, last-4, owner, and plan already exists' },
             409,
           );
+          return;
+        }
+        if (
+          err instanceof Error &&
+          /primary credit card|Primary card|add-on cards/.test(err.message)
+        ) {
+          sendJson(res, { error: err.message }, 400);
           return;
         }
         throw err;

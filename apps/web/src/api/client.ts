@@ -493,6 +493,7 @@ export async function createAccount(
 }
 
 export interface UpdateAccountPayload {
+  parent_account_id?: number | null;
   account_label?: string;
   owner?: OwnerRole;
   tax_wrapper?: TaxWrapper;
@@ -1115,6 +1116,7 @@ export async function deleteManualWealthHolding(
 }
 
 export interface UpdateWealthTransactionPayload {
+  ignore_addon_duplicate?: boolean;
   is_transfer?: boolean;
   tag?: string;
   tx_type?: WealthTxType;

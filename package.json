@@ -2,6 +2,9 @@
   "name": "w2fu",
   "version": "0.15.0",
   "private": true,
+  "allowScripts": {
+    "@playwright/browser-chromium@1.66.1": true
+  },
   "type": "module",
   "workspaces": [
     "packages/*",

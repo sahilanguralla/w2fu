@@ -1699,7 +1699,15 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
 
     for (const acct of allActiveAccounts) {
       if (isAccountScoped && acct.id !== accountId) continue;
-      if (!isAccountScoped && acct.include_in_net_worth === false) continue;
+      if (
+        !isAccountScoped &&
+        acct.include_in_net_worth === false &&
+        !(
+          acct.parent_account_id != null &&
+          allActiveAccounts.some((parent) => parent.id === acct.parent_account_id)
+        )
+      )
+        continue;
       if (!isAccountScoped && normalizeCurrency(acct.currency) !== 'USD') continue;
       const weight = isAccountScoped
         ? 1
@@ -1784,7 +1792,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     let inflowsCents = 0;
     let outflowsCents = 0;
     for (const tx of dedupedTx) {
-      if (tx.is_transfer || tx.tx_type === 'trade') continue;
+      if (tx.is_transfer || tx.tx_type === 'trade' || tx.duplicate_of_tx_id != null) continue;
       if (!isAccountScoped && normalizeCurrency(tx.currency) !== 'USD') continue;
       const meta = acctMap.get(tx.account_id);
       if (!meta) continue;
@@ -1798,7 +1806,7 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
 
     const filtered: WealthTransactionItem[] = [];
     for (const tx of dedupedTx) {
-      if (!includeTransfers && tx.is_transfer) continue;
+      if (!includeTransfers && (tx.is_transfer || tx.duplicate_of_tx_id != null)) continue;
       if (!includeTrades && tx.tx_type === 'trade') continue;
       const meta = acctMap.get(tx.account_id);
       if (!meta) continue;
@@ -1824,6 +1832,16 @@ export class WealthAnalyticsService implements WealthAnalyticsServicePort {
     });
 
     const pageItems = filtered.slice(offset, offset + limit);
+    await Promise.all(
+      pageItems
+        .filter((tx) => tx.duplicate_of_tx_id != null)
+        .map(async (tx) => {
+          const original = await this.db.getWealthTransaction(tx.duplicate_of_tx_id!);
+          tx.duplicate_of_account_label =
+            allActiveAccounts.find((account) => account.id === original?.account_id)
+              ?.account_label ?? null;
+        }),
+    );
     return {
       owner,
       include_half_joint: includeHalfJoint,

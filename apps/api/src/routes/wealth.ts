@@ -26,6 +26,7 @@ import { applyPostAccountUpdateEffects, resolveLockstepPriority } from '../accou
 import { DEFAULT_SIMPLEFIN_ALLOWED_HOSTS } from '../config.js';
 import { parseEncryptionKey, SecretCryptoError } from '../crypto-secrets.js';
 import { Decimal, ZERO, roundCents } from '../decimal.js';
+import { reconcileAddonCardDuplicates } from '../wealth/addon-card-dedup.js';
 import { SimpleFinUpstreamError, SimpleFinValidationError } from '../wealth/simplefin-client.js';
 import { SnapTradeConfigError, SnapTradeUpstreamError } from '../wealth/snaptrade-client.js';
 import {
@@ -1177,6 +1178,7 @@ export function createWealthRouter(ctx: AppContext): Router {
       let isTransfer: boolean | undefined;
       let tag: string | undefined;
       let txType: WealthTxType | undefined;
+      let ignoreAddonDuplicate: boolean | undefined;
 
       try {
         if ('is_transfer' in payload) {
@@ -1191,8 +1193,18 @@ export function createWealthRouter(ctx: AppContext): Router {
         if ('tx_type' in payload) {
           txType = parseEnum(payload.tx_type, ALLOWED_TX_TYPES, 'tx_type');
         }
-        if (isTransfer === undefined && tag === undefined && txType === undefined) {
-          throw new Error('At least one of is_transfer, tag, or tx_type must be provided');
+        if ('ignore_addon_duplicate' in payload) {
+          if (typeof payload.ignore_addon_duplicate !== 'boolean')
+            throw new Error('ignore_addon_duplicate must be a boolean');
+          ignoreAddonDuplicate = payload.ignore_addon_duplicate;
+        }
+        if (
+          isTransfer === undefined &&
+          tag === undefined &&
+          txType === undefined &&
+          ignoreAddonDuplicate === undefined
+        ) {
+          throw new Error('At least one transaction change must be provided');
         }
       } catch (err) {
         sendJson(
@@ -1208,11 +1220,14 @@ export function createWealthRouter(ctx: AppContext): Router {
         tag,
         tx_type: txType,
         user_edited: true,
+        ignore_addon_duplicate: ignoreAddonDuplicate,
       });
       if (!updated) {
         sendJson(res, { error: 'Transaction not found' }, 404);
         return;
       }
+      if (ignoreAddonDuplicate === true)
+        await reconcileAddonCardDuplicates(ctx.db, existing.account_id);
       sendJson(res, { transaction: updated });
     }),
   );
@@ -1539,8 +1554,18 @@ export function createWealthRouter(ctx: AppContext): Router {
       let rsuBalanceMode: RsuBalanceMode | null = null;
       let includeInNetWorth: boolean | null = null;
       let lockstepPriority: SourcePriority | null = null;
+      let parentAccountId: number | null | undefined;
 
       try {
+        if ('parent_account_id' in payload) {
+          if (
+            payload.parent_account_id !== null &&
+            (!Number.isSafeInteger(payload.parent_account_id) ||
+              Number(payload.parent_account_id) <= 0)
+          )
+            throw new Error('parent_account_id must be a positive integer or null');
+          parentAccountId = payload.parent_account_id as number | null;
+        }
         if ('owner' in payload && payload.owner !== null) {
           owner = parseEnum(payload.owner, ALLOWED_OWNERS, 'owner', {
             message: 'owner must be user, spouse, or joint',
@@ -1598,6 +1623,7 @@ export function createWealthRouter(ctx: AppContext): Router {
           balance_source_priority: lockstepPriority,
           holdings_source_priority: lockstepPriority,
           transactions_source_priority: lockstepPriority,
+          parent_account_id: parentAccountId,
         });
       } catch (err) {
         const pgCode = (err as { code?: string } | null)?.code;
@@ -1607,6 +1633,13 @@ export function createWealthRouter(ctx: AppContext): Router {
             { error: 'An account with that institution, last-4, and owner already exists' },
             409,
           );
+          return;
+        }
+        if (
+          err instanceof Error &&
+          /primary credit card|Primary card|add-on cards/.test(err.message)
+        ) {
+          sendJson(res, { error: err.message }, 400);
           return;
         }
         throw err;

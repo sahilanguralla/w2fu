@@ -11,6 +11,7 @@ import {
   type TaxWrapper,
 } from '@w2fu/shared';
 import type { DatabasePort } from './types/db.js';
+import { reconcileAddonCardDuplicates } from './wealth/addon-card-dedup.js';
 
 export const ALLOWED_OWNERS = new Set<OwnerRole>(['user', 'spouse', 'joint']);
 export const ALLOWED_WRAPPERS = new Set<TaxWrapper>([
@@ -192,6 +193,12 @@ export async function applyPostAccountUpdateEffects(
   existing: AccountRecord,
   updated: AccountRecord,
 ): Promise<void> {
+  if (existing.parent_account_id !== updated.parent_account_id) {
+    if (existing.parent_account_id != null)
+      await reconcileAddonCardDuplicates(db, existing.parent_account_id);
+    if (updated.parent_account_id != null)
+      await reconcileAddonCardDuplicates(db, updated.parent_account_id);
+  }
   // Preserve explicit manual owner or RSU/classification edits across future provider re-syncs.
   const ownerEdited = updated.owner !== existing.owner;
   const classificationEdited =

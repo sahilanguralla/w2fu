@@ -486,6 +486,21 @@ export class WealthRepository {
       if (!foundIds.has(sourceId) || !foundIds.has(targetId)) {
         throw new Error('Source or target canonical account not found');
       }
+      await client.query(
+        'UPDATE accounts SET parent_account_id = NULL WHERE id = $1 AND parent_account_id = $2',
+        [targetId, sourceId],
+      );
+      await client.query(
+        'UPDATE accounts SET parent_account_id = $2 WHERE parent_account_id = $1 AND id <> $2',
+        [sourceId, targetId],
+      );
+      await client.query('UPDATE accounts SET parent_account_id = NULL WHERE id = $1', [sourceId]);
+      await client.query(
+        `UPDATE wealth_transactions p SET duplicate_of_tx_id = NULL
+        FROM wealth_transactions a WHERE p.duplicate_of_tx_id = a.id
+        AND p.account_id = $2 AND a.account_id IN ($1, $2)`,
+        [sourceId, targetId],
+      );
 
       // 1. Repoint wealth_provider_accounts from source (B) -> target (A)
       await client.query(
@@ -575,6 +590,11 @@ export class WealthRepository {
         WHERE account_id = $1
         `,
         [sourceId, targetId],
+      );
+      await client.query(
+        `UPDATE wealth_transactions p SET duplicate_of_tx_id = NULL
+        FROM wealth_transactions a WHERE p.duplicate_of_tx_id = a.id AND p.account_id = a.account_id AND p.account_id = $1`,
+        [targetId],
       );
 
       // 4. Repoint tax documents and line_items from B -> A
@@ -1226,6 +1246,25 @@ export class WealthRepository {
     });
   }
 
+  async applyAddonCardDuplicateLinks(
+    primaryAccountId: number,
+    clearIds: number[],
+    pairs: [number, number][],
+  ): Promise<void> {
+    await this.executor.withTransaction(async (client) => {
+      if (clearIds.length)
+        await client.query(
+          'UPDATE wealth_transactions SET duplicate_of_tx_id = NULL, updated_at = NOW() WHERE account_id = $1 AND id = ANY($2::bigint[])',
+          [primaryAccountId, clearIds],
+        );
+      for (const [primaryTxId, addonTxId] of pairs)
+        await client.query(
+          'UPDATE wealth_transactions SET duplicate_of_tx_id = $1, updated_at = NOW() WHERE id = $2 AND account_id = $3 AND addon_dedup_overridden = FALSE',
+          [addonTxId, primaryTxId, primaryAccountId],
+        );
+    });
+  }
+
   async updateWealthTransaction(
     txId: number,
     input: UpdateWealthTransactionInput,
@@ -1259,11 +1298,20 @@ export class WealthRepository {
             tag = $2,
             tx_type = $3,
             user_edited = $4,
+            duplicate_of_tx_id = CASE WHEN $6::boolean IS NULL THEN duplicate_of_tx_id ELSE NULL END,
+            addon_dedup_overridden = CASE WHEN $6::boolean IS NULL THEN addon_dedup_overridden ELSE NOT $6::boolean END,
             updated_at = NOW()
         WHERE id = $5
         RETURNING *
         `,
-        [nextIsTransfer, nextTag, nextTxType, nextUserEdited, Math.trunc(txId)],
+        [
+          nextIsTransfer,
+          nextTag,
+          nextTxType,
+          nextUserEdited,
+          Math.trunc(txId),
+          input.ignore_addon_duplicate ?? null,
+        ],
       );
       const row = res.rows[0];
       return row ? (normalizeRow(row) as unknown as WealthTransactionRecord) : null;
