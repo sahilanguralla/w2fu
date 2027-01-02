@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/sahilanguralla/w2fu/compare/v0.15.0...v0.16.0) (2027-01-02)
+
+
+### Features
+
+* **accounts:** link add-on cards and deduplicate spending ([#46](https://github.com/sahilanguralla/w2fu/issues/46)) ([df7d011](https://github.com/sahilanguralla/w2fu/commit/df7d011a8f4e8bd6421400f1c8b4bd313ba6c8b461402b3bb754365256ba839d))
+
 ## [0.15.0](https://github.com/sahilanguralla/w2fu/compare/v0.14.1...v0.15.0) (2026-12-31)
 
 
